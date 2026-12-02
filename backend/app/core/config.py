@@ -43,6 +43,16 @@ class Settings(BaseSettings):
     # يُضبط عبر متغير البيئة SQL_MAX_ROWS في .env
     sql_max_rows: int = 1000
 
+    # ---------- كتالوج وكيل SQL — Issue #7 (Abdulkarim) ----------
+    # مصدر الكتالوج خلف العقد المجمد get_catalog() — التبديل إعداد لا كود:
+    #   static_v1   = القائمة الثابتة المجمدة في app/agents/sql_catalog.py (الافتراضي)
+    #   semantic_v2 = مشاهد Catalog v2 من فهرس pgvector الذي تولّده التهيئة الذكية
+    #                 (make onboarding) — وأي فشل اتصال يرتد آمنًا إلى static_v1
+    catalog_source: str = "static_v1"
+    # المستأجر المعتمد الذي يُقرأ منه فهرس الكتالوج الدلالي (مطابق لـ ONBOARDING_TENANT
+    # في هدف make onboarding — راجع ADR-006)
+    catalog_tenant_id: str = "university-demo"
+
     # ---------- أدوات التطوير ----------
     # واجهة الاختبار الموحدة (/dev/playground) — تعطَّل في بيئة الإنتاج لاحقاً
     enable_playground: bool = True
