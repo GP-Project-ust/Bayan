@@ -9,12 +9,19 @@ backend/tests/test_catalog_contract.py (لا تُعدَّل إلا بقرار ا
 القاعدة:
   - الوكيلات تستدعي get_catalog() وتقرأ ما يعود — لا تعرف من أين جاء.
   - v1 (هذا الملف): بيانات ثابتة فوق مشاهد القاعدة التجريبية الموحدة.
-  - v2 (لاحقًا): نفس الأنواع تُبنى من فهرس دلالي مولَّد — التبديل إعداد لا كود.
+  - v2 (مُوصَّل بإغلاق #7): نفس الأنواع من فهرس دلالي مولَّد (pgvector عبر
+    التهيئة الذكية) — التبديل إعداد لا كود: CATALOG_SOURCE=semantic_v2،
+    وأي فشل يرتد آمنًا إلى v1 (راجع ADR-006).
 
 لا يُخزن في هذا الكتالوج أي SQL — فقط أوصاف المشاهد وأعمدتها ومفاهيمها العربية.
 """
 
+import logging
 from dataclasses import dataclass
+
+from app.core.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -99,6 +106,38 @@ _CATALOG_V1: tuple[CatalogEntry, ...] = (
 )
 
 
+def _semantic_v2_entries(
+    allowed_views: list[str] | None,
+) -> list[CatalogEntry] | None:
+    """قراءة مشاهد Catalog v2 من فهرس pgvector — أو ``None`` للارتداد الآمن إلى v1.
+
+    الاستيراد مؤجَّل عمدًا (داخل الدالة) لتفادي دورة استيراد مع طبقة التهيئة
+    التي تستورد أنواع هذا العقد، ولإبقاء تحميل psycopg/pgvector بعيدًا عن
+    استيراد الوحدة — ``get_catalog`` تبقى خفيفة في CI بلا قاعدة بيانات.
+    """
+    try:
+        from app.services.onboarding.catalog import (
+            CatalogBuildOptions,
+            SemanticCatalogV2Provider,
+        )
+        from app.services.onboarding.indexing import PgVectorSemanticRepository
+
+        settings = get_settings()
+        provider = SemanticCatalogV2Provider(
+            repository=PgVectorSemanticRepository(),
+            options=CatalogBuildOptions(
+                tenant_id=settings.catalog_tenant_id,
+            ),
+        )
+        return provider.get_catalog(allowed_views=allowed_views)
+    except Exception:  # noqa: BLE001 — العقد: أي فشل يرتد إلى v1 بلا كسر الوكيل
+        logger.warning(
+            "تعذّر قراءة الكتالوج الدلالي v2 (pgvector) — الارتداد الآمن إلى v1",
+            exc_info=True,
+        )
+        return None
+
+
 def get_catalog(allowed_views: list[str] | None = None) -> list[CatalogEntry]:
     """إرجاع مشاهد الكتالوج الجاهزة للاستعلام الآمن.
 
@@ -111,7 +150,15 @@ def get_catalog(allowed_views: list[str] | None = None) -> list[CatalogEntry]:
         - الترتيب ثابت دائمًا (نفس ترتيب القاعدة أعلاه).
         - استدعاء بلا معامل يعيد كل المشاهد المعتمدة.
         - الأسماء غير المعروفة تُتجاهل بصمت (فلترة لا خطأ).
+
+    المصدر (إغلاق #7 — التبديل إعداد لا كود):
+        ``CATALOG_SOURCE=semantic_v2`` يقرأ المشاهد من فهرس التهيئة الذكية
+        (ADR-006)؛ وأي فشل اتصال يرتد آمنًا إلى v1 الثابتة أدناه بلا كسر.
     """
+    if str(get_settings().catalog_source).strip().lower() == "semantic_v2":
+        entries = _semantic_v2_entries(allowed_views)
+        if entries is not None:
+            return entries
     if allowed_views is None:
         return list(_CATALOG_V1)
     allowed = set(allowed_views)
