@@ -60,8 +60,13 @@ class InMemoryPostgresCursor:
             self._rows = rows
             return
 
-        schema_name = str(params[0]) if len(params) >= 1 else ""
-        table_name = str(params[1]) if len(params) >= 2 else ""
+        if "FROM pg_catalog.pg_constraint" in normalized and "con.contype = %s" in normalized:
+            contype = str(params[0]) if len(params) >= 1 else ""
+            schema_name = str(params[1]) if len(params) >= 2 else ""
+            table_name = str(params[2]) if len(params) >= 3 else ""
+        else:
+            schema_name = str(params[0]) if len(params) >= 1 else ""
+            table_name = str(params[1]) if len(params) >= 2 else ""
         obj = next(
             (
                 o
@@ -99,29 +104,47 @@ class InMemoryPostgresCursor:
         elif "c.reltuples" in normalized:
             rel = obj.get("reltuples")
             self._rows = [(None if rel is not None and rel < 0 else rel,)]
-        elif "tc.constraint_type = 'PRIMARY KEY'" in normalized:
+        elif "FROM pg_catalog.pg_constraint" in normalized and "con.contype = %s" in normalized:
+            items = (
+                obj.get("primary_keys", [])
+                if contype == "p"
+                else obj.get("unique_constraints", [])
+            )
             self._rows = [
-                (pk["name"], col_name, idx)
-                for pk in obj.get("primary_keys", [])
-                for idx, col_name in enumerate(pk["columns"], start=1)
+                (item["name"], col_name, idx, f"{obj['schema']}.{obj['name']}.{item['name']}")
+                for item in items
+                for idx, col_name in enumerate(item["columns"], start=1)
             ]
-        elif "tc.constraint_type = 'UNIQUE'" in normalized:
-            self._rows = [
-                (uq["name"], col_name, idx)
-                for uq in obj.get("unique_constraints", [])
-                for idx, col_name in enumerate(uq["columns"], start=1)
-            ]
-        elif "tc.constraint_type = 'FOREIGN KEY'" in normalized:
+        elif "FROM pg_catalog.pg_constraint" in normalized and "con.contype = 'f'" in normalized:
+            action_to_code = {
+                "NO ACTION": "a",
+                "RESTRICT": "r",
+                "CASCADE": "c",
+                "SET NULL": "n",
+                "SET DEFAULT": "d",
+            }
             rows = []
             for fk in obj.get("foreign_keys", []):
+                up_code = action_to_code.get(str(fk.get("on_update", "NO ACTION")).upper(), "a")
+                del_code = action_to_code.get(str(fk.get("on_delete", "NO ACTION")).upper(), "a")
                 for idx, (scol, tcol) in enumerate(
                     zip(fk["columns"], fk["target_columns"], strict=True), start=1
                 ):
                     rows.append(
-                        (fk["name"], scol, fk["target_schema"], fk["target_table"], tcol, idx)
+                        (
+                            fk["name"],
+                            scol,
+                            fk["target_schema"],
+                            fk["target_table"],
+                            tcol,
+                            idx,
+                            up_code,
+                            del_code,
+                            f"{obj['schema']}.{obj['name']}.{fk['name']}",
+                        )
                     )
             self._rows = rows
-        elif "FROM information_schema.view_table_usage" in normalized:
+        elif "FROM pg_catalog.pg_class vc" in normalized and "pg_catalog.pg_depend" in normalized:
             self._rows = [tuple(dep.split(".", 1)) for dep in obj.get("dependencies", [])]
         elif "FROM pg_catalog.pg_index" in normalized:
             self._rows = [
@@ -1199,3 +1222,266 @@ def test_same_pipeline_discovers_official_university_and_logistics_schemas():
         for rel in log_report.relationships
     )
     assert "bayan_dev_logistics_reader" not in log_report.markdown_ar
+
+
+def test_introspector_cross_schema_composite_order_fk_rules_duplicate_names_and_scope():
+    """اختبار انحدار شامل للربط بين المخططات، المفاتيح المركبة المرتبة، التشابه، وقواعد FK."""
+    multi_schema_catalog = {
+        "objects": [
+            {
+                "schema": "billing",
+                "name": "contracts",
+                "object_type": "table",
+                "comment": "عقود الفوترة",
+                "columns": [
+                    {
+                        "name": "tenant_code",
+                        "data_type": "character varying",
+                        "ordinal_position": 1,
+                    },
+                    {"name": "contract_no", "data_type": "integer", "ordinal_position": 2},
+                ],
+                "primary_keys": [
+                    {"name": "contracts_pkey", "columns": ["tenant_code", "contract_no"]}
+                ],
+                "unique_constraints": [
+                    {"name": "uq_code", "columns": ["tenant_code", "contract_no"]}
+                ],
+                "foreign_keys": [],
+                "indexes": [],
+            },
+            {
+                "schema": "sales",
+                "name": "invoices",
+                "object_type": "table",
+                "comment": "الفواتير",
+                "columns": [
+                    {"name": "invoice_id", "data_type": "bigint", "ordinal_position": 1},
+                    {"name": "ref_contract_no", "data_type": "integer", "ordinal_position": 2},
+                    {
+                        "name": "ref_tenant_code",
+                        "data_type": "character varying",
+                        "ordinal_position": 3,
+                    },
+                ],
+                "primary_keys": [{"name": "pk_main", "columns": ["invoice_id"]}],
+                "unique_constraints": [{"name": "uq_code", "columns": ["ref_contract_no"]}],
+                "foreign_keys": [
+                    {
+                        "name": "fk_shared_contract",
+                        "columns": ["ref_contract_no", "ref_tenant_code"],
+                        "target_schema": "billing",
+                        "target_table": "contracts",
+                        "target_columns": ["contract_no", "tenant_code"],
+                        "on_update": "CASCADE",
+                        "on_delete": "SET NULL",
+                    }
+                ],
+                "indexes": [],
+            },
+            {
+                "schema": "sales",
+                "name": "receipts",
+                "object_type": "table",
+                "comment": "السندات",
+                "columns": [
+                    {"name": "receipt_id", "data_type": "bigint", "ordinal_position": 1},
+                    {"name": "ref_contract_no", "data_type": "integer", "ordinal_position": 2},
+                    {
+                        "name": "ref_tenant_code",
+                        "data_type": "character varying",
+                        "ordinal_position": 3,
+                    },
+                ],
+                "primary_keys": [{"name": "pk_main", "columns": ["receipt_id"]}],
+                "unique_constraints": [{"name": "uq_code", "columns": ["ref_contract_no"]}],
+                "foreign_keys": [
+                    {
+                        "name": "fk_shared_contract",
+                        "columns": ["ref_tenant_code", "ref_contract_no"],
+                        "target_schema": "billing",
+                        "target_table": "contracts",
+                        "target_columns": ["tenant_code", "contract_no"],
+                        "on_update": "RESTRICT",
+                        "on_delete": "NO ACTION",
+                    }
+                ],
+                "indexes": [],
+            },
+            {
+                "schema": "secret_hr",
+                "name": "salaries",
+                "object_type": "table",
+                "columns": [{"name": "id", "data_type": "integer", "ordinal_position": 1}],
+                "primary_keys": [{"name": "salaries_pkey", "columns": ["id"]}],
+                "unique_constraints": [],
+                "foreign_keys": [],
+                "indexes": [],
+            },
+        ]
+    }
+
+    # نطاق مصرح محدد: billing + sales فقط مع pg_catalog المحجوب
+    conn = InMemoryPostgresConnection(multi_schema_catalog, transaction_read_only="on")
+    report = DiscoveryPipeline(connect_fn=lambda **_kw: conn).run(
+        PostgresConnectionSettings(schemas=("billing", "sales", "pg_catalog"))
+    )
+
+    assert report.schemas == ("billing", "sales")
+    assert all(obj.schema in {"billing", "sales"} for obj in report.objects)
+    assert report.counts.primary_keys == 3
+    assert report.counts.unique_constraints == 3
+    assert report.counts.foreign_keys == 2
+
+    invoices = next(o for o in report.objects if o.schema_qualified_name == "sales.invoices")
+    receipts = next(o for o in report.objects if o.schema_qualified_name == "sales.receipts")
+    assert invoices.foreign_keys[0].columns == ("ref_contract_no", "ref_tenant_code")
+    assert invoices.foreign_keys[0].target_schema == "billing"
+    assert invoices.foreign_keys[0].target_table == "contracts"
+    assert invoices.foreign_keys[0].target_columns == ("contract_no", "tenant_code")
+    assert receipts.foreign_keys[0].columns == ("ref_tenant_code", "ref_contract_no")
+    assert receipts.foreign_keys[0].target_columns == ("tenant_code", "contract_no")
+
+    # التحقق المباشر من حقول on_update / on_delete في مخرجات introspect الخام
+    raw_objects = PostgresIntrospector(
+        connect_fn=lambda **_kw: InMemoryPostgresConnection(multi_schema_catalog)
+    ).introspect(PostgresConnectionSettings(schemas=("sales",)))
+    assert [o["schema"] for o in raw_objects] == ["sales", "sales"]
+    raw_inv = next(o for o in raw_objects if o["name"] == "invoices")
+    raw_rec = next(o for o in raw_objects if o["name"] == "receipts")
+    assert raw_inv["foreign_keys"][0]["on_update"] == "CASCADE"
+    assert raw_inv["foreign_keys"][0]["on_delete"] == "SET NULL"
+    assert raw_rec["foreign_keys"][0]["on_update"] == "RESTRICT"
+    assert raw_rec["foreign_keys"][0]["on_delete"] == "NO ACTION"
+
+    with pytest.raises(PostgresIntrospectionError, match="مخططات غير نظامية"):
+        PostgresIntrospector(
+            connect_fn=lambda **_kw: InMemoryPostgresConnection(multi_schema_catalog)
+        ).introspect(PostgresConnectionSettings(schemas=("pg_catalog", "information_schema")))
+
+
+def _connect_live_readonly_or_skip(
+    *, database: str, username: str, password: str, port: int = 5433
+) -> PostgresConnectionSettings:
+    try:
+        import psycopg
+    except ImportError:
+        pytest.skip("psycopg غير مثبت لتشغيل الاختبار الحي.")
+    try:
+        with psycopg.connect(
+            host="127.0.0.1",
+            port=port,
+            dbname=database,
+            user=username,
+            password=password,
+            connect_timeout=2,
+            options="-c default_transaction_read_only=on",
+        ) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+    except Exception as exc:
+        pytest.skip(f"قاعدة {database} الحية غير متاحة على 127.0.0.1:{port}: {exc}")
+    return PostgresConnectionSettings(
+        host="127.0.0.1",
+        port=port,
+        database=database,
+        username=username,
+        password=password,
+        schemas=("public",) if database == "university" else ("logistics",),
+    )
+
+
+def test_live_university_readonly_constraints_and_views():
+    """اختبار انحدار حي بدور القراءة فقط bayan_reader على قاعدة الجامعة."""
+    pg_settings = _connect_live_readonly_or_skip(
+        database="university",
+        username="bayan_reader",
+        password="bayan_dev_reader",
+    )
+    raw = PostgresIntrospector().introspect(pg_settings)
+    report = DiscoveryPipeline().run(pg_settings)
+
+    assert report.counts.tables == 9
+    assert report.counts.views >= 3
+    assert report.counts.primary_keys == 9
+    assert report.counts.foreign_keys == 10
+    assert report.counts.unique_constraints == 7
+    assert len(report.relationships) == 10
+
+    obj_map = {obj.name: obj for obj in report.objects}
+    rel_tbl = obj_map["op_student_course_rel"]
+    assert rel_tbl.primary_keys[0].columns == ("student_id", "subject_id")
+    assert {(fk.columns, fk.target_table, fk.target_columns) for fk in rel_tbl.foreign_keys} == {
+        (("student_id",), "op_student", ("id",)),
+        (("subject_id",), "op_subject", ("id",)),
+    }
+
+    batch_tbl = obj_map["op_batch"]
+    assert [u.columns for u in batch_tbl.unique_constraints] == [("course_id", "name")]
+
+    raw_by_name = {o["name"]: o for o in raw}
+    batch_fk = raw_by_name["op_batch"]["foreign_keys"][0]
+    assert batch_fk["on_delete"] == "CASCADE"
+    assert batch_fk["on_update"] == "NO ACTION"
+
+    fees_view = obj_map["v_fees_summary"]
+    assert set(fees_view.dependencies) == {
+        "public.op_course",
+        "public.op_student",
+        "public.op_student_fees_details",
+        "public.res_partner",
+    }
+
+
+def test_live_logistics_readonly_constraints_composite_fk_and_views():
+    """اختبار انحدار حي بدور القراءة فقط bayan_logistics_reader على logistics_demo."""
+    pg_settings = _connect_live_readonly_or_skip(
+        database="logistics_demo",
+        username="bayan_logistics_reader",
+        password="bayan_dev_logistics_reader",
+    )
+    raw = PostgresIntrospector().introspect(pg_settings)
+    report = DiscoveryPipeline().run(pg_settings)
+
+    assert report.counts.tables == 6
+    assert report.counts.views == 2
+    assert report.counts.primary_keys == 6
+    assert report.counts.foreign_keys == 6
+    assert report.counts.unique_constraints == 5
+    assert len(report.relationships) == 6
+
+    obj_map = {obj.name: obj for obj in report.objects}
+    assert obj_map["route_stops"].primary_keys[0].columns == ("shipment_id", "stop_seq")
+
+    conf = obj_map["delivery_confirmations"]
+    assert [u.columns for u in conf.unique_constraints] == [("shipment_id", "stop_seq")]
+    assert {
+        (fk.name, fk.columns, fk.target_schema, fk.target_table, fk.target_columns)
+        for fk in conf.foreign_keys
+    } == {
+        ("fk_confirmations_driver", ("driver_id",), "logistics", "drivers", ("driver_id",)),
+        (
+            "fk_confirmations_route_stop",
+            ("shipment_id", "stop_seq"),
+            "logistics",
+            "route_stops",
+            ("shipment_id", "stop_seq"),
+        ),
+    }
+
+    raw_conf = next(o for o in raw if o["name"] == "delivery_confirmations")
+    route_fk = next(
+        fk for fk in raw_conf["foreign_keys"] if fk["name"] == "fk_confirmations_route_stop"
+    )
+    assert route_fk["on_update"] == "NO ACTION"
+    assert route_fk["on_delete"] == "NO ACTION"
+
+    assert set(obj_map["v_active_shipments_overview"].dependencies) == {
+        "logistics.carriers",
+        "logistics.shipments",
+        "logistics.warehouses",
+    }
+    assert set(obj_map["v_warehouse_dispatch_summary"].dependencies) == {
+        "logistics.shipments",
+        "logistics.warehouses",
+    }
