@@ -123,9 +123,15 @@ def apply_views(database_url: str) -> None:
 
 
 def run_onboarding() -> None:
-    """تشغيل خط التهيئة الموحد بروابط البيئة (المنصة مباشرة، المصدر كما هو)."""
-    platform_direct = _to_direct(os.environ["DATABASE_URL"])
-    os.environ["DATABASE_URL"] = platform_direct
+    """تشغيل خط التهيئة الموحد بروابط البيئة (المنصة والمصدر مباشرة بلا مجمع).
+
+    فك التجميع ضروري للمنصة (سلامة DDL على pgvector) وللمصدر أيضًا: استبطان
+    pg_catalog يمرر statement_timeout كباراميتر إقلاع يرفضه pgbouncer في Neon.
+    """
+    os.environ["DATABASE_URL"] = _to_direct(os.environ["DATABASE_URL"])
+    source_dsn = os.environ.get("ODOO_DB_DSN", "").strip()
+    if source_dsn:
+        os.environ["ODOO_DB_DSN"] = _to_direct(source_dsn)
     sys.path.insert(0, str(BACKEND_ROOT))
 
     from app.services.onboarding.cli import main as onboarding_main
