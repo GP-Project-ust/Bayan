@@ -12,7 +12,7 @@ class Settings(BaseSettings):
 
     # ---------- التطبيق ----------
     app_name: str = "بيان — Bayan API"
-    version: str = "0.1.0"
+    version: str = "2.1.0"
     api_prefix: str = "/api/v1"
     cors_origins: str = "http://localhost:3000"
 
