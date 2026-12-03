@@ -6,8 +6,9 @@ FROM python:3.11-slim
 WORKDIR /app
 
 # الاعتماديات أولاً (طبقة تُخزَّن ما دامت requirements لم تتغير)
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# حاوية التطوير المحلية: مجموعة التشغيل + أدوات التطوير (uvicorn/qdrant/pytest)
+COPY requirements.txt requirements-dev.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-dev.txt
 
 # شيفية التطبيق
 COPY app ./app
