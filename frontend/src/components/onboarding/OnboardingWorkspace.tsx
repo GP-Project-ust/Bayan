@@ -50,17 +50,17 @@ const DEFAULT_OPERATOR = "مشغل التهيئة";
 
 function statusBadge(status: string) {
   const map: Record<string, string> = {
-    approved: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-    active: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-    healthy: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-    connected: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-    synced: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-    pending: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-    escalated: "bg-orange-500/15 text-orange-300 border-orange-500/30",
-    drift_detected: "bg-orange-500/15 text-orange-300 border-orange-500/30",
-    rejected: "bg-rose-500/15 text-rose-300 border-rose-500/30",
+    approved: "bg-emerald-50 text-emerald-800 border-emerald-300 font-semibold",
+    active: "bg-emerald-50 text-emerald-800 border-emerald-300 font-semibold",
+    healthy: "bg-emerald-50 text-emerald-800 border-emerald-300 font-semibold",
+    connected: "bg-emerald-50 text-emerald-800 border-emerald-300 font-semibold",
+    synced: "bg-emerald-50 text-emerald-800 border-emerald-300 font-semibold",
+    pending: "bg-amber-50 text-amber-800 border-amber-300 font-semibold",
+    escalated: "bg-orange-50 text-orange-800 border-orange-300 font-semibold",
+    drift_detected: "bg-orange-50 text-orange-800 border-orange-300 font-semibold",
+    rejected: "bg-rose-50 text-rose-800 border-rose-300 font-semibold",
   };
-  return map[status] ?? "bg-slate-700/40 text-slate-300 border-slate-600";
+  return map[status] ?? "bg-slate-100 text-slate-700 border-slate-300 font-semibold";
 }
 
 export function OnboardingWorkspace() {
@@ -191,11 +191,11 @@ export function OnboardingWorkspace() {
 
   return (
     <AppShell mode="admin" layoutClassName="feature-layout" workspaceClassName="feature-workspace">
-      <div className="space-y-6 p-6 text-slate-100" dir="rtl">
+      <div className="space-y-6 p-6 text-[#0F172A]" dir="rtl">
         <header className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <h1 className="text-xl font-bold text-white">مركز التهيئة الذكية والمعرفة الدلالية</h1>
-            <p className="mt-1 text-sm text-slate-400">
+            <h1 className="text-xl font-bold text-[#0A2342]">مركز التهيئة الذكية والمعرفة الدلالية</h1>
+            <p className="mt-1 text-sm text-slate-600">
               إدارة المراحل 0–8: الاستلام، الاستبطان الحتمي، النطاقات، المفاهيم، العلاقات، الفهرسة الدلالية في
               pgvector و Catalog v2
             </p>
@@ -203,7 +203,7 @@ export function OnboardingWorkspace() {
           <div className="flex shrink-0 items-center gap-2">
             <Link
               href={PLATFORM_ROUTES.onboardingHistory}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/70 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-[#0A2342] shadow-sm hover:bg-slate-50"
             >
               <History className="h-3.5 w-3.5" />
               <span>سجل التهيئة والأرشيف</span>
@@ -211,7 +211,7 @@ export function OnboardingWorkspace() {
             <button
               type="button"
               onClick={() => void refreshList()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs text-cyan-200 hover:bg-cyan-500/20"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#007681]/35 bg-[#EFFBFC] px-3 py-1.5 text-xs font-semibold text-[#004D54] hover:bg-[#CBF4F7]"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               <span>تحديث</span>
@@ -220,41 +220,41 @@ export function OnboardingWorkspace() {
         </header>
         {/* شريط حالة البوابة والنظام */}
         <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
-            <div className="text-xs text-slate-400">مزود LLM الموحد</div>
-            <div className="mt-1 text-sm font-semibold text-cyan-300">
+          <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 shadow-sm">
+            <div className="text-xs font-medium text-slate-600">مزود LLM الموحد</div>
+            <div className="mt-1 text-sm font-semibold text-[#00636D]">
               {systemReadiness?.ai_gateway.provider ?? "—"} ({systemReadiness?.ai_gateway.model ?? "—"})
             </div>
           </div>
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
-            <div className="text-xs text-slate-400">مزود التضمين (pgvector)</div>
-            <div className="mt-1 text-sm font-semibold text-emerald-300">
+          <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 shadow-sm">
+            <div className="text-xs font-medium text-slate-600">مزود التضمين (pgvector)</div>
+            <div className="mt-1 text-sm font-semibold text-emerald-700">
               {systemReadiness?.embedding_provider ?? "—"} / {systemReadiness?.embedding_model ?? "—"}
             </div>
           </div>
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
-            <div className="text-xs text-slate-400">عقد الكتالوج النشط</div>
-            <div className="mt-1 text-sm font-semibold text-amber-300">
+          <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 shadow-sm">
+            <div className="text-xs font-medium text-slate-600">عقد الكتالوج النشط</div>
+            <div className="mt-1 text-sm font-semibold text-amber-700">
               {systemReadiness?.catalog_provider_active ?? "legacy"}
             </div>
           </div>
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
-            <label className="block text-xs text-slate-400">المشغل البشري المعتمد</label>
+          <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 shadow-sm">
+            <label className="block text-xs font-medium text-slate-600">المشغل البشري المعتمد</label>
             <input
               value={operatorName}
               onChange={(e) => setOperatorName(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-sm text-white"
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-sm text-[#0F172A] focus:border-[#007681] focus:outline-none"
             />
           </div>
         </div>
 
         {errorMsg && (
-          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+          <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-900">
             {errorMsg}
           </div>
         )}
         {infoMsg && (
-          <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200">
+          <div className="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900">
             {infoMsg}
           </div>
         )}
@@ -262,9 +262,9 @@ export function OnboardingWorkspace() {
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* قائمة المؤسسات وإنشاء ملف استلام جديد */}
           <div className="space-y-4 lg:col-span-4">
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4">
-              <h2 className="mb-3 flex items-center gap-2 text-sm font-bold text-white">
-                <Plus className="h-4 w-4 text-cyan-400" />
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-sm">
+              <h2 className="mb-3 flex items-center gap-2 text-sm font-bold text-[#0A2342]">
+                <Plus className="h-4 w-4 text-[#007681]" />
                 <span>المرحلة 0 — إنشاء ملف استلام جديد</span>
               </h2>
               <div className="space-y-2.5 text-sm">
@@ -272,19 +272,19 @@ export function OnboardingWorkspace() {
                   value={orgName}
                   onChange={(e) => setOrgName(e.target.value)}
                   placeholder="اسم المؤسسة أو الجهة"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[#0F172A] placeholder:text-slate-400 focus:border-[#007681] focus:outline-none"
                 />
                 <input
                   value={orgSector}
                   onChange={(e) => setOrgSector(e.target.value)}
                   placeholder="القطاع (تعليمي / مالي / لوجستي)"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[#0F172A] placeholder:text-slate-400 focus:border-[#007681] focus:outline-none"
                 />
                 <input
                   value={orgGoals}
                   onChange={(e) => setOrgGoals(e.target.value)}
                   placeholder="أهداف الربط والتحليل المؤسسي"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[#0F172A] placeholder:text-slate-400 focus:border-[#007681] focus:outline-none"
                 />
                 <button
                   type="button"
@@ -301,15 +301,15 @@ export function OnboardingWorkspace() {
                       return created;
                     })
                   }
-                  className="w-full rounded-lg bg-cyan-600 px-3 py-2 text-xs font-bold text-white hover:bg-cyan-500 disabled:opacity-40"
+                  className="w-full rounded-lg bg-[#007681] px-3 py-2 text-xs font-bold text-white hover:bg-[#00636D] disabled:opacity-40"
                 >
                   إنشاء وبدء التهيئة
                 </button>
               </div>
             </div>
 
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4">
-              <h3 className="mb-3 text-sm font-bold text-white">المؤسسات قيد التهيئة والنشطة ({orgs.length})</h3>
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-sm">
+              <h3 className="mb-3 text-sm font-bold text-[#0A2342]">المؤسسات قيد التهيئة والنشطة ({orgs.length})</h3>
               <div className="space-y-2">
                 {orgs.map((item) => (
                   <button
@@ -318,24 +318,24 @@ export function OnboardingWorkspace() {
                     onClick={() => void loadOrganization(item.id)}
                     className={`w-full rounded-xl border p-3 text-right transition ${
                       selectedOrg?.id === item.id
-                        ? "border-cyan-500 bg-cyan-500/10"
-                        : "border-slate-800 bg-slate-950/60 hover:border-slate-700"
+                        ? "border-[#007681] bg-[#EFFBFC] shadow-sm"
+                        : "border-[#E2E8F0] bg-[#F8FAFC] hover:border-slate-300 hover:bg-slate-50"
                     }`}
                   >
                     <div className="flex items-center justify-between">
-                      <span className="font-semibold text-white">{item.name}</span>
+                      <span className="font-semibold text-[#0A2342]">{item.name}</span>
                       <span className={`rounded-full border px-2 py-0.5 text-[11px] ${statusBadge(item.status)}`}>
                         {item.status === "active" ? "مفعّلة" : "قيد الإعداد"}
                       </span>
                     </div>
-                    <div className="mt-1 flex items-center justify-between text-xs text-slate-400">
+                    <div className="mt-1 flex items-center justify-between text-xs text-slate-600">
                       <span>{item.sector || "عام"}</span>
                       <span className="num">{item.progress}%</span>
                     </div>
                   </button>
                 ))}
                 {orgs.length === 0 && (
-                  <p className="text-xs text-slate-400">لا توجد مؤسسات مسجلة بعد. أنشئ أول ملف من النموذج أعلاه.</p>
+                  <p className="text-xs text-slate-600">لا توجد مؤسسات مسجلة بعد. أنشئ أول ملف من النموذج أعلاه.</p>
                 )}
               </div>
             </div>
@@ -344,13 +344,13 @@ export function OnboardingWorkspace() {
           {/* مسار المراحل 0–8 التفصيلي */}
           <div className="space-y-4 lg:col-span-8">
             {!selectedOrg ? (
-              <div className="flex h-64 items-center justify-center rounded-2xl border border-dashed border-slate-700 bg-slate-900/40 text-sm text-slate-400">
+              <div className="flex h-64 items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 text-sm text-slate-600">
                 اختر مؤسسة من القائمة أو أنشئ ملفاً جديداً لإدارة المراحل 0–8.
               </div>
             ) : (
               <>
                 {/* شريط المراحل 0–8 */}
-                <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-3">
+                <div className="rounded-2xl border border-[#E2E8F0] bg-white p-3 shadow-sm">
                   <div className="grid grid-cols-3 gap-2 md:grid-cols-9">
                     {STAGES.map((st) => {
                       const Icon = st.icon;
@@ -362,8 +362,8 @@ export function OnboardingWorkspace() {
                           onClick={() => setActiveStage(st.key)}
                           className={`flex flex-col items-center gap-1 rounded-xl border p-2 text-center text-[11px] transition ${
                             active
-                              ? "border-cyan-400 bg-cyan-500/15 text-cyan-200"
-                              : "border-slate-800 bg-slate-950/50 text-slate-400 hover:text-slate-200"
+                              ? "border-[#007681] bg-[#EFFBFC] text-[#004D54] shadow-sm"
+                              : "border-[#E2E8F0] bg-[#F8FAFC] text-slate-700 hover:bg-slate-100 hover:text-[#0A2342]"
                           }`}
                         >
                           <Icon className="h-4 w-4" />
@@ -378,14 +378,14 @@ export function OnboardingWorkspace() {
 
                 {/* المرحلة 0 */}
                 {activeStage === "intake" && (
-                  <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 space-y-4">
+                  <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-4 shadow-sm">
                     <div className="flex items-center justify-between">
-                      <h3 className="text-base font-bold text-white">المرحلة 0: استلام الملف واعتماد الاكتمال</h3>
+                      <h3 className="text-base font-bold text-[#0A2342]">المرحلة 0: استلام الملف واعتماد الاكتمال</h3>
                       <span className={`rounded-full border px-3 py-1 text-xs ${statusBadge(selectedOrg.intake.approved ? "approved" : "pending")}`}>
                         {selectedOrg.intake.approved ? "معتمد" : "بانتظار الاعتماد"}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-400">
+                    <p className="text-xs text-slate-600">
                       الأهداف: {selectedOrg.intake.goals || "استبطان المخطط وتوليد الكتالوج الدلالي المعتمد."}
                     </p>
                     <button
@@ -396,7 +396,7 @@ export function OnboardingWorkspace() {
                           onboardingApi.approveIntake(selectedOrg.id, operatorName)
                         )
                       }
-                      className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-40"
+                      className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-40"
                     >
                       اعتماد اكتمال الاستلام والانتقال للاتصال
                     </button>
@@ -405,19 +405,19 @@ export function OnboardingWorkspace() {
 
                 {/* المرحلة 1 */}
                 {activeStage === "connection" && (
-                  <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 space-y-4">
-                    <h3 className="text-base font-bold text-white">المرحلة 1: مصادر البيانات الآمنة (قراءة فقط)</h3>
+                  <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-4 shadow-sm">
+                    <h3 className="text-base font-bold text-[#0A2342]">المرحلة 1: مصادر البيانات الآمنة (قراءة فقط)</h3>
                     <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3 text-xs">
                       <input
                         value={srcName}
                         onChange={(e) => setSrcName(e.target.value)}
                         placeholder="اسم المصدر"
-                        className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                        className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-[#0F172A] placeholder:text-slate-400 focus:border-[#007681] focus:outline-none"
                       />
                       <select
                         value={srcEngine}
                         onChange={(e) => setSrcEngine(e.target.value)}
-                        className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                        className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-[#0F172A] focus:border-[#007681] focus:outline-none"
                       >
                         <option value="postgresql">PostgreSQL (عبر PR-1)</option>
                         <option value="sqlite">SQLite (قراءة فقط)</option>
@@ -429,7 +429,7 @@ export function OnboardingWorkspace() {
                         value={srcDb}
                         onChange={(e) => setSrcDb(e.target.value)}
                         placeholder="اسم القاعدة / مسار SQLite"
-                        className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                        className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-[#0F172A] placeholder:text-slate-400 focus:border-[#007681] focus:outline-none"
                       />
                       {srcEngine !== "sqlite" && (
                         <>
@@ -437,19 +437,19 @@ export function OnboardingWorkspace() {
                             value={srcHost}
                             onChange={(e) => setSrcHost(e.target.value)}
                             placeholder="المضيف (localhost)"
-                            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-[#0F172A] placeholder:text-slate-400 focus:border-[#007681] focus:outline-none"
                           />
                           <input
                             value={srcPort}
                             onChange={(e) => setSrcPort(e.target.value)}
                             placeholder="المنفذ (5433)"
-                            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-[#0F172A] placeholder:text-slate-400 focus:border-[#007681] focus:outline-none"
                           />
                           <input
                             value={srcUser}
                             onChange={(e) => setSrcUser(e.target.value)}
                             placeholder="مستخدم القراءة فقط"
-                            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-[#0F172A] placeholder:text-slate-400 focus:border-[#007681] focus:outline-none"
                           />
                         </>
                       )}
@@ -457,7 +457,7 @@ export function OnboardingWorkspace() {
                         value={srcSchema}
                         onChange={(e) => setSrcSchema(e.target.value)}
                         placeholder="المخطط (public)"
-                        className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                        className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-[#0F172A] placeholder:text-slate-400 focus:border-[#007681] focus:outline-none"
                       />
                     </div>
                     <button
@@ -477,7 +477,7 @@ export function OnboardingWorkspace() {
                           })
                         )
                       }
-                      className="rounded-lg bg-cyan-600 px-4 py-2 text-xs font-bold text-white hover:bg-cyan-500"
+                      className="rounded-lg bg-[#007681] px-4 py-2 text-xs font-bold text-white hover:bg-[#00636D]"
                     >
                       إضافة المصدر بصلاحية قراءة فقط
                     </button>
@@ -486,13 +486,13 @@ export function OnboardingWorkspace() {
                       {selectedOrg.data_sources.map((src) => (
                         <div
                           key={src.id}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs"
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs"
                         >
                           <div>
-                            <div className="font-semibold text-white">
-                              {src.name} — <span className="text-cyan-300">{src.engine}</span> ({src.database})
+                            <div className="font-semibold text-[#0A2342]">
+                              {src.name} — <span className="text-[#00636D]">{src.engine}</span> ({src.database})
                             </div>
-                            <div className="text-slate-400">
+                            <div className="text-slate-600">
                               <Lock className="inline h-3 w-3 ml-1" />
                               قراءة فقط — كلمة المرور عابرة ولا تُحفظ في القاعدة
                             </div>
@@ -506,7 +506,7 @@ export function OnboardingWorkspace() {
                                 onChange={(e) =>
                                   setEphemeralPasswords((prev) => ({ ...prev, [src.id]: e.target.value }))
                                 }
-                                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-white"
+                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[#0F172A] placeholder:text-slate-400 focus:border-[#007681] focus:outline-none"
                               />
                             )}
                             <button
@@ -521,7 +521,7 @@ export function OnboardingWorkspace() {
                                   return res.organization;
                                 })
                               }
-                              className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white"
+                              className="rounded-lg bg-emerald-700 px-3 py-1.5 font-semibold text-white hover:bg-emerald-800"
                             >
                               اختبار الاتصال ({src.status})
                             </button>
@@ -534,15 +534,15 @@ export function OnboardingWorkspace() {
 
                 {/* المرحلة 2 */}
                 {activeStage === "discovery" && (
-                  <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 space-y-4">
+                  <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-4 shadow-sm">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
-                        <h3 className="text-base font-bold text-white">المرحلة 2: الاكتشاف الحتمي للمخطط (Zero-LLM)</h3>
-                        <p className="text-xs text-slate-400">
+                        <h3 className="text-base font-bold text-[#0A2342]">المرحلة 2: الاكتشاف الحتمي للمخطط (Zero-LLM)</h3>
+                        <p className="text-xs text-slate-600">
                           استخراج الكائنات، الأعمدة، المفاتيح، البصمة البنيوية SHA-256، والتوصيف العربي الحتمي من PR-1.
                         </p>
                       </div>
-                      <label className="flex items-center gap-2 text-xs text-slate-300">
+                      <label className="flex items-center gap-2 text-xs text-slate-700">
                         <input
                           type="checkbox"
                           checked={approveExternalAI}
@@ -564,7 +564,7 @@ export function OnboardingWorkspace() {
                           })
                         )
                       }
-                      className="inline-flex items-center gap-2 rounded-lg bg-cyan-600 px-4 py-2 text-xs font-bold text-white hover:bg-cyan-500"
+                      className="inline-flex items-center gap-2 rounded-lg bg-[#007681] px-4 py-2 text-xs font-bold text-white hover:bg-[#00636D]"
                     >
                       <Play className="h-3.5 w-3.5" />
                       <span>بدء الاستبطان الحتمي ({selectedOrg.physical_catalog.length} كائن مكتشف)</span>
@@ -572,16 +572,16 @@ export function OnboardingWorkspace() {
 
                     <div className="max-h-72 space-y-2 overflow-y-auto pt-2">
                       {selectedOrg.physical_catalog.map((tbl) => (
-                        <div key={tbl.object_ref} className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs">
+                        <div key={tbl.object_ref} className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs">
                           <div className="flex items-center justify-between">
-                            <span className="font-bold text-cyan-300">
+                            <span className="font-bold text-[#00636D]">
                               {tbl.schema_qualified_name} — {tbl.label_ar}
                             </span>
-                            <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
+                            <span className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
                               {tbl.object_type === "view" ? "مشهد SQL" : "جدول فيزيائي"} ({tbl.columns.length} عمود)
                             </span>
                           </div>
-                          <p className="mt-1 text-slate-400">{tbl.description_ar}</p>
+                          <p className="mt-1 text-slate-600">{tbl.description_ar}</p>
                         </div>
                       ))}
                     </div>
@@ -590,9 +590,9 @@ export function OnboardingWorkspace() {
 
                 {/* المرحلة 3 */}
                 {activeStage === "domains" && (
-                  <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 space-y-4">
+                  <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-4 shadow-sm">
                     <div className="flex items-center justify-between">
-                      <h3 className="text-base font-bold text-white">المرحلة 3: مراجعة واعتماد النطاقات الدلالية</h3>
+                      <h3 className="text-base font-bold text-[#0A2342]">المرحلة 3: مراجعة واعتماد النطاقات الدلالية</h3>
                       <button
                         type="button"
                         disabled={busy || selectedOrg.domains.length === 0}
@@ -601,17 +601,17 @@ export function OnboardingWorkspace() {
                             onboardingApi.bulkApproveStage(selectedOrg.id, "domains", operatorName)
                           )
                         }
-                        className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white"
+                        className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
                       >
                         اعتماد كل النطاقات
                       </button>
                     </div>
                     <div className="space-y-2.5">
                       {selectedOrg.domains.map((dom) => (
-                        <div key={dom.id} className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 text-xs">
+                        <div key={dom.id} className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs">
                           <div className="flex items-center justify-between">
-                            <div className="font-bold text-white">
-                              {dom.name_ar} <span className="text-slate-400">({dom.table_count} كائن)</span>
+                            <div className="font-bold text-[#0A2342]">
+                              {dom.name_ar} <span className="text-slate-600">({dom.table_count} كائن)</span>
                             </div>
                             <div className="flex items-center gap-2">
                               <span className={`rounded-full border px-2 py-0.5 ${statusBadge(dom.status)}`}>
@@ -627,7 +627,7 @@ export function OnboardingWorkspace() {
                                     })
                                   )
                                 }
-                                className="rounded bg-emerald-600 px-2.5 py-1 text-white"
+                                className="rounded bg-emerald-700 px-2.5 py-1 text-white hover:bg-emerald-800"
                               >
                                 اعتماد
                               </button>
@@ -642,26 +642,26 @@ export function OnboardingWorkspace() {
                                     })
                                   )
                                 }
-                                className="rounded bg-amber-600 px-2.5 py-1 text-white"
+                                className="rounded bg-amber-700 px-2.5 py-1 text-white hover:bg-amber-800"
                               >
                                 تصعيد
                               </button>
                             </div>
                           </div>
-                          <p className="mt-1 text-slate-400">{dom.description}</p>
+                          <p className="mt-1 text-slate-600">{dom.description}</p>
                         </div>
                       ))}
                     </div>
 
                     {/* نقل ودمج سريع */}
                     {selectedOrg.domains.length >= 2 && (
-                      <div className="grid grid-cols-1 gap-3 border-t border-slate-800 pt-3 md:grid-cols-2 text-xs">
-                        <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/50 p-3">
-                          <div className="font-semibold text-slate-200">نقل كائن إلى نطاق آخر</div>
+                      <div className="grid grid-cols-1 gap-3 border-t border-slate-200 pt-3 md:grid-cols-2 text-xs">
+                        <div className="space-y-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                          <div className="font-semibold text-[#0A2342]">نقل كائن إلى نطاق آخر</div>
                           <select
                             value={moveTableRef}
                             onChange={(e) => setMoveTableRef(e.target.value)}
-                            className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                            className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-[#0F172A] focus:border-[#007681] focus:outline-none"
                           >
                             <option value="">اختر كائناً...</option>
                             {selectedOrg.physical_catalog.map((t) => (
@@ -673,7 +673,7 @@ export function OnboardingWorkspace() {
                           <select
                             value={moveTargetDomainId}
                             onChange={(e) => setMoveTargetDomainId(e.target.value)}
-                            className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                            className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-[#0F172A] focus:border-[#007681] focus:outline-none"
                           >
                             <option value="">اختر النطاق الهدف...</option>
                             {selectedOrg.domains.map((d) => (
@@ -694,16 +694,16 @@ export function OnboardingWorkspace() {
                                 })
                               )
                             }
-                            className="rounded bg-cyan-600 px-3 py-1.5 font-semibold text-white disabled:opacity-40"
+                            className="rounded bg-[#007681] px-3 py-1.5 font-semibold text-white hover:bg-[#00636D] disabled:opacity-40"
                           >
                             نقل الكائن
                           </button>
                         </div>
-                        <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/50 p-3">
-                          <div className="font-semibold text-slate-200">دمج نطاقين متشابهين</div>
+                        <div className="space-y-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                          <div className="font-semibold text-[#0A2342]">دمج نطاقين متشابهين</div>
                           <div className="flex flex-wrap gap-2">
                             {selectedOrg.domains.map((d) => (
-                              <label key={d.id} className="flex items-center gap-1 text-slate-300">
+                              <label key={d.id} className="flex items-center gap-1 text-slate-700">
                                 <input
                                   type="checkbox"
                                   checked={mergeSelectedIds.includes(d.id)}
@@ -721,7 +721,7 @@ export function OnboardingWorkspace() {
                             value={mergeNameAr}
                             onChange={(e) => setMergeNameAr(e.target.value)}
                             placeholder="اسم النطاق المدمج"
-                            className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                            className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-[#0F172A] placeholder:text-slate-400 focus:border-[#007681] focus:outline-none"
                           />
                           <button
                             type="button"
@@ -736,7 +736,7 @@ export function OnboardingWorkspace() {
                                 })
                               )
                             }
-                            className="rounded bg-cyan-600 px-3 py-1.5 font-semibold text-white disabled:opacity-40"
+                            className="rounded bg-[#007681] px-3 py-1.5 font-semibold text-white hover:bg-[#00636D] disabled:opacity-40"
                           >
                             تنفيذ الدمج
                           </button>
@@ -748,9 +748,9 @@ export function OnboardingWorkspace() {
 
                 {/* المرحلة 4 */}
                 {activeStage === "concepts" && (
-                  <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 space-y-4">
+                  <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-4 shadow-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-base font-bold text-white">المرحلة 4: المفاهيم العربية والتصنيف الأمني</h3>
+                      <h3 className="text-base font-bold text-[#0A2342]">المرحلة 4: المفاهيم العربية والتصنيف الأمني</h3>
                       <div className="flex gap-2">
                         <button
                           type="button"
@@ -762,7 +762,7 @@ export function OnboardingWorkspace() {
                               })
                             )
                           }
-                          className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200"
+                          className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50"
                         >
                           إعادة توليد غير المعتمد
                         </button>
@@ -773,7 +773,7 @@ export function OnboardingWorkspace() {
                               onboardingApi.bulkApproveStage(selectedOrg.id, "concepts", operatorName)
                             )
                           }
-                          className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white"
+                          className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
                         >
                           اعتماد الكل
                         </button>
@@ -781,12 +781,12 @@ export function OnboardingWorkspace() {
                     </div>
                     <div className="max-h-80 space-y-2 overflow-y-auto">
                       {selectedOrg.concepts.slice(0, 60).map((con) => (
-                        <div key={con.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs">
+                        <div key={con.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs">
                           <div>
-                            <div className="font-semibold text-white">
-                              {con.name_ar} — <span className="text-cyan-300">{con.technical_name}</span>
+                            <div className="font-semibold text-[#0A2342]">
+                              {con.name_ar} — <span className="text-[#00636D]">{con.technical_name}</span>
                             </div>
-                            <div className="text-slate-400">
+                            <div className="text-slate-600">
                               النوع: {con.source_type} | التصنيف: {con.classification ?? "public"}
                             </div>
                           </div>
@@ -804,7 +804,7 @@ export function OnboardingWorkspace() {
                                   })
                                 )
                               }
-                              className="rounded bg-emerald-600 px-2 py-1 text-white"
+                              className="rounded bg-emerald-700 px-2 py-1 text-white hover:bg-emerald-800"
                             >
                               اعتماد
                             </button>
@@ -819,7 +819,7 @@ export function OnboardingWorkspace() {
                                   })
                                 )
                               }
-                              className="rounded bg-rose-600 px-2 py-1 text-white"
+                              className="rounded bg-rose-700 px-2 py-1 text-white hover:bg-rose-800"
                             >
                               حجب
                             </button>
@@ -832,9 +832,9 @@ export function OnboardingWorkspace() {
 
                 {/* المرحلة 5 */}
                 {activeStage === "relationships" && (
-                  <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 space-y-4">
+                  <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-4 shadow-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-base font-bold text-white">المرحلة 5: العلاقات الفيزيائية والدلالية</h3>
+                      <h3 className="text-base font-bold text-[#0A2342]">المرحلة 5: العلاقات الفيزيائية والدلالية</h3>
                       <div className="flex gap-2">
                         <button
                           type="button"
@@ -847,7 +847,7 @@ export function OnboardingWorkspace() {
                               });
                             })
                           }
-                          className="rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-bold text-white"
+                          className="rounded-lg bg-[#007681] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#00636D]"
                         >
                           تحليل مرشحي العلاقات
                         </button>
@@ -858,18 +858,18 @@ export function OnboardingWorkspace() {
                               onboardingApi.bulkApproveStage(selectedOrg.id, "relationships", operatorName)
                             )
                           }
-                          className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white"
+                          className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
                         >
                           اعتماد المعلّق
                         </button>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-2 rounded-xl border border-slate-800 bg-slate-950/50 p-3 md:grid-cols-4 text-xs">
+                    <div className="grid grid-cols-1 gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 md:grid-cols-4 text-xs">
                       <select
                         value={relSourceCol}
                         onChange={(e) => setRelSourceCol(e.target.value)}
-                        className="rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                        className="rounded border border-slate-300 bg-white px-2 py-1.5 text-[#0F172A] focus:border-[#007681] focus:outline-none"
                       >
                         <option value="">عمود المصدر...</option>
                         {allColumns.map((c) => (
@@ -881,7 +881,7 @@ export function OnboardingWorkspace() {
                       <select
                         value={relTargetCol}
                         onChange={(e) => setRelTargetCol(e.target.value)}
-                        className="rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                        className="rounded border border-slate-300 bg-white px-2 py-1.5 text-[#0F172A] focus:border-[#007681] focus:outline-none"
                       >
                         <option value="">عمود الهدف...</option>
                         {allColumns.map((c) => (
@@ -894,7 +894,7 @@ export function OnboardingWorkspace() {
                         value={relLabel}
                         onChange={(e) => setRelLabel(e.target.value)}
                         placeholder="وصف العلاقة اليدوية"
-                        className="rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                        className="rounded border border-slate-300 bg-white px-2 py-1.5 text-[#0F172A] placeholder:text-slate-400 focus:border-[#007681] focus:outline-none"
                       />
                       <button
                         type="button"
@@ -912,7 +912,7 @@ export function OnboardingWorkspace() {
                             setRelLabel("");
                           })
                         }
-                        className="rounded bg-cyan-600 px-3 py-1.5 font-semibold text-white disabled:opacity-40"
+                        className="rounded bg-[#007681] px-3 py-1.5 font-semibold text-white hover:bg-[#00636D] disabled:opacity-40"
                       >
                         إضافة علاقة يدوية
                       </button>
@@ -920,12 +920,12 @@ export function OnboardingWorkspace() {
 
                     <div className="space-y-2">
                       {selectedOrg.relationships.map((rel) => (
-                        <div key={rel.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs">
+                        <div key={rel.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs">
                           <div>
-                            <div className="font-bold text-white">{rel.label}</div>
-                            <div className="text-slate-400">
+                            <div className="font-bold text-[#0A2342]">{rel.label}</div>
+                            <div className="text-slate-600">
                               {rel.source_table}.{rel.source_column} → {rel.target_table}.{rel.target_column} |{" "}
-                              <span className="text-cyan-300">
+                              <span className="font-medium text-[#00636D]">
                                 {rel.origin === "declared" ? "مفتاح أجنبي معلن" : rel.origin === "manual" ? "يدوي" : "مقترح بالذكاء"}
                               </span>
                             </div>
@@ -942,7 +942,7 @@ export function OnboardingWorkspace() {
                                   });
                                 })
                               }
-                              className="rounded bg-emerald-600 px-2 py-1 text-white"
+                              className="rounded bg-emerald-700 px-2 py-1 text-white hover:bg-emerald-800"
                             >
                               اعتماد
                             </button>
@@ -956,7 +956,7 @@ export function OnboardingWorkspace() {
                                   });
                                 })
                               }
-                              className="rounded bg-rose-600 px-2 py-1 text-white"
+                              className="rounded bg-rose-700 px-2 py-1 text-white hover:bg-rose-800"
                             >
                               رفض
                             </button>
@@ -969,16 +969,16 @@ export function OnboardingWorkspace() {
 
                 {/* المرحلة 6 */}
                 {activeStage === "activation" && (
-                  <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 space-y-4">
+                  <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-4 shadow-sm">
                     <div className="flex items-center justify-between">
-                      <h3 className="text-base font-bold text-white">المرحلة 6: بوابة التفعيل والربط بـ pgvector و Catalog v2</h3>
+                      <h3 className="text-base font-bold text-[#0A2342]">المرحلة 6: بوابة التفعيل والربط بـ pgvector و Catalog v2</h3>
                       <span className={`rounded-full border px-3 py-1 text-xs ${statusBadge(selectedOrg.status)}`}>
                         {selectedOrg.status === "active" ? "مفعّلة ومفهرسة" : readiness?.ready ? "جاهزة للتفعيل" : "محجوبة بالمعوقات"}
                       </span>
                     </div>
 
                     {readiness && readiness.blockers.length > 0 && (
-                      <div className="space-y-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+                      <div className="space-y-1.5 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-medium text-amber-900">
                         {readiness.blockers.map((b) => (
                           <div key={b.code}>• المرحلة {b.stage}: {b.message}</div>
                         ))}
@@ -989,7 +989,7 @@ export function OnboardingWorkspace() {
                       <input
                         value={handoverNote}
                         onChange={(e) => setHandoverNote(e.target.value)}
-                        className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                        className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-[#0F172A] focus:border-[#007681] focus:outline-none"
                       />
                       <button
                         type="button"
@@ -1002,7 +1002,7 @@ export function OnboardingWorkspace() {
                             })
                           )
                         }
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 font-bold text-white disabled:opacity-40"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 font-bold text-white hover:bg-emerald-800 disabled:opacity-40"
                       >
                         <CheckCircle2 className="h-4 w-4" />
                         <span>اعتماد التسليم وتفعيل Catalog v2</span>
@@ -1010,17 +1010,17 @@ export function OnboardingWorkspace() {
                     </div>
 
                     {selectedOrg.status === "active" && (
-                      <div className="space-y-4 border-t border-slate-800 pt-4">
+                      <div className="space-y-4 border-t border-slate-200 pt-4">
                         <div>
-                          <h4 className="mb-2 text-xs font-bold text-cyan-300">
+                          <h4 className="mb-2 text-xs font-bold text-[#00636D]">
                             مشاهد Catalog v2 المعتمدة الجاهزة لوكيل SQL ({catalogEntries.length})
                           </h4>
                           <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                             {catalogEntries.map((entry) => (
-                              <div key={entry.view} className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs">
-                                <div className="font-bold text-white">{entry.view}</div>
-                                <div className="mt-1 text-slate-400">{entry.description}</div>
-                                <div className="mt-1.5 text-[11px] text-emerald-300">
+                              <div key={entry.view} className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs">
+                                <div className="font-bold text-[#0A2342]">{entry.view}</div>
+                                <div className="mt-1 text-slate-600">{entry.description}</div>
+                                <div className="mt-1.5 text-[11px] font-medium text-emerald-700">
                                   الأعمدة ({entry.columns.length}) | المصدر: {entry.source}
                                 </div>
                               </div>
@@ -1028,13 +1028,13 @@ export function OnboardingWorkspace() {
                           </div>
                         </div>
 
-                        <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+                        <div className="space-y-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
                           <div className="flex gap-2">
                             <input
                               value={searchQuery}
                               onChange={(e) => setSearchQuery(e.target.value)}
                               placeholder="ابحث دلالياً بالعربية (مثال: الطلاب والرسوم)"
-                              className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                              className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#0F172A] placeholder:text-slate-400 focus:border-[#007681] focus:outline-none"
                             />
                             <button
                               type="button"
@@ -1046,18 +1046,18 @@ export function OnboardingWorkspace() {
                                   setErrorMsg(err instanceof Error ? err.message : "فشل البحث الدلالي");
                                 }
                               }}
-                              className="inline-flex items-center gap-1 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white"
+                              className="inline-flex items-center gap-1 rounded-lg bg-[#007681] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#00636D]"
                             >
                               <Search className="h-3.5 w-3.5" />
                               <span>بحث دلالي</span>
                             </button>
                           </div>
                           {searchHits.map((hit) => (
-                            <div key={hit.entry_id} className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2 text-xs">
+                            <div key={hit.entry_id} className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs">
                               <span>
-                                <strong className="text-cyan-300">{hit.label_ar}</strong> ({hit.schema_qualified_name})
+                                <strong className="text-[#00636D]">{hit.label_ar}</strong> ({hit.schema_qualified_name})
                               </span>
-                              <span className="num text-slate-400">تشابه: {hit.score.toFixed(3)}</span>
+                              <span className="num text-slate-600">تشابه: {hit.score.toFixed(3)}</span>
                             </div>
                           ))}
                         </div>
@@ -1068,9 +1068,9 @@ export function OnboardingWorkspace() {
 
                 {/* المرحلتان 7 و 8 */}
                 {(activeStage === "monitoring" || activeStage === "schema") && (
-                  <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 space-y-4">
+                  <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-4 shadow-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-base font-bold text-white">المرحلتان 7 و 8: مراقبة المخطط والمزامنة التزايدية</h3>
+                      <h3 className="text-base font-bold text-[#0A2342]">المرحلتان 7 و 8: مراقبة المخطط والمزامنة التزايدية</h3>
                       <div className="flex gap-2">
                         <button
                           type="button"
@@ -1083,7 +1083,7 @@ export function OnboardingWorkspace() {
                               })
                             )
                           }
-                          className="rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-40"
+                          className="rounded-lg bg-[#007681] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#00636D] disabled:opacity-40"
                         >
                           فحص المخطط الآن
                         </button>
@@ -1095,7 +1095,7 @@ export function OnboardingWorkspace() {
                               onboardingApi.syncSemanticCatalog(selectedOrg.id, operatorName)
                             )
                           }
-                          className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-40"
+                          className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-40"
                         >
                           مزامنة الفهرس والكتالوج
                         </button>
@@ -1104,10 +1104,10 @@ export function OnboardingWorkspace() {
 
                     <div className="space-y-2">
                       {selectedOrg.schema_changes.map((chg) => (
-                        <div key={chg.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs">
+                        <div key={chg.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs">
                           <div>
-                            <div className="font-bold text-white">{chg.title}</div>
-                            <div className="text-slate-400">{chg.details}</div>
+                            <div className="font-bold text-[#0A2342]">{chg.title}</div>
+                            <div className="text-slate-600">{chg.details}</div>
                           </div>
                           <div className="flex items-center gap-1.5">
                             <span className={`rounded-full border px-2 py-0.5 ${statusBadge(chg.status)}`}>{chg.status}</span>
@@ -1123,7 +1123,7 @@ export function OnboardingWorkspace() {
                                       })
                                     )
                                   }
-                                  className="rounded bg-emerald-600 px-2.5 py-1 text-white"
+                                  className="rounded bg-emerald-700 px-2.5 py-1 text-white hover:bg-emerald-800"
                                 >
                                   اعتماد للمزامنة
                                 </button>
@@ -1137,7 +1137,7 @@ export function OnboardingWorkspace() {
                                       })
                                     )
                                   }
-                                  className="rounded bg-rose-600 px-2.5 py-1 text-white"
+                                  className="rounded bg-rose-700 px-2.5 py-1 text-white hover:bg-rose-800"
                                 >
                                   تجاهل
                                 </button>
@@ -1147,7 +1147,7 @@ export function OnboardingWorkspace() {
                         </div>
                       ))}
                       {selectedOrg.schema_changes.length === 0 && (
-                        <p className="text-xs text-slate-400">لا توجد تغييرات معلّقة في المخطط. الحالة مستقرة.</p>
+                        <p className="text-xs text-slate-600">لا توجد تغييرات معلّقة في المخطط. الحالة مستقرة.</p>
                       )}
                     </div>
                   </div>
@@ -1155,8 +1155,8 @@ export function OnboardingWorkspace() {
 
                 {/* التحكم في إعادة تعيين المراحل وسجل التدقيق */}
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 text-xs space-y-2.5">
-                    <div className="flex items-center gap-1.5 font-bold text-amber-300">
+                  <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 text-xs space-y-2.5 shadow-sm">
+                    <div className="flex items-center gap-1.5 font-bold text-amber-800">
                       <RotateCcw className="h-4 w-4" />
                       <span>إعادة تعيين مرحلة وتبعياتها بأمان</span>
                     </div>
@@ -1164,7 +1164,7 @@ export function OnboardingWorkspace() {
                       <select
                         value={resetTarget}
                         onChange={(e) => setResetTarget(e.target.value)}
-                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-white"
+                        className="rounded border border-slate-300 bg-white px-2 py-1.5 text-[#0F172A] focus:border-[#007681] focus:outline-none"
                       >
                         {STAGES.map((s) => (
                           <option key={s.key} value={s.key}>
@@ -1176,7 +1176,7 @@ export function OnboardingWorkspace() {
                         value={resetReason}
                         onChange={(e) => setResetReason(e.target.value)}
                         placeholder="سبب إعادة التعيين"
-                        className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-white"
+                        className="flex-1 rounded border border-slate-300 bg-white px-2 py-1.5 text-[#0F172A] placeholder:text-slate-400 focus:border-[#007681] focus:outline-none"
                       />
                       <button
                         type="button"
@@ -1190,20 +1190,20 @@ export function OnboardingWorkspace() {
                             })
                           )
                         }
-                        className="rounded bg-amber-600 px-3 py-1.5 font-bold text-white"
+                        className="rounded bg-amber-700 px-3 py-1.5 font-bold text-white hover:bg-amber-800"
                       >
                         تصفير
                       </button>
                     </div>
                   </div>
 
-                  <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 text-xs">
-                    <div className="mb-2 font-bold text-white">آخر إجراءات التدقيق البشري</div>
-                    <div className="max-h-28 space-y-1.5 overflow-y-auto text-slate-300">
+                  <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 text-xs shadow-sm">
+                    <div className="mb-2 font-bold text-[#0A2342]">آخر إجراءات التدقيق البشري</div>
+                    <div className="max-h-28 space-y-1.5 overflow-y-auto text-slate-700">
                       {selectedOrg.audit_logs.slice(0, 6).map((log) => (
-                        <div key={log.id} className="flex justify-between border-b border-slate-800/70 pb-1">
+                        <div key={log.id} className="flex justify-between border-b border-slate-200 pb-1">
                           <span>
-                            <strong className="text-cyan-300">{log.actor}</strong>: {log.details}
+                            <strong className="text-[#00636D]">{log.actor}</strong>: {log.details}
                           </span>
                         </div>
                       ))}

@@ -28,18 +28,18 @@ export default function OnboardingHistoryPage() {
 
   return (
     <AppShell mode="admin" layoutClassName="feature-layout" workspaceClassName="feature-workspace">
-      <div className="space-y-4 p-6 text-slate-100" dir="rtl">
+      <div className="space-y-4 p-6 text-[#0F172A]" dir="rtl">
         <header className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <h1 className="text-xl font-bold text-white">سجل تشغيلات وأرشيف التهيئة الذكية</h1>
-            <p className="mt-1 text-sm text-slate-400">
+            <h1 className="text-xl font-bold text-[#0A2342]">سجل تشغيلات وأرشيف التهيئة الذكية</h1>
+            <p className="mt-1 text-sm text-slate-600">
               عرض تاريخ المؤسسات المهيّأة والمفعّلة والمؤرشفة
             </p>
           </div>
           <div className="flex shrink-0 gap-2">
             <Link
               href={PLATFORM_ROUTES.onboarding}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-[#0A2342] shadow-sm hover:bg-slate-50"
             >
               <ArrowRight className="h-3.5 w-3.5" />
               <span>العودة لمسار التهيئة</span>
@@ -47,7 +47,7 @@ export default function OnboardingHistoryPage() {
             <button
               type="button"
               onClick={() => void loadHistory()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs text-cyan-200"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#007681]/35 bg-[#EFFBFC] px-3 py-1.5 text-xs font-semibold text-[#004D54] hover:bg-[#CBF4F7]"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               <span>تحديث</span>
@@ -55,41 +55,41 @@ export default function OnboardingHistoryPage() {
           </div>
         </header>
         {error && (
-          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+          <div className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs font-medium text-rose-900">
             {error}
           </div>
         )}
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4">
-          <h2 className="mb-3 flex items-center gap-2 text-sm font-bold text-white">
-            <History className="h-4 w-4 text-cyan-400" />
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-sm">
+          <h2 className="mb-3 flex items-center gap-2 text-sm font-bold text-[#0A2342]">
+            <History className="h-4 w-4 text-[#007681]" />
             <span>جميع ملفات التهيئة ({items.length})</span>
           </h2>
           <div className="overflow-x-auto">
             <table className="w-full text-right text-xs">
-              <thead className="border-b border-slate-800 text-slate-400">
+              <thead className="border-b border-slate-200 bg-[#F1F5F9] text-[#0A2342]">
                 <tr>
-                  <th className="py-2">المؤسسة</th>
-                  <th className="py-2">القطاع</th>
-                  <th className="py-2">الحالة</th>
-                  <th className="py-2">المرحلة</th>
-                  <th className="py-2">الإنجاز</th>
-                  <th className="py-2">الأرشفة</th>
+                  <th className="px-3 py-2 font-semibold">المؤسسة</th>
+                  <th className="px-3 py-2 font-semibold">القطاع</th>
+                  <th className="px-3 py-2 font-semibold">الحالة</th>
+                  <th className="px-3 py-2 font-semibold">المرحلة</th>
+                  <th className="px-3 py-2 font-semibold">الإنجاز</th>
+                  <th className="px-3 py-2 font-semibold">الأرشفة</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/70">
+              <tbody className="divide-y divide-slate-200">
                 {items.map((item) => (
-                  <tr key={item.id}>
-                    <td className="py-2.5 font-semibold text-white">{item.name}</td>
-                    <td className="py-2.5 text-slate-300">{item.sector || "—"}</td>
-                    <td className="py-2.5 text-cyan-300">{item.status}</td>
-                    <td className="py-2.5 text-slate-300">{item.current_phase}</td>
-                    <td className="py-2.5 num">{item.progress}%</td>
-                    <td className="py-2.5 text-slate-400">{item.archived_at ? "مؤرشف" : "نشط"}</td>
+                  <tr key={item.id} className="hover:bg-[#F8FAFC]">
+                    <td className="px-3 py-2.5 font-semibold text-[#0A2342]">{item.name}</td>
+                    <td className="px-3 py-2.5 text-slate-700">{item.sector || "—"}</td>
+                    <td className="px-3 py-2.5 font-medium text-[#00636D]">{item.status}</td>
+                    <td className="px-3 py-2.5 text-slate-700">{item.current_phase}</td>
+                    <td className="px-3 py-2.5 num font-medium text-[#0F172A]">{item.progress}%</td>
+                    <td className="px-3 py-2.5 text-slate-600">{item.archived_at ? "مؤرشف" : "نشط"}</td>
                   </tr>
                 ))}
                 {items.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="py-6 text-center text-slate-400">
+                    <td colSpan={6} className="py-6 text-center text-slate-600">
                       لا توجد سجلات محفوظة حالياً.
                     </td>
                   </tr>

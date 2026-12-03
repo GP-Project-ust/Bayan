@@ -7,6 +7,142 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from .settings import SYSTEM_SCHEMAS, PostgresConnectionSettings
 
+_FK_ACTION_MAP: Dict[str, str] = {
+    "a": "NO ACTION",
+    "r": "RESTRICT",
+    "c": "CASCADE",
+    "n": "SET NULL",
+    "d": "SET DEFAULT",
+}
+
+
+def _map_fk_action(raw_code: Any) -> str:
+    code = str(raw_code or "a").strip().lower()
+    return _FK_ACTION_MAP.get(code, "NO ACTION")
+
+
+def _fetch_key_constraints(
+    execute: Callable[[str, tuple[Any, ...]], None],
+    cursor: Any,
+    *,
+    contype: str,
+    schema_name: str,
+    table_name: str,
+) -> List[Dict[str, Any]]:
+    """استخراج قيود المفاتيح الأساسية والفريدة من pg_catalog لدور SELECT-only."""
+    execute(
+        "SELECT con.conname, a.attname, keys.ordinality, con.oid "
+        "FROM pg_catalog.pg_constraint con "
+        "JOIN pg_catalog.pg_class t ON t.oid = con.conrelid "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace "
+        "CROSS JOIN LATERAL unnest(con.conkey) WITH ORDINALITY keys(attnum, ordinality) "
+        "JOIN pg_catalog.pg_attribute a "
+        "ON a.attrelid = t.oid AND a.attnum = keys.attnum AND NOT a.attisdropped "
+        "WHERE con.contype = %s AND n.nspname = %s AND t.relname = %s "
+        "AND t.relkind IN ('r', 'p') AND a.attnum > 0 "
+        "ORDER BY con.conname, con.oid, keys.ordinality",
+        (contype, schema_name, table_name),
+    )
+    rows = cursor.fetchall()
+    grouped: Dict[tuple[Any, str], List[str]] = {}
+    for row in rows:
+        cname = str(row[0])
+        col_name = str(row[1])
+        con_key = row[3] if len(row) > 3 else cname
+        grouped.setdefault((con_key, cname), []).append(col_name)
+    return [{"name": cname, "columns": cols} for (_, cname), cols in grouped.items()]
+
+
+def _fetch_foreign_keys(
+    execute: Callable[[str, tuple[Any, ...]], None],
+    cursor: Any,
+    *,
+    schema_name: str,
+    table_name: str,
+) -> List[Dict[str, Any]]:
+    """استخراج المفاتيح الأجنبية وترتيب أعمدتها وقواعد التحديث/الحذف من pg_catalog."""
+    execute(
+        "SELECT con.conname, sa.attname, fn.nspname, fc.relname, fa.attname, "
+        "keys.ordinality, con.confupdtype::text, con.confdeltype::text, con.oid "
+        "FROM pg_catalog.pg_constraint con "
+        "JOIN pg_catalog.pg_class t ON t.oid = con.conrelid "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace "
+        "CROSS JOIN LATERAL unnest(con.conkey, con.confkey) "
+        "WITH ORDINALITY keys(src_attnum, tgt_attnum, ordinality) "
+        "JOIN pg_catalog.pg_attribute sa "
+        "ON sa.attrelid = t.oid AND sa.attnum = keys.src_attnum AND NOT sa.attisdropped "
+        "JOIN pg_catalog.pg_class fc ON fc.oid = con.confrelid "
+        "JOIN pg_catalog.pg_namespace fn ON fn.oid = fc.relnamespace "
+        "JOIN pg_catalog.pg_attribute fa "
+        "ON fa.attrelid = fc.oid AND fa.attnum = keys.tgt_attnum AND NOT fa.attisdropped "
+        "WHERE con.contype = 'f' AND n.nspname = %s AND t.relname = %s "
+        "AND t.relkind IN ('r', 'p') AND fc.relkind IN ('r', 'p') "
+        "AND fn.nspname NOT IN ('pg_catalog', 'information_schema') "
+        "AND LEFT(fn.nspname, 8) NOT IN ('pg_toast', 'pg_temp_') "
+        "AND sa.attnum > 0 AND fa.attnum > 0 "
+        "ORDER BY con.conname, con.oid, keys.ordinality",
+        (schema_name, table_name),
+    )
+    rows = cursor.fetchall()
+    grouped: Dict[tuple[Any, str], List[Any]] = {}
+    for row in rows:
+        target_schema = str(row[2])
+        if target_schema in SYSTEM_SCHEMAS or target_schema.startswith(("pg_toast", "pg_temp_")):
+            continue
+        cname = str(row[0])
+        con_key = row[8] if len(row) > 8 else cname
+        grouped.setdefault((con_key, cname), []).append(row)
+
+    foreign_keys: List[Dict[str, Any]] = []
+    for (_, cname), matching in grouped.items():
+        first = matching[0]
+        foreign_keys.append(
+            {
+                "name": cname,
+                "columns": [str(row[1]) for row in matching],
+                "target_schema": str(first[2]),
+                "target_table": str(first[3]),
+                "target_columns": [str(row[4]) for row in matching],
+                "on_update": _map_fk_action(first[6] if len(first) > 6 else "a"),
+                "on_delete": _map_fk_action(first[7] if len(first) > 7 else "a"),
+            }
+        )
+    return foreign_keys
+
+
+def _fetch_view_dependencies(
+    execute: Callable[[str, tuple[Any, ...]], None],
+    cursor: Any,
+    *,
+    schema_name: str,
+    table_name: str,
+) -> List[str]:
+    """استخراج اعتماديات المشهد من pg_catalog دون الحاجة لصلاحية مالك الجدول."""
+    execute(
+        "SELECT DISTINCT tn.nspname, tc.relname "
+        "FROM pg_catalog.pg_class vc "
+        "JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace "
+        "JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = vc.oid "
+        "JOIN pg_catalog.pg_depend d "
+        "ON d.objid = rw.oid AND d.classid = 'pg_catalog.pg_rewrite'::regclass "
+        "JOIN pg_catalog.pg_class tc "
+        "ON tc.oid = d.refobjid AND d.refclassid = 'pg_catalog.pg_class'::regclass "
+        "JOIN pg_catalog.pg_namespace tn ON tn.oid = tc.relnamespace "
+        "WHERE vn.nspname = %s AND vc.relname = %s AND vc.relkind = 'v' "
+        "AND tc.oid <> vc.oid AND tc.relkind IN ('r', 'p', 'v', 'm', 'f') "
+        "AND tn.nspname NOT IN ('pg_catalog', 'information_schema') "
+        "AND LEFT(tn.nspname, 8) NOT IN ('pg_toast', 'pg_temp_') "
+        "ORDER BY tn.nspname, tc.relname",
+        (schema_name, table_name),
+    )
+    return sorted(
+        dict.fromkeys(
+            f"{row[0]}.{row[1]}"
+            for row in cursor.fetchall()
+            if row and row[1] and str(row[0]) not in SYSTEM_SCHEMAS
+        )
+    )
+
 
 class PostgresIntrospectionError(RuntimeError):
     """خطأ منظم وآمن من الأسرار عند فشل استبطان PostgreSQL."""
@@ -70,6 +206,17 @@ def read_postgresql_metadata(
                 "لا توجد مخططات غير نظامية قابلة للاكتشاف في قاعدة PostgreSQL.",
             )
         target_schemas = discovered_schemas
+
+    target_schemas = [
+        s
+        for s in target_schemas
+        if s not in SYSTEM_SCHEMAS and not s.startswith(("pg_toast", "pg_temp_"))
+    ]
+    if not target_schemas:
+        raise PostgresIntrospectionError(
+            "empty_schema",
+            "لا توجد مخططات غير نظامية مسموح باكتشافها.",
+        )
 
     if len(target_schemas) == 1:
         schema_clause = "table_schema = %s"
@@ -151,79 +298,35 @@ def read_postgresql_metadata(
             if count_rows and count_rows[0][0] is not None:
                 approximate_row_count = max(0, int(count_rows[0][0]))
 
-        execute(
-            "SELECT tc.constraint_name, kcu.column_name, kcu.ordinal_position "
-            "FROM information_schema.table_constraints tc "
-            "JOIN information_schema.key_column_usage kcu "
-            "ON tc.constraint_name = kcu.constraint_name "
-            "AND tc.constraint_schema = kcu.constraint_schema "
-            "AND tc.table_schema = kcu.table_schema AND tc.table_name = kcu.table_name "
-            "WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = %s "
-            "AND tc.table_name = %s ORDER BY tc.constraint_name, kcu.ordinal_position",
-            (schema_name, table_name),
-        )
-        primary_rows = cursor.fetchall()
-        primary_columns = {str(row[1]) for row in primary_rows}
-        primary_keys = [
-            {
-                "name": str(cname),
-                "columns": [str(row[1]) for row in primary_rows if row[0] == cname],
-            }
-            for cname in dict.fromkeys(row[0] for row in primary_rows)
-        ]
-
-        execute(
-            "SELECT tc.constraint_name, kcu.column_name, kcu.ordinal_position "
-            "FROM information_schema.table_constraints tc "
-            "JOIN information_schema.key_column_usage kcu "
-            "ON tc.constraint_name = kcu.constraint_name "
-            "AND tc.constraint_schema = kcu.constraint_schema "
-            "AND tc.table_schema = kcu.table_schema AND tc.table_name = kcu.table_name "
-            "WHERE tc.constraint_type = 'UNIQUE' AND tc.table_schema = %s "
-            "AND tc.table_name = %s ORDER BY tc.constraint_name, kcu.ordinal_position",
-            (schema_name, table_name),
-        )
-        unique_rows = cursor.fetchall()
-        unique_constraints = [
-            {
-                "name": str(cname),
-                "columns": [str(row[1]) for row in unique_rows if row[0] == cname],
-            }
-            for cname in dict.fromkeys(row[0] for row in unique_rows)
-        ]
-
-        execute(
-            "SELECT kcu.constraint_name, kcu.column_name, ukcu.table_schema, ukcu.table_name, "
-            "ukcu.column_name, kcu.ordinal_position "
-            "FROM information_schema.table_constraints tc "
-            "JOIN information_schema.key_column_usage kcu "
-            "ON tc.constraint_name = kcu.constraint_name "
-            "AND tc.constraint_schema = kcu.constraint_schema "
-            "AND tc.table_schema = kcu.table_schema AND tc.table_name = kcu.table_name "
-            "JOIN information_schema.referential_constraints rc "
-            "ON rc.constraint_name = tc.constraint_name "
-            "AND rc.constraint_schema = tc.constraint_schema "
-            "JOIN information_schema.key_column_usage ukcu "
-            "ON ukcu.constraint_name = rc.unique_constraint_name "
-            "AND ukcu.constraint_schema = rc.unique_constraint_schema "
-            "AND ukcu.ordinal_position = kcu.position_in_unique_constraint "
-            "WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = %s "
-            "AND tc.table_name = %s ORDER BY kcu.constraint_name, kcu.ordinal_position",
-            (schema_name, table_name),
-        )
-        foreign_rows = cursor.fetchall()
-        foreign_keys = []
-        for cname in dict.fromkeys(row[0] for row in foreign_rows):
-            matching = [row for row in foreign_rows if row[0] == cname]
-            foreign_keys.append(
-                {
-                    "name": str(cname),
-                    "columns": [str(row[1]) for row in matching],
-                    "target_schema": str(matching[0][2]),
-                    "target_table": str(matching[0][3]),
-                    "target_columns": [str(row[4]) for row in matching],
-                }
+        if object_type == "table":
+            primary_keys = _fetch_key_constraints(
+                execute,
+                cursor,
+                contype="p",
+                schema_name=schema_name,
+                table_name=table_name,
             )
+            unique_constraints = _fetch_key_constraints(
+                execute,
+                cursor,
+                contype="u",
+                schema_name=schema_name,
+                table_name=table_name,
+            )
+            foreign_keys = _fetch_foreign_keys(
+                execute,
+                cursor,
+                schema_name=schema_name,
+                table_name=table_name,
+            )
+        else:
+            primary_keys = []
+            unique_constraints = []
+            foreign_keys = []
+
+        primary_columns = {col for pk in primary_keys for col in pk.get("columns", [])}
+        foreign_columns = {col for fk in foreign_keys for col in fk.get("columns", [])}
+        unique_columns = {col for uq in unique_constraints for col in uq.get("columns", [])}
 
         columns = []
         for row in column_rows:
@@ -243,19 +346,18 @@ def read_postgresql_metadata(
                     "ordinal_position": int(row[4]),
                     "comment": column_comments.get(col_name),
                     "primary_key": col_name in primary_columns,
+                    "foreign_key": col_name in foreign_columns,
+                    "unique": col_name in unique_columns,
                 }
             )
 
         dependencies: List[str] = []
         if object_type == "view":
-            execute(
-                "SELECT table_schema, table_name FROM information_schema.view_table_usage "
-                "WHERE view_schema = %s AND view_name = %s "
-                "ORDER BY table_schema, table_name",
-                (schema_name, table_name),
-            )
-            dependencies = sorted(
-                dict.fromkeys(f"{row[0]}.{row[1]}" for row in cursor.fetchall() if row and row[1])
+            dependencies = _fetch_view_dependencies(
+                execute,
+                cursor,
+                schema_name=schema_name,
+                table_name=table_name,
             )
 
         indexes: Dict[str, Dict[str, Any]] = {}
