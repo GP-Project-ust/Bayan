@@ -5,6 +5,10 @@
     }
   },
   "rewrites": [
-    { "source": "/(.*)", "destination": "/api/index" }
-  ]
+    {
+      "source": "/(.*)",
+      "destination": "/api/index"
+    }
+  ],
+  "buildCommand": "pip install -q -r requirements.txt && python scripts/build_onboarding.py"
 }
