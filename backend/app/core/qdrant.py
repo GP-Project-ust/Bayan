@@ -15,20 +15,29 @@
 
 import hashlib
 from functools import lru_cache
+from typing import TYPE_CHECKING
 
 import httpx
-from qdrant_client import QdrantClient
-from qdrant_client.http import models as qmodels
 
 from app.core.config import get_settings
+
+if TYPE_CHECKING:  # تعليقات توضيحية فقط — لا استيراد وقت الإقلاع
+    from qdrant_client import QdrantClient
 
 # مجموعة لوائح وسياسات الجامعة — الاسم المعتمد في كل بيان (الفصل الرابع §4)
 QDRANT_POLICIES_COLLECTION = "bayan_policies"
 
 
 @lru_cache
-def get_qdrant_client() -> QdrantClient:
-    """عميل Qdrant وحيد مشترك لعملية التشغيل — من إعدادات QDRANT_URL."""
+def get_qdrant_client() -> "QdrantClient":
+    """عميل Qdrant وحيد مشترك لعملية التشغيل — من إعدادات QDRANT_URL.
+
+    استيراد كسول عمداً: حزمة qdrant-client تجلب numpy (~66MB) ولا تُستورد
+    في مسار إقلاع الوظيفة السحابية (الـ RAG الفعلي لاحقاً) — فيسمح حذفها
+    من متطلبات النشر الدقيقة (ADR-05: هذه البوابة هي مسؤول الوصول الوحيد).
+    """
+    from qdrant_client import QdrantClient
+
     return QdrantClient(url=get_settings().qdrant_url, timeout=5)
 
 
@@ -94,7 +103,7 @@ def get_embeddings(texts: list[str]) -> list[list[float]]:
 
 
 def ensure_collection(
-    client: QdrantClient,
+    client: "QdrantClient",
     name: str = QDRANT_POLICIES_COLLECTION,
     dimensions: int | None = None,
 ) -> bool:
@@ -102,6 +111,8 @@ def ensure_collection(
 
     idempotent: استدعاؤها المتكرر آمن — لا تعيد الإنشاء ولا ترفع خطأ.
     """
+    from qdrant_client.http import models as qmodels
+
     dims = dimensions if dimensions is not None else get_settings().embedding_dimensions
     if client.collection_exists(name):
         return False
