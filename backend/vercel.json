@@ -10,6 +10,6 @@
       "destination": "/api/index"
     }
   ],
-  "buildCommand": "pip install -q --target /tmp/onb-deps -r requirements.txt && PYTHONPATH=/tmp/onb-deps python scripts/build_onboarding.py && mkdir -p public && printf 'bayan-backend v2.1.1' > public/build-info.txt",
+  "buildCommand": "cp api/requirements.txt requirements.txt && pip install -q --target /tmp/onb-deps -r requirements.txt && PYTHONPATH=/tmp/onb-deps python scripts/build_onboarding.py && mkdir -p public && printf 'bayan-backend v2.1.2' > public/build-info.txt",
   "outputDirectory": "public"
 }
