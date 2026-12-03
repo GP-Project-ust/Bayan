@@ -1,0 +1,24 @@
+# =============================================================================
+# متطلبات تشغيل الوظيفة السحابية (Vercel) — النسخة النحيفة عمداً
+# =============================================================================
+# الدالة السحابية تُبنى من هذا الملف (يتقدم على requirements.txt الجذر
+# في تجميع الوظائف) بينما الجذر يبقى للمطورين وCI والسكربتات.
+#
+# المحذوفات المقصودة:
+#   qdrant-client + numpy (~66MB) — الـ RAG الفعلي لاحقًا؛ الاستيراد كسول في
+#     app/core/qdrant.py وservices/ingestion/indexer.py فلا يُكسر الإقلاع
+#   redis — فحص الصحة يستخدم مقبس TCP مباشرة بلا استيراد الحزمة
+#   uvicorn[standard] + uvloop (~17MB) — بيئة Vercel تشغّل ASGI بنفسها
+#   pytest + ruff — أدوات تطوير لا مكان لها في حزمة الإنتاج
+
+fastapi>=0.115
+pydantic>=2.8
+pydantic-settings>=2.4
+sqlalchemy>=2.0
+psycopg[binary]>=3.2
+langgraph>=0.2.60
+langchain-core>=0.3
+langchain-ollama>=0.2
+langchain-google-genai>=1.0
+httpx>=0.27
+sqlglot>=23.0.0

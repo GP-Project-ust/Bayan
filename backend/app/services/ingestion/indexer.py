@@ -1,9 +1,12 @@
 """عمليات Qdrant المجمعة والمقيدة دائماً بسياق المؤسسة."""
 
 from collections.abc import Callable, Iterable, Sequence
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
-from qdrant_client.http import models as qmodels
+if TYPE_CHECKING:  # تعليقات توضيحية فقط — لا استيراد وقت الإقلاع
+    from qdrant_client.http.models import FieldCondition as QdrantFieldCondition
+    from qdrant_client.http.models import Filter as QdrantFilter
+
 
 from app.core.qdrant import QDRANT_POLICIES_COLLECTION, ensure_collection
 from app.services.ingestion.exceptions import (
@@ -15,6 +18,20 @@ from app.services.ingestion.exceptions import (
 )
 from app.services.ingestion.models import DocumentState, IndexedPoint, SearchHit
 from app.services.ingestion.tenant_scope import TenantScope
+
+
+def _qmodels() -> Any:
+    """استيراد كسول لنماذج Qdrant — يبقي الحزمة (وnumpy) خارج مسار الإقلاع.
+
+    qdrant-client يجلب numpy (~66MB)؛ الدالة السحابية لا تحتاج Qdrant في
+    مسار الإقلاع (الـ RAG الفعلي لاحقًا) — فالاستيراد الكسول يسمح بحذف
+    الحزمة من متطلبات الدالة النشرية دون كسر الاستيراد (ADR-005: كل
+    الوصول يظل عبر هذه البوابة).
+    """
+    from qdrant_client.http import models
+
+    return models
+
 
 _T = TypeVar("_T")
 
@@ -158,7 +175,7 @@ class QdrantDocumentIndex:
                 raise VectorDimensionError("أبعاد نقطة Qdrant لا تطابق المجموعة")
         for batch in _batches(points, self.upsert_batch_size):
             structs = [
-                qmodels.PointStruct(
+                _qmodels().PointStruct(
                     id=point.point_id,
                     vector=point.vector,
                     payload={**point.payload, "indexing_status": "staged"},
@@ -376,26 +393,26 @@ class QdrantDocumentIndex:
         *,
         point_ids: Sequence[str] | None = None,
         indexing_status: str | None = None,
-    ) -> qmodels.Filter:
+    ) -> "QdrantFilter":
         if not isinstance(scope, TenantScope):
             raise TenantIsolationError("سياق المؤسسة إلزامي لكل عملية Qdrant")
         must: list[Any] = [
-            qmodels.FieldCondition(
+            _qmodels().FieldCondition(
                 key="tenant_id",
-                match=qmodels.MatchValue(value=scope.tenant_id),
+                match=_qmodels().MatchValue(value=scope.tenant_id),
             ),
             _security_condition(scope.allowed_security_levels),
         ]
         if point_ids is not None:
-            must.append(qmodels.HasIdCondition(has_id=list(point_ids)))
+            must.append(_qmodels().HasIdCondition(has_id=list(point_ids)))
         if indexing_status is not None:
             must.append(
-                qmodels.FieldCondition(
+                _qmodels().FieldCondition(
                     key="indexing_status",
-                    match=qmodels.MatchValue(value=indexing_status),
+                    match=_qmodels().MatchValue(value=indexing_status),
                 )
             )
-        return qmodels.Filter(must=must)
+        return _qmodels().Filter(must=must)
 
     def _document_filter(
         self,
@@ -407,25 +424,25 @@ class QdrantDocumentIndex:
         excluded_indexing_key: str | None = None,
         point_ids: Sequence[str] | None = None,
         include_all_classifications: bool = False,
-    ) -> qmodels.Filter:
+    ) -> "QdrantFilter":
         if include_all_classifications:
             # عمليات دورة الحياة تقتصر على المؤسسة والمستند، لا على تصنيف
             # الجيل الحالي، كي تُنظّف بقايا التصنيفات السابقة كاملة.
             if not isinstance(scope, TenantScope):
                 raise TenantIsolationError("سياق المؤسسة إلزامي لكل عملية Qdrant")
             must: list[Any] = [
-                qmodels.FieldCondition(
+                _qmodels().FieldCondition(
                     key="tenant_id",
-                    match=qmodels.MatchValue(value=scope.tenant_id),
+                    match=_qmodels().MatchValue(value=scope.tenant_id),
                 )
             ]
             if point_ids is not None:
-                must.append(qmodels.HasIdCondition(has_id=list(point_ids)))
+                must.append(_qmodels().HasIdCondition(has_id=list(point_ids)))
             if indexing_status is not None:
                 must.append(
-                    qmodels.FieldCondition(
+                    _qmodels().FieldCondition(
                         key="indexing_status",
-                        match=qmodels.MatchValue(value=indexing_status),
+                        match=_qmodels().MatchValue(value=indexing_status),
                     )
                 )
         else:
@@ -436,29 +453,29 @@ class QdrantDocumentIndex:
             )
             must = list(base.must or [])
         must.append(
-            qmodels.FieldCondition(
+            _qmodels().FieldCondition(
                 key="document_id",
-                match=qmodels.MatchValue(value=document_id),
+                match=_qmodels().MatchValue(value=document_id),
             )
         )
         if indexing_key is not None:
             must.append(
-                qmodels.FieldCondition(
+                _qmodels().FieldCondition(
                     key="indexing_key",
-                    match=qmodels.MatchValue(value=indexing_key),
+                    match=_qmodels().MatchValue(value=indexing_key),
                 )
             )
         must_not: list[Any] = []
         if excluded_indexing_key is not None:
             must_not.append(
-                qmodels.FieldCondition(
+                _qmodels().FieldCondition(
                     key="indexing_key",
-                    match=qmodels.MatchValue(value=excluded_indexing_key),
+                    match=_qmodels().MatchValue(value=excluded_indexing_key),
                 )
             )
-        return qmodels.Filter(must=must, must_not=must_not or None)
+        return _qmodels().Filter(must=must, must_not=must_not or None)
 
-    def _scroll(self, query_filter: qmodels.Filter, *, with_vectors: bool) -> list[Any]:
+    def _scroll(self, query_filter: "QdrantFilter", *, with_vectors: bool) -> list[Any]:
         records: list[Any] = []
         offset: Any = None
         try:
@@ -477,7 +494,7 @@ class QdrantDocumentIndex:
         except Exception as exc:  # noqa: BLE001
             raise QdrantOperationError("تعذر قراءة نقاط فهرس المستندات") from exc
 
-    def _count(self, query_filter: qmodels.Filter) -> int:
+    def _count(self, query_filter: "QdrantFilter") -> int:
         try:
             return int(
                 self.client.count(
@@ -489,7 +506,7 @@ class QdrantDocumentIndex:
         except Exception as exc:  # noqa: BLE001
             raise QdrantOperationError("تعذر إحصاء نقاط فهرس المستندات") from exc
 
-    def _delete_filter(self, query_filter: qmodels.Filter, error_message: str) -> int:
+    def _delete_filter(self, query_filter: "QdrantFilter", error_message: str) -> int:
         count = self._count(query_filter)
         if count:
             self._write(
@@ -512,13 +529,13 @@ class QdrantDocumentIndex:
         raise QdrantOperationError(error_message) from last_error
 
 
-def _security_condition(levels: frozenset[str]) -> qmodels.FieldCondition:
+def _security_condition(levels: frozenset[str]) -> "QdrantFieldCondition":
     ordered = sorted(levels)
     if len(ordered) == 1:
-        match: Any = qmodels.MatchValue(value=ordered[0])
+        match: Any = _qmodels().MatchValue(value=ordered[0])
     else:
-        match = qmodels.MatchAny(any=ordered)
-    return qmodels.FieldCondition(key="security_level", match=match)
+        match = _qmodels().MatchAny(any=ordered)
+    return _qmodels().FieldCondition(key="security_level", match=match)
 
 
 def _batches(values: Sequence[_T], size: int) -> Iterable[Sequence[_T]]:
