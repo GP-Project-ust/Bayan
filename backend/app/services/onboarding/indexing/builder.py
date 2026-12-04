@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any, Iterable, Mapping
 
@@ -16,6 +17,20 @@ from .models import SemanticEntry, validate_safe_semantic_payload
 
 DEFAULT_SPRINT1_CLASSIFICATION = "public"
 DEFAULT_CATALOG_VERSION = "catalog-v2-sprint1"
+
+
+def _bounded_fingerprint(value: str) -> str:
+    """بصمة محدودة بـ64 حرفاً حدّ المخطط (VARCHAR(64)) — تجزئة القيم الأطول.
+
+    توقيعات العلاقات الطويلة (مثل مسارات الأعمدة المؤهلة) كانت تتجاوز حد
+    العمود في مسار التفعيل التفاعلي فتفشل الكتابة بصمت — هنا تُجزَّأ بـ
+    SHA-256 نفسها عند الحاجة فقط (القيم القصيرة تبقى كما هي حرفياً
+    فلا تتأثر بصمات المدخلات القائمة بالتصفير أو إعادة التضمين).
+    """
+    clean = str(value or "").strip()
+    if len(clean) <= 64:
+        return clean
+    return hashlib.sha256(clean.encode("utf-8")).hexdigest()
 
 
 def _extract_concepts(text: str, *, technical_name: str, label_ar: str) -> tuple[str, ...]:
@@ -401,11 +416,11 @@ class SemanticEntryBuilder:
             synonyms=(),
             searchable_text=searchable_text,
             metadata_payload=metadata_payload,
-            metadata_fingerprint=rel.signature,
+            metadata_fingerprint=_bounded_fingerprint(rel.signature),
             content_hash=entry_content_hash(
                 searchable_text=searchable_text,
                 metadata_payload=metadata_payload,
-                metadata_fingerprint=rel.signature,
+                metadata_fingerprint=_bounded_fingerprint(rel.signature),
                 embedding_config_id=embedding_config_id,
                 classification=self.default_classification,
             ),
@@ -462,11 +477,11 @@ class SemanticEntryBuilder:
             synonyms=tuple(lbls),
             searchable_text=searchable_text,
             metadata_payload=metadata_payload,
-            metadata_fingerprint=obj_ref,
+            metadata_fingerprint=_bounded_fingerprint(obj_ref),
             content_hash=entry_content_hash(
                 searchable_text=searchable_text,
                 metadata_payload=metadata_payload,
-                metadata_fingerprint=obj_ref,
+                metadata_fingerprint=_bounded_fingerprint(obj_ref),
                 embedding_config_id=embedding_config_id,
                 classification=self.default_classification,
             ),
