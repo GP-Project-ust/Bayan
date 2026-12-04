@@ -19,6 +19,7 @@
 
 import hashlib
 import os
+import time
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
@@ -32,9 +33,13 @@ if TYPE_CHECKING:  # تعليقات توضيحية فقط — لا استيرا�
 # مجموعة لوائح وسياسات الجامعة — الاسم المعتمد في كل بيان (الفصل الرابع §4)
 QDRANT_POLICIES_COLLECTION = "bayan_policies"
 
-# حد دفعة batchEmbedContents — محافظ عمداً (25 طلباً لكل دفعة كحد أقصى عملي)
+# حد دفعة batchEmbedContents — محافظ عمداً (طلبات أقل أثقل معنىً لحدود المعدل)
 _GEMINI_BATCH_LIMIT = 16
 _GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta"
+# تراجع تصاعدي عند 429/5xx (ثوانٍ): حدود المعدل تُصفَّر عادة خلال دقيقة
+_GEMINI_BACKOFF_SECONDS = (10, 20, 40, 60)
+# تمهيل بسيط بين الدفعات — يبقي الطلب بعيداً عن حد الطلبات في الدقيقة
+_GEMINI_INTER_BATCH_SLEEP = 2.0
 
 
 def _gemini_api_key() -> str:
@@ -46,7 +51,11 @@ def _gemini_api_key() -> str:
 
 
 def _gemini_embed_batch(texts: list[str], *, model: str, dimensions: int) -> list[list[float]]:
-    """تضمين دفعة عبر REST — بلا أي SDK إضافي (يبقي الحزمة النحيفة نحيفة)."""
+    """تضمين دفعة عبر REST — بلا أي SDK إضافي (يبقي الحزمة النحيفة نحيفة).
+
+    تراجع تصاعدي عند 429/5xx: إعادة الفهرسة الأولى (211 مدخلاً) قد تلامس
+    حدود المعدل للطبقة المجانية، فيُعاد الطلب بعد انتظار يتصاعد بدل فشل البناء.
+    """
     api_key = _gemini_api_key()
     if not api_key:
         raise ValueError(
@@ -61,12 +70,20 @@ def _gemini_embed_batch(texts: list[str], *, model: str, dimensions: int) -> lis
         }
         for text in texts
     ]
-    response = httpx.post(
-        f"{_GEMINI_ENDPOINT}/models/{model}:batchEmbedContents",
-        headers={"x-goog-api-key": api_key},
-        json={"requests": requests},
-        timeout=90,
-    )
+    response = None
+    for attempt, backoff in enumerate((*_GEMINI_BACKOFF_SECONDS, 0)):
+        response = httpx.post(
+            f"{_GEMINI_ENDPOINT}/models/{model}:batchEmbedContents",
+            headers={"x-goog-api-key": api_key},
+            json={"requests": requests},
+            timeout=90,
+        )
+        if response.status_code not in (429, 500, 502, 503, 504):
+            break
+        if backoff <= 0:
+            break
+        time.sleep(backoff)
+    assert response is not None  # الحلقة تدور مرة واحدة على الأقل
     response.raise_for_status()
     embeddings = response.json().get("embeddings", [])
     if len(embeddings) != len(texts):
@@ -154,7 +171,9 @@ def get_embeddings(texts: list[str]) -> list[list[float]]:
 
     if provider == "gemini":
         vectors: list[list[float]] = []
-        for start in range(0, len(texts), _GEMINI_BATCH_LIMIT):
+        for index, start in enumerate(range(0, len(texts), _GEMINI_BATCH_LIMIT)):
+            if index > 0:
+                time.sleep(_GEMINI_INTER_BATCH_SLEEP)  # تمهيل يحترم حد الطلبات
             batch = texts[start : start + _GEMINI_BATCH_LIMIT]
             vectors.extend(
                 _gemini_embed_batch(
