@@ -1,4 +1,5 @@
 import { getApiBaseUrl } from "@/lib/chat/sse-client";
+import { clearSession, getStoredToken } from "@/lib/auth";
 import type {
   ActivationReadinessResponse,
   OfficialCatalogEntry,
@@ -33,6 +34,11 @@ async function onboardingRequest<T>(
   if (options.tenantId) {
     headers["X-Bayan-Tenant-ID"] = options.tenantId;
   }
+  // توكن الجلسة الحقيقية — عقد governance: بلا توكن يرد الخادم 401 (فشل مغلق)
+  const token = getStoredToken();
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
   const res = await fetch(`${getApiBaseUrl()}/api/v1/onboarding${path}`, {
     method: options.method ?? "GET",
     headers,
@@ -43,9 +49,17 @@ async function onboardingRequest<T>(
   if (!res.ok) {
     const raw = await res.json().catch(() => ({}));
     const detail = raw?.detail ?? raw;
+    const code = String(detail?.code ?? "api_error");
+    if (res.status === 401 && (code === "identity_required" || code === "invalid_credentials")) {
+      // انتهت الجلسة — تنظيف محلي والعودة لصفحة الدخول
+      clearSession();
+      if (typeof window !== "undefined") {
+        window.location.href = "/login?next=/platform/onboarding";
+      }
+    }
     throw new OnboardingApiError(
       res.status,
-      String(detail?.code ?? "api_error"),
+      code,
       String(detail?.message ?? detail ?? `خطأ HTTP ${res.status}`)
     );
   }

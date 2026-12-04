@@ -53,6 +53,15 @@ class Settings(BaseSettings):
     # في هدف make onboarding — راجع ADR-006)
     catalog_tenant_id: str = "university-demo"
 
+    # ---------- المصادقة الحقيقية (جلسات قابلة للإبطال — bay_sessions) ----------
+    # عمر جلسة الدخول بالدقائق (12 ساعة افتراضاً) — راجع app/services/auth/
+    session_ttl_minutes: int = 720
+    # بذر حساب المشرف الافتتاحي وقت البناء (scripts/ensure_admin.py) —
+    # يُنشأ فقط إذا كان جدول bay_users فارغاً؛ يُنصح بحذف المتغير بعد أول دخول
+    admin_email: str = ""
+    admin_initial_password: str = ""
+    admin_tenant_id: str = "university-demo"
+
     # ---------- أدوات التطوير ----------
     # واجهة الاختبار الموحدة (/dev/playground) — تعطَّل في بيئة الإنتاج لاحقاً
     enable_playground: bool = True

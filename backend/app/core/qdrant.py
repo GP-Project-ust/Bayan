@@ -4,16 +4,21 @@
 عميل Qdrant أو SDK تضمين مباشرة — الجميع يمر من هنا:
 
   - get_qdrant_client() — عميل وحيد مشترك من إعدادات QDRANT_URL
-  - get_embeddings(texts) — تضمين دفعي عبر EMBEDDING_PROVIDER (mock | ollama)
+  - get_embeddings(texts) — تضمين دفعي عبر EMBEDDING_PROVIDER (mock | ollama | gemini)
   - ensure_collection() — تجهيز مجموعة بقياس جيب التمام (cosine)
 
 المزوّدون:
   mock   — افتراضي التطوير وCI: متجهات حتمية من SHA-256 بلا أي اتصال
-           (نفس النص ← نفس المتجه دائمًا — قابلة للاختبار والفهرسة)
+           (نفس النص ← نفس المتجه دائماً — قابلة للاختبار والفهرسة)
   ollama — bge-m3 المحلي (1024 بعداً) عبر /api/embed — بلا مفاتيح
+  gemini — السحابي الرسمي للنشر (REST مباشرة بلا SDK — نحافة الحزمة إلزامية):
+           gemini-embedding-001 عبر batchEmbedContents مع أبعاد مضبوطة من
+           EMBEDDING_DIMENSIONS؛ المفتاح من GEMINI_API_KEY/GOOGLE_API_KEY
+           حصراً (نفس مفتاح الدردشة — لا مفاتيح جديدة)
 """
 
 import hashlib
+import os
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
@@ -26,6 +31,56 @@ if TYPE_CHECKING:  # تعليقات توضيحية فقط — لا استيرا�
 
 # مجموعة لوائح وسياسات الجامعة — الاسم المعتمد في كل بيان (الفصل الرابع §4)
 QDRANT_POLICIES_COLLECTION = "bayan_policies"
+
+# حد دفعة batchEmbedContents — محافظ عمداً (25 طلباً لكل دفعة كحد أقصى عملي)
+_GEMINI_BATCH_LIMIT = 16
+_GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta"
+
+
+def _gemini_api_key() -> str:
+    """مفتاح Gemini — نفس مصدر مفتاح الدردشة (env حصراً — لا يُخزَّن أبداً)."""
+    return (
+        os.getenv("GEMINI_API_KEY", "").strip()
+        or os.getenv("GOOGLE_API_KEY", "").strip()
+    )
+
+
+def _gemini_embed_batch(texts: list[str], *, model: str, dimensions: int) -> list[list[float]]:
+    """تضمين دفعة عبر REST — بلا أي SDK إضافي (يبقي الحزمة النحيفة نحيفة)."""
+    api_key = _gemini_api_key()
+    if not api_key:
+        raise ValueError(
+            "مزوّد التضمين gemini يتطلب GEMINI_API_KEY أو GOOGLE_API_KEY في البيئة."
+        )
+    requests = [
+        {
+            "model": f"models/{model}",
+            "content": {"parts": [{"text": text}]},
+            "taskType": "RETRIEVAL_DOCUMENT",
+            "outputDimensionality": dimensions,
+        }
+        for text in texts
+    ]
+    response = httpx.post(
+        f"{_GEMINI_ENDPOINT}/models/{model}:batchEmbedContents",
+        headers={"x-goog-api-key": api_key},
+        json={"requests": requests},
+        timeout=90,
+    )
+    response.raise_for_status()
+    embeddings = response.json().get("embeddings", [])
+    if len(embeddings) != len(texts):
+        raise ValueError(
+            f"المزوّد أعاد {len(embeddings)} متجهاً لـ {len(texts)} نصاً — عدد غير متطابق"
+        )
+    vectors = [list(map(float, item.get("values", []))) for item in embeddings]
+    for i, vector in enumerate(vectors):
+        if len(vector) != dimensions:
+            raise ValueError(
+                f"المتجه {i} بطول {len(vector)} والمتوقع {dimensions} "
+                f"(راجع EMBEDDING_DIMENSIONS واسم النموذج EMBEDDING_MODEL)"
+            )
+    return vectors
 
 
 @lru_cache
@@ -97,8 +152,21 @@ def get_embeddings(texts: list[str]) -> list[list[float]]:
                 )
         return [list(map(float, vector)) for vector in embeddings]
 
+    if provider == "gemini":
+        vectors: list[list[float]] = []
+        for start in range(0, len(texts), _GEMINI_BATCH_LIMIT):
+            batch = texts[start : start + _GEMINI_BATCH_LIMIT]
+            vectors.extend(
+                _gemini_embed_batch(
+                    batch,
+                    model=settings.embedding_model,
+                    dimensions=dimensions,
+                )
+            )
+        return vectors
+
     raise ValueError(
-        f"مزوّد تضمين غير مدعوم: {provider!r} (المعتمد: mock / ollama)"
+        f"مزوّد تضمين غير مدعوم: {provider!r} (المعتمد: mock / ollama / gemini)"
     )
 
 

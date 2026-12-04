@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { OnboardingAuthGate } from "@/components/onboarding";
 import { SettingsWorkspace } from "@/components/settings";
 
 export const metadata: Metadata = {
@@ -7,5 +8,9 @@ export const metadata: Metadata = {
 };
 
 export default function PlatformSettingsPage() {
-  return <SettingsWorkspace variant="platform" />;
+  return (
+    <OnboardingAuthGate nextPath="/platform/settings">
+      <SettingsWorkspace variant="platform" />
+    </OnboardingAuthGate>
+  );
 }

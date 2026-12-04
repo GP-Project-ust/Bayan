@@ -1,0 +1,486 @@
+"""مستودع بيانات المصادقة الحقيقي — مستخدمون وعضويات وجلسات في قاعدة المنصة.
+
+ثلاثة جداول في قاعدة بيانات المنصة (DATABASE_URL) فقط — لا تلمس قواعد العملاء:
+  bay_users        حسابات الدخول (بريد + تجزئة PBKDF2)
+  bay_memberships  ربط المستخدم بنطاق مستأجر وأدواره
+  bay_sessions     جلسات حقيقية قابلة للإبطال — التوكن يُخزن مُلبَّداً (SHA-256)
+
+نفس النمط المعتمد في مستودع حالة التهيئة: psycopg كسول + DDL مرة واحدة +
+مهلة اتصال قصيرة. الجلسات قابلة للإبطال عمداً بدل JWT (قصة حوكمة أقوى:
+تسجيل الخروج وإدارة الجلسات فوريان فعلياً).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import secrets
+import threading
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Optional, Protocol
+from urllib.parse import urlparse
+
+DEFAULT_TENANT_ID = "university-demo"
+TOKEN_BYTES = 32
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+def generate_session_token() -> str:
+    """توكن عشوائي 256-bit يُعاد للمستخدم مرة واحدة ويُخزن مُلبَّداً فقط."""
+    return secrets.token_urlsafe(TOKEN_BYTES)
+
+
+class AuthRepository(Protocol):
+    """منفذ تخزين المصادقة — يسمح بإبدال Postgres بذاكرة في الاختبارات."""
+
+    def ensure_schema(self) -> None: ...
+
+    def count_users(self) -> int: ...
+
+    def find_user_by_email(self, email: str) -> Optional[dict[str, Any]]: ...
+
+    def find_user_by_id(self, user_id: str) -> Optional[dict[str, Any]]: ...
+
+    def create_user(
+        self, *, email: str, password_hash: str, display_name: str, tenant_id: str
+    ) -> dict[str, Any]: ...
+
+    def update_password(self, user_id: str, password_hash: str) -> None: ...
+
+    def create_session(
+        self, *, user_id: str, tenant_id: str, ttl_minutes: int
+    ) -> dict[str, Any]: ...
+
+    def find_valid_session(self, token: str) -> Optional[dict[str, Any]]: ...
+
+    def touch_session(self, session_id: str) -> None: ...
+
+    def revoke_session(self, token: str) -> bool: ...
+
+    def revoke_user_sessions(self, user_id: str, *, keep_session_id: str = "") -> int: ...
+
+
+_CREATE_SQL = """
+CREATE TABLE IF NOT EXISTS bay_users (
+    user_id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL DEFAULT '',
+    password_hash TEXT NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS bay_memberships (
+    membership_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    roles JSONB NOT NULL DEFAULT '[]'::jsonb,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_bay_memberships_user ON bay_memberships (user_id);
+CREATE TABLE IF NOT EXISTS bay_sessions (
+    session_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    tenant_id TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    revoked_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_bay_sessions_token ON bay_sessions (token_hash);
+"""
+
+
+class PostgresAuthRepository:
+    """مستودع PostgreSQL الرسمي للمصادقة — جداول متوافقة مع نفس نمط التهيئة."""
+
+    def __init__(
+        self,
+        *,
+        database_url: str,
+        connect_fn: Optional[Callable[..., Any]] = None,
+    ):
+        if not str(database_url or "").strip():
+            raise ValueError("database_url مطلوب لمستودع المصادقة الرسمي.")
+        parsed = urlparse(database_url)
+        if parsed.scheme.split("+")[0] not in {"postgres", "postgresql"}:
+            raise ValueError("مستودع المصادقة يتطلب رابط PostgreSQL صالحاً في DATABASE_URL.")
+        self._database_url = database_url
+        self._connect_fn = connect_fn
+        self._schema_ready = False
+        self._lock = threading.RLock()
+
+    def _connect(self):
+        if self._connect_fn is not None:
+            return self._connect_fn(self._database_url)
+        import psycopg
+
+        return psycopg.connect(self._database_url, connect_timeout=5)
+
+    def ensure_schema(self) -> None:
+        with self._lock:
+            if self._schema_ready:
+                return
+            with self._connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(_CREATE_SQL)
+                conn.commit()
+            self._schema_ready = True
+
+    def count_users(self) -> int:
+        self.ensure_schema()
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT COUNT(*) FROM bay_users")
+                return int(cur.fetchone()[0])
+
+    def find_user_by_email(self, email: str) -> Optional[dict[str, Any]]:
+        self.ensure_schema()
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT u.user_id, u.email, u.display_name, u.password_hash,
+                           u.is_active, m.membership_id, m.tenant_id, m.roles
+                    FROM bay_users u
+                    LEFT JOIN bay_memberships m
+                        ON m.user_id = u.user_id AND m.is_active
+                    WHERE lower(u.email) = lower(%s)
+                    ORDER BY m.created_at
+                    LIMIT 1
+                    """,
+                    (email,),
+                )
+                row = cur.fetchone()
+        if row is None:
+            return None
+        return {
+            "user_id": row[0],
+            "email": row[1],
+            "display_name": row[2],
+            "password_hash": row[3],
+            "is_active": row[4],
+            "membership_id": row[5] or "",
+            "tenant_id": row[6] or DEFAULT_TENANT_ID,
+            "roles": list(row[7]) if row[7] else [],
+        }
+
+    def find_user_by_id(self, user_id: str) -> Optional[dict[str, Any]]:
+        self.ensure_schema()
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT u.user_id, u.email, u.display_name, u.password_hash,
+                           u.is_active, m.membership_id, m.tenant_id, m.roles
+                    FROM bay_users u
+                    LEFT JOIN bay_memberships m
+                        ON m.user_id = u.user_id AND m.is_active
+                    WHERE u.user_id = %s
+                    ORDER BY m.created_at
+                    LIMIT 1
+                    """,
+                    (user_id,),
+                )
+                row = cur.fetchone()
+        if row is None:
+            return None
+        return {
+            "user_id": row[0],
+            "email": row[1],
+            "display_name": row[2],
+            "password_hash": row[3],
+            "is_active": row[4],
+            "membership_id": row[5] or "",
+            "tenant_id": row[6] or DEFAULT_TENANT_ID,
+            "roles": list(row[7]) if row[7] else [],
+        }
+
+    def create_user(
+        self, *, email: str, password_hash: str, display_name: str, tenant_id: str
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        user_id = f"usr_{uuid.uuid4().hex}"
+        membership_id = f"mem_{uuid.uuid4().hex}"
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO bay_users (user_id, email, display_name, password_hash)
+                    VALUES (%s, %s, %s, %s)
+                    """,
+                    (user_id, email, display_name, password_hash),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO bay_memberships (membership_id, user_id, tenant_id, roles)
+                    VALUES (%s, %s, %s, %s::jsonb)
+                    """,
+                    (membership_id, user_id, tenant_id, '["platform_admin"]'),
+                )
+            conn.commit()
+        return {
+            "user_id": user_id,
+            "email": email,
+            "display_name": display_name,
+            "membership_id": membership_id,
+            "tenant_id": tenant_id,
+            "roles": ["platform_admin"],
+        }
+
+    def update_password(self, user_id: str, password_hash: str) -> None:
+        self.ensure_schema()
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE bay_users
+                    SET password_hash = %s, updated_at = NOW()
+                    WHERE user_id = %s
+                    """,
+                    (password_hash, user_id),
+                )
+            conn.commit()
+
+    def create_session(
+        self, *, user_id: str, tenant_id: str, ttl_minutes: int
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        session_id = f"ses_{uuid.uuid4().hex}"
+        token = generate_session_token()
+        expires_at = _utcnow() + timedelta(minutes=max(1, int(ttl_minutes)))
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO bay_sessions
+                        (session_id, user_id, token_hash, tenant_id, expires_at)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
+                    (session_id, user_id, _token_hash(token), tenant_id, expires_at),
+                )
+            conn.commit()
+        return {"session_id": session_id, "token": token, "expires_at": expires_at}
+
+    def find_valid_session(self, token: str) -> Optional[dict[str, Any]]:
+        self.ensure_schema()
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT s.session_id, s.user_id, s.tenant_id, s.expires_at,
+                           u.email, u.display_name, u.is_active,
+                           m.membership_id, m.roles
+                    FROM bay_sessions s
+                    JOIN bay_users u ON u.user_id = s.user_id
+                    LEFT JOIN bay_memberships m
+                        ON m.user_id = s.user_id AND m.is_active
+                    WHERE s.token_hash = %s
+                    ORDER BY m.created_at
+                    LIMIT 1
+                    """,
+                    (_token_hash(token),),
+                )
+                row = cur.fetchone()
+        if row is None:
+            return None
+        expires_at = row[3]
+        if row[6] is not True or (expires_at and _utcnow() > expires_at):
+            return None
+        return {
+            "session_id": row[0],
+            "user_id": row[1],
+            "tenant_id": row[2] or DEFAULT_TENANT_ID,
+            "expires_at": expires_at,
+            "email": row[4],
+            "display_name": row[5] or "",
+            "membership_id": row[7] or "",
+            "roles": list(row[8]) if row[8] else [],
+        }
+
+    def touch_session(self, session_id: str) -> None:
+        self.ensure_schema()
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE bay_sessions SET last_seen_at = NOW() WHERE session_id = %s",
+                    (session_id,),
+                )
+            conn.commit()
+
+    def revoke_session(self, token: str) -> bool:
+        self.ensure_schema()
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE bay_sessions
+                    SET revoked_at = NOW()
+                    WHERE token_hash = %s AND revoked_at IS NULL
+                    """,
+                    (_token_hash(token),),
+                )
+                revoked = cur.rowcount > 0
+            conn.commit()
+        return revoked
+
+    def revoke_user_sessions(self, user_id: str, *, keep_session_id: str = "") -> int:
+        self.ensure_schema()
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE bay_sessions
+                    SET revoked_at = NOW()
+                    WHERE user_id = %s AND revoked_at IS NULL
+                      AND (%s = '' OR session_id <> %s)
+                    """,
+                    (user_id, keep_session_id, keep_session_id),
+                )
+                count = cur.rowcount
+            conn.commit()
+        return count
+
+
+class InMemoryAuthRepository:
+    """مستودع ذاكرة للاختبارات المعزولة — نفس عقد Postgres تماماً."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._users: dict[str, dict[str, Any]] = {}
+        self._memberships: dict[str, dict[str, Any]] = {}
+        self._sessions: dict[str, dict[str, Any]] = {}
+
+    def ensure_schema(self) -> None:
+        return None
+
+    def count_users(self) -> int:
+        with self._lock:
+            return len(self._users)
+
+    def find_user_by_email(self, email: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            for user in self._users.values():
+                if user["email"].lower() == email.lower():
+                    membership = self._memberships.get(user["user_id"], {})
+                    return {
+                        **user,
+                        "membership_id": membership.get("membership_id", ""),
+                        "tenant_id": membership.get("tenant_id", DEFAULT_TENANT_ID),
+                        "roles": membership.get("roles", []),
+                    }
+        return None
+
+    def find_user_by_id(self, user_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            user = self._users.get(user_id)
+            if user is None:
+                return None
+            membership = self._memberships.get(user_id, {})
+            return {
+                **user,
+                "membership_id": membership.get("membership_id", ""),
+                "tenant_id": membership.get("tenant_id", DEFAULT_TENANT_ID),
+                "roles": membership.get("roles", []),
+            }
+
+    def create_user(
+        self, *, email: str, password_hash: str, display_name: str, tenant_id: str
+    ) -> dict[str, Any]:
+        user_id = f"usr_{uuid.uuid4().hex}"
+        membership_id = f"mem_{uuid.uuid4().hex}"
+        with self._lock:
+            self._users[user_id] = {
+                "user_id": user_id,
+                "email": email,
+                "display_name": display_name,
+                "password_hash": password_hash,
+                "is_active": True,
+            }
+            self._memberships[user_id] = {
+                "membership_id": membership_id,
+                "user_id": user_id,
+                "tenant_id": tenant_id,
+                "roles": ["platform_admin"],
+            }
+        return {
+            "user_id": user_id,
+            "email": email,
+            "display_name": display_name,
+            "membership_id": membership_id,
+            "tenant_id": tenant_id,
+            "roles": ["platform_admin"],
+        }
+
+    def update_password(self, user_id: str, password_hash: str) -> None:
+        with self._lock:
+            self._users[user_id]["password_hash"] = password_hash
+
+    def create_session(
+        self, *, user_id: str, tenant_id: str, ttl_minutes: int
+    ) -> dict[str, Any]:
+        session_id = f"ses_{uuid.uuid4().hex}"
+        token = generate_session_token()
+        expires_at = _utcnow() + timedelta(minutes=max(1, int(ttl_minutes)))
+        with self._lock:
+            self._sessions[token] = {
+                "session_id": session_id,
+                "user_id": user_id,
+                "tenant_id": tenant_id,
+                "expires_at": expires_at,
+                "revoked": False,
+            }
+        return {"session_id": session_id, "token": token, "expires_at": expires_at}
+
+    def find_valid_session(self, token: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            session = self._sessions.get(token)
+            if session is None or session["revoked"]:
+                return None
+            if _utcnow() > session["expires_at"]:
+                return None
+            user = self._users.get(session["user_id"], {})
+            membership = self._memberships.get(session["user_id"], {})
+            return {
+                "session_id": session["session_id"],
+                "user_id": session["user_id"],
+                "tenant_id": session["tenant_id"],
+                "expires_at": session["expires_at"],
+                "email": user.get("email", ""),
+                "display_name": user.get("display_name", ""),
+                "membership_id": membership.get("membership_id", ""),
+                "roles": membership.get("roles", []),
+            }
+
+    def touch_session(self, session_id: str) -> None:
+        return None
+
+    def revoke_session(self, token: str) -> bool:
+        with self._lock:
+            session = self._sessions.get(token)
+            if session is None or session["revoked"]:
+                return False
+            session["revoked"] = True
+        return True
+
+    def revoke_user_sessions(self, user_id: str, *, keep_session_id: str = "") -> int:
+        count = 0
+        with self._lock:
+            for session in self._sessions.values():
+                if (
+                    session["user_id"] == user_id
+                    and not session["revoked"]
+                    and session["session_id"] != keep_session_id
+                ):
+                    session["revoked"] = True
+                    count += 1
+        return count

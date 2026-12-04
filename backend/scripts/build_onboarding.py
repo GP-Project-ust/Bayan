@@ -132,6 +132,12 @@ def run_onboarding() -> None:
     source_dsn = os.environ.get("ODOO_DB_DSN", "").strip()
     if source_dsn:
         os.environ["ODOO_DB_DSN"] = _to_direct(source_dsn)
+        # معلومات تشغيلية للسجل فقط: المضيف/القاعدة/المستخدم (بلا كلمة المرور)
+        parsed = urlparse(source_dsn)
+        print(
+            f"[env] مصدر الجامعة: {parsed.hostname}:{parsed.port or 5432}"
+            f"/{(parsed.path or '/').lstrip('/')} as {parsed.username}"
+        )
     sys.path.insert(0, str(BACKEND_ROOT))
 
     from app.services.onboarding.cli import main as onboarding_main
