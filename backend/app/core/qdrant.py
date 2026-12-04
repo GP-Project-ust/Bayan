@@ -34,12 +34,12 @@ if TYPE_CHECKING:  # تعليقات توضيحية فقط — لا استيرا�
 QDRANT_POLICIES_COLLECTION = "bayan_policies"
 
 # حد دفعة batchEmbedContents — محافظ عمداً (طلبات أقل أثقل معنىً لحدود المعدل)
-_GEMINI_BATCH_LIMIT = 16
+_GEMINI_BATCH_LIMIT = 8
 _GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta"
 # تراجع تصاعدي عند 429/5xx (ثوانٍ): حدود المعدل تُصفَّر عادة خلال دقيقة
 _GEMINI_BACKOFF_SECONDS = (10, 20, 40, 60)
 # تمهيل بسيط بين الدفعات — يبقي الطلب بعيداً عن حد الطلبات في الدقيقة
-_GEMINI_INTER_BATCH_SLEEP = 2.0
+_GEMINI_INTER_BATCH_SLEEP = 3.0
 
 
 def _gemini_api_key() -> str:
@@ -71,7 +71,7 @@ def _gemini_embed_batch(texts: list[str], *, model: str, dimensions: int) -> lis
         for text in texts
     ]
     response = None
-    for _, backoff in enumerate((*_GEMINI_BACKOFF_SECONDS, 0)):
+    for attempt, backoff in enumerate((*_GEMINI_BACKOFF_SECONDS, 0)):
         response = httpx.post(
             f"{_GEMINI_ENDPOINT}/models/{model}:batchEmbedContents",
             headers={"x-goog-api-key": api_key},
@@ -80,6 +80,16 @@ def _gemini_embed_batch(texts: list[str], *, model: str, dimensions: int) -> lis
         )
         if response.status_code not in (429, 500, 502, 503, 504):
             break
+        # تسجيل جسم خطأ الحصة — يشرح نوعها (دقيقة/يوم) وتأخير إعادة المحاولة
+        from app.core.logging import logger
+
+        logger.warning(
+            "تضمين Gemini %s (دفعة %d نصاً، محاولة %d): %s",
+            response.status_code,
+            len(texts),
+            attempt + 1,
+            response.text[:300],
+        )
         if backoff <= 0:
             break
         time.sleep(backoff)
