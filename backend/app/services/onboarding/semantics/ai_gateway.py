@@ -239,6 +239,10 @@ class OfficialLLMStructuredGateway:
         except AIServiceError:
             raise
         except Exception as exc:
+            # تسجيل السبب الكامل قبل التغليف — الفشل الصامت غير قابل للتشخيص
+            from app.core.logging import logger
+
+            logger.error("فشل استدعاء LLM المهيكل (%s): %s", role, exc)
             raise AIServiceError(
                 "ai_provider_failure",
                 f"تعذر استدعاء بوابة LLM الرسمية: {str(exc)[:220]}",
