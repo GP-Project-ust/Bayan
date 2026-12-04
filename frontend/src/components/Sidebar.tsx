@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { Home, ChartNoAxesColumnIncreasing, BookOpen, Settings, UsersRound, Layers3, Database,
   ScrollText, Clock3, MessageSquare, PlusCircle, GraduationCap, BookOpenCheck, X, ShieldCheck } from "lucide-react";
 import type { ReactNode, Ref } from "react";
+import { isSettingsTrailRoute } from "@/lib/settings-navigation";
 
 export type Screen = "chat" | "admin";
 
@@ -44,7 +45,7 @@ export default function Sidebar({ mode, onNewChat, onHistory, activeChat, compac
             <NavigationLink onNavigate={onNavigate} href="/" icon={<Home/>} selected={path === "/"}>الرئيسية</NavigationLink>
             <NavigationLink onNavigate={onNavigate} href="/reports" icon={<ChartNoAxesColumnIncreasing/>}>التقارير</NavigationLink>
             <NavigationLink onNavigate={onNavigate} href="/sources" icon={<BookOpen/>}>المصادر والمراجع</NavigationLink>
-            <NavigationLink onNavigate={onNavigate} href="/settings" icon={<Settings/>}>الإعدادات</NavigationLink>
+            <NavigationLink onNavigate={onNavigate} href="/settings" icon={<Settings/>} selected={path === "/settings"}>الإعدادات</NavigationLink>
           </nav>
           <div className="sidebar-rule history-rule" />
           <Link href="/conversations" className="history-title" onClick={onNavigate} aria-label="فتح سجل المحادثات السابقة"><Clock3 size={24}/> المحادثات السابقة</Link>
@@ -62,8 +63,7 @@ export default function Sidebar({ mode, onNewChat, onHistory, activeChat, compac
           <NavigationLink onNavigate={onNavigate} href="/admin/data-sources" icon={<Database/>} selected={path.startsWith("/admin/data-sources")}>مصادر البيانات</NavigationLink>
           <NavigationLink onNavigate={onNavigate} href="/admin/smart-views" icon={<Layers3/>}>العروض الذكية</NavigationLink>
           <NavigationLink onNavigate={onNavigate} href="/admin/audit" icon={<ScrollText/>}>سجل التدقيق</NavigationLink>
-          <NavigationLink onNavigate={onNavigate} href="/platform/onboarding" icon={<Database/>} selected={path.startsWith("/platform/onboarding")}>التهيئة الذكية</NavigationLink>
-          <NavigationLink onNavigate={onNavigate} href="/platform/settings" icon={<Settings/>}>الإعدادات</NavigationLink>
+          <NavigationLink onNavigate={onNavigate} href="/platform/settings" icon={<Settings/>} selected={isSettingsTrailRoute(path)}>الإعدادات</NavigationLink>
         </nav>
       )}
       {mode === "admin" && <div className="sidebar-rule admin-bottom-rule" />}

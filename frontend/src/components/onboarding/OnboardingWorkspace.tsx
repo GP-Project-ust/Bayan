@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   Database,
   FileText,
@@ -25,6 +26,7 @@ import {
 import { AppShell } from "@/components/layout";
 import { onboardingApi, OnboardingApiError } from "@/lib/onboarding-api";
 import { PLATFORM_ROUTES } from "@/lib/routes";
+import { SMART_ONBOARDING_SETTINGS_ENTRY } from "@/lib/settings-navigation";
 import type {
   ActivationReadinessResponse,
   OfficialCatalogEntry,
@@ -201,6 +203,13 @@ export function OnboardingWorkspace() {
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            <Link
+              href={SMART_ONBOARDING_SETTINGS_ENTRY.backFromOnboarding}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-[#0A2342] shadow-sm hover:bg-slate-50"
+            >
+              <ArrowRight className="h-3.5 w-3.5" />
+              <span>رجوع إلى الإعدادات</span>
+            </Link>
             <Link
               href={PLATFORM_ROUTES.onboardingHistory}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-[#0A2342] shadow-sm hover:bg-slate-50"

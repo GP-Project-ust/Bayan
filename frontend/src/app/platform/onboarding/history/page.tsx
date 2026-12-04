@@ -6,7 +6,7 @@ import { ArrowRight, History, RefreshCw } from "lucide-react";
 
 import { AppShell } from "@/components/layout";
 import { onboardingApi } from "@/lib/onboarding-api";
-import { PLATFORM_ROUTES } from "@/lib/routes";
+import { SMART_ONBOARDING_SETTINGS_ENTRY } from "@/lib/settings-navigation";
 import type { OrganizationSummary } from "@/types/onboarding";
 
 export default function OnboardingHistoryPage() {
@@ -36,9 +36,16 @@ export default function OnboardingHistoryPage() {
               عرض تاريخ المؤسسات المهيّأة والمفعّلة والمؤرشفة
             </p>
           </div>
-          <div className="flex shrink-0 gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <Link
-              href={PLATFORM_ROUTES.onboarding}
+              href={SMART_ONBOARDING_SETTINGS_ENTRY.backFromOnboarding}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-[#0A2342] shadow-sm hover:bg-slate-50"
+            >
+              <ArrowRight className="h-3.5 w-3.5" />
+              <span>رجوع إلى الإعدادات</span>
+            </Link>
+            <Link
+              href={SMART_ONBOARDING_SETTINGS_ENTRY.backFromOnboardingHistory}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-[#0A2342] shadow-sm hover:bg-slate-50"
             >
               <ArrowRight className="h-3.5 w-3.5" />
