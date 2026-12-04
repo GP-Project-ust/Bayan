@@ -71,7 +71,7 @@ def _gemini_embed_batch(texts: list[str], *, model: str, dimensions: int) -> lis
         for text in texts
     ]
     response = None
-    for attempt, backoff in enumerate((*_GEMINI_BACKOFF_SECONDS, 0)):
+    for _, backoff in enumerate((*_GEMINI_BACKOFF_SECONDS, 0)):
         response = httpx.post(
             f"{_GEMINI_ENDPOINT}/models/{model}:batchEmbedContents",
             headers={"x-goog-api-key": api_key},

@@ -6,14 +6,82 @@ import json
 import os
 import re
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Literal, Optional, Protocol, Type
+from functools import lru_cache
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Protocol,
+    Type,
+    Union,
+    get_args,
+    get_origin,
+)
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
 from app.core.config import get_settings
 from app.llm.provider import get_llm
 
 ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
+
+
+# ---------------------------------------------------------------------------
+# النموذج السلكي (Wire Model) — مخطط بلا قيود للاستدعاء السحابي
+# ---------------------------------------------------------------------------
+# Gemini يرفض مخططات الاستجابة كثيرة «حالات التقيد» (400 INVALID_ARGUMENT)
+# عندما تحمل قيود Pydantic الصارمة: min/max للأطوال، patterns، حدود قوائم
+# متشعبة... الحل: نسخة سلكية تحمل الأسماء والأنواع والأوصاف فقط للنداء،
+# ثم التحقق الصارم ضد النموذج الأصلي بعد التلقي — الصرامة لا تُمسّ.
+
+
+def _loose_annotation(annotation: Any) -> Any:
+    """تجريد قيود النوع: Literal → str والنماذج المتشعبة → نسخها السلكية."""
+    origin = get_origin(annotation)
+    if origin is Literal:
+        return str
+    if origin in (list, List):
+        args = get_args(annotation)
+        return List[_loose_annotation(args[0])] if args else List[str]
+    if origin is Union:
+        non_none = [arg for arg in get_args(annotation) if arg is not type(None)]
+        if len(non_none) == 1:
+            return Optional[_loose_annotation(non_none[0])]
+        return str
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return _wire_schema_model(annotation)
+    return annotation
+
+
+def _wire_field(name: str, info: Any) -> tuple[Any, Any]:
+    """حقل سلكي: النوع المجرد + الوصف/الافتراضي الأصليين بلا قيود."""
+    annotation = _loose_annotation(info.annotation)
+    description = info.description
+    if info.is_required():
+        return (annotation, Field(..., description=description))
+    if info.default_factory is not None:
+        return (
+            annotation,
+            Field(default_factory=info.default_factory, description=description),
+        )
+    return (annotation, Field(default=info.default, description=description))
+
+
+@lru_cache(maxsize=16)
+def _wire_schema_model(strict_model: Type[BaseModel]) -> Type[BaseModel]:
+    """بناء نموذج مخطط سلكي من نموذج صارم — مخطط قابل للتقديم لـ Gemini."""
+    fields = {
+        name: _wire_field(name, info)
+        for name, info in strict_model.model_fields.items()
+    }
+    return create_model(  # type: ignore[call-overload]
+        f"{strict_model.__name__}Wire",
+        __config__=ConfigDict(str_strip_whitespace=True),
+        **fields,
+    )
 
 
 class AIServiceError(RuntimeError):
@@ -216,19 +284,19 @@ class OfficialLLMStructuredGateway:
             else json.dumps(user_payload, ensure_ascii=False, sort_keys=True)
         )
         try:
-            structured = model.with_structured_output(response_model)
+            # النموذج السلكي للنداء (بلا قيود) — التحقق الصارم بعده مباشرة
+            wire_model = _wire_schema_model(response_model)
+            structured = model.with_structured_output(wire_model)
             result = structured.invoke(
                 [
                     SystemMessage(content=system_prompt),
                     HumanMessage(content=payload_text),
                 ]
             )
-            if isinstance(result, BaseModel):
-                data = result.model_dump()
-            elif isinstance(result, dict):
-                data = response_model.model_validate(result).model_dump()
-            else:
-                data = response_model.model_validate_json(str(result)).model_dump()
+            payload = result.model_dump() if isinstance(result, BaseModel) else result
+            if not isinstance(payload, dict):
+                payload = json.loads(str(payload))
+            data = response_model.model_validate(payload).model_dump()
         except ValidationError as exc:
             raise AIServiceError(
                 "ai_schema_mismatch",
