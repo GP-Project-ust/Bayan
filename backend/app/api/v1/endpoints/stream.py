@@ -5,17 +5,17 @@
 وأي فشل يتحول إلى حدث error واضح بدل قطع صامت للاتصال.
 
 هذه النقطة هي المرجع الذي تستهلكه واجهة الاختبار الموحدة (/dev/playground)
-وستستهلكه واجهة Next.js لاحقاً — عقد واحد، مستهلكان.
+وواجهة Next.js — عقد واحد، مستهلكان.
 """
 
 import uuid
 from collections.abc import Iterator
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 
 from app.agents.graph import bayan_graph
-from app.api.v1.endpoints.chat import ChatRequest
+from app.api.v1.endpoints.chat import ChatRequest, _normalize_citations, _resolve_tenant_id
 from app.core.config import get_settings
 from app.core.events import AgentEndPayload, ErrorPayload, FinalPayload, MetaPayload, sse_event
 from app.core.logging import logger
@@ -42,10 +42,11 @@ def _node_payload(node_name: str, node_state: dict) -> AgentEndPayload:
 
 
 @router.post("/chat/stream")
-def chat_stream(request: ChatRequest) -> StreamingResponse:
+def chat_stream(request: ChatRequest, http_request: Request) -> StreamingResponse:
     """بث إجابة السؤال عبر المخطط — أحداث SSE حسب العقدة المكتملة."""
     settings = get_settings()
     conversation_id = request.conversation_id or str(uuid.uuid4())
+    tenant_id = _resolve_tenant_id(http_request)
     logger.info("بث وارد [%s]: %s", conversation_id[:8], request.question)
 
     def event_stream() -> Iterator[str]:
@@ -65,6 +66,7 @@ def chat_stream(request: ChatRequest) -> StreamingResponse:
         answer = ""
         agents: list[str] = []
         results: list[dict] = []
+        raw_citations: list = []
         rows_truncated = False
 
         try:
@@ -73,7 +75,9 @@ def chat_stream(request: ChatRequest) -> StreamingResponse:
                 {
                     "question": request.question,
                     "conversation_id": conversation_id,
+                    "tenant_id": tenant_id,
                     "agent_trace": [],
+                    "citations": [],
                 },
                 config={"recursion_limit": _RECURSION_LIMIT},
             ):
@@ -84,15 +88,18 @@ def chat_stream(request: ChatRequest) -> StreamingResponse:
                     route = node_state.get("route", route) or route
                     answer = node_state.get("answer", "") or answer
                     results = node_state.get("query_results") or results
+                    if node_state.get("citations"):
+                        raw_citations.extend(node_state["citations"])
                     rows_truncated = bool(node_state.get("rows_truncated", rows_truncated))
                     yield sse_event("agent_end", _node_payload(node_name, node_state))
 
-            # 3) الحدث الختامي: الإجابة النهائية + جدول النتائج إن وُجد
+            # 3) الحدث الختامي: الإجابة النهائية + جدول النتائج والمصادر إن وُجدت
             table = (
                 TablePayload.from_results(results, truncated=rows_truncated)
                 if results
                 else None
             )
+            citations = _normalize_citations(raw_citations)
             yield sse_event(
                 "final",
                 FinalPayload(
@@ -101,6 +108,7 @@ def chat_stream(request: ChatRequest) -> StreamingResponse:
                     route=route,
                     agents=agents,
                     table=table,
+                    citations=citations,
                 ),
             )
         except Exception as exc:  # noqa: BLE001 — أي فشل يصل المستخدم بوضوح
