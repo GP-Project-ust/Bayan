@@ -70,11 +70,27 @@ class SemanticIndexer:
                 updated += 1
                 to_embed.append(entry)
 
-        vectors = self.embedder.embed_texts([e.searchable_text for e in to_embed])
-        upserts = [
-            IndexedRecord(entry=entry, embedding=vec)
-            for entry, vec in zip(to_embed, vectors, strict=True)
-        ]
+        # كتابة تدريجية قابلة للاستئناف: كل دفعة تُضمَّن وتُحفظ فوراً بمعاملتها
+        # الخاصة — فإذا قُطعت الفهرسة (مهلة سحابية أو حد معدل) تُكمل إعادة
+        # المحاولة من حيث توقفت بدل إعادة تضمين كل شيء من الصفر.
+        write_chunk = 48
+        upserts: list[IndexedRecord] = []
+        for start in range(0, len(to_embed), write_chunk):
+            chunk = to_embed[start : start + write_chunk]
+            chunk_vectors = self.embedder.embed_texts(
+                [e.searchable_text for e in chunk]
+            )
+            chunk_upserts = [
+                IndexedRecord(entry=entry, embedding=vec)
+                for entry, vec in zip(chunk, chunk_vectors, strict=True)
+            ]
+            self.repository.apply_changes(
+                tenant_id=tenant_id,
+                source_id=source_id,
+                upserts=chunk_upserts,
+                retire_ids=[],
+            )
+            upserts.extend(chunk_upserts)
 
         current_ids = {entry.entry_id for entry in entries}
         retire_ids = sorted(
@@ -82,13 +98,13 @@ class SemanticIndexer:
             for entry_id, state in existing.items()
             if state.indexing_state == "indexed" and entry_id not in current_ids
         )
-
-        self.repository.apply_changes(
-            tenant_id=tenant_id,
-            source_id=source_id,
-            upserts=upserts,
-            retire_ids=retire_ids,
-        )
+        if retire_ids or not upserts:
+            self.repository.apply_changes(
+                tenant_id=tenant_id,
+                source_id=source_id,
+                upserts=[],
+                retire_ids=retire_ids,
+            )
 
         return IndexingSummary(
             tenant_id=tenant_id,
