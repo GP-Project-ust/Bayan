@@ -29,6 +29,19 @@ export interface AgentTraceEntry {
 }
 
 /**
+ * عقد المصدر المرجعي المسترجع في مسار RAG (CitationItem — Sprint 2)
+ * متطابق حرفياً مع backend/app/schemas/chat.py: CitationItem
+ */
+export interface CitationItem {
+  doc_id: string;
+  doc_title: string;
+  section?: string | null;
+  page?: number | null;
+  excerpt: string;
+  score?: number | null;
+}
+
+/**
  * جدول نتائج الاستعلام (TablePayload)
  * متطابق حرفياً مع backend/app/schemas/chat.py
  */
@@ -81,6 +94,7 @@ export interface FinalPayload {
   route: string;
   agents: string[];
   table?: TablePayload | null;
+  citations?: CitationItem[];
 }
 
 /**
@@ -102,6 +116,7 @@ export interface ChatResponse {
   route: string;
   agent_trace: AgentTraceEntry[];
   table?: TablePayload | null;
+  citations?: CitationItem[];
 }
 
 /**
@@ -124,6 +139,7 @@ export interface ChatMessage {
   content: string;
   timestamp: number;
   table?: TablePayload | null;
+  citations?: CitationItem[];
   agentTrace?: AgentTraceEntry[];
   route?: string;
   agents?: string[];

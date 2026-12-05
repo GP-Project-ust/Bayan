@@ -41,6 +41,29 @@ class AgentTraceEntry(BaseModel):
     duration_ms: int | None = Field(default=None, description="مدة تنفيذ الوكيل بالمللي ثانية")
 
 
+class CitationItem(BaseModel):
+    """مصدر مرجعي واحد مسترجع من اللوائح والمستندات (عقد دستوري — Sprint 2).
+
+    تنتجه عقدة وكيل الاسترجاع (rag_agent) وتستهلكه:
+      - نقطة البث SSE (ضمن حدث final)
+      - استجابة المحادثة العادية ChatResponse
+      - مكون CitationsList في واجهة Next.js
+      - مشغّل تقييم الأمانة run_rag_faithfulness.py
+    """
+
+    doc_id: str = Field(min_length=1, description="معرّف المستند الفريد")
+    doc_title: str = Field(min_length=1, description="اسم اللائحة أو المستند")
+    section: str | None = Field(default=None, description="المادة أو القسم داخل المستند")
+    page: int | None = Field(default=None, ge=1, description="رقم الصفحة إن وُجد")
+    excerpt: str = Field(min_length=1, description="المقطع النصي المقتبس الداعم للإجابة")
+    score: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="درجة التطابق الدلالي بين السؤال والمقطع (0..1)",
+    )
+
+
 # سقف عرض الجدول في الواجهات — مستقل عن سقف تنفيذ الاستعلام (شأن وكيل SQL)
 TABLE_DISPLAY_MAX_ROWS = 50
 
@@ -111,4 +134,8 @@ class ChatResponse(BaseModel):
     table: TablePayload | None = Field(
         default=None,
         description="جدول نتائج الاستعلام إن وُجد — للعرض في الواجهات",
+    )
+    citations: list[CitationItem] = Field(
+        default_factory=list,
+        description="المصادر المرجعية الموثّقة إن وُجدت (مسار RAG) — للعرض في الواجهات",
     )
