@@ -6,13 +6,17 @@
 أنواع الأحداث المعتمدة (event field):
   meta       — أول حدث دائماً: معرّف المحادثة + المزوّد الحالي (وضع mock أو حقيقي)
   agent_end  — اكتمال عقدة/وكيل: هويته وحالته ومدته وما أنتجه (SQL، عدد الصفوف)
-  final      — الإجابة النهائية + الوكلاء المشاركون + المسار المختار + جدول النتائج (اختياري)
+  final      — الإجابة النهائية + الوكلاء + المسار + الجدول والمصادر (اختيارية)
   error      — خطأ يمنع إكمال الطلب (يُعرض للمستخدم بوضوح)
 
 ملاحظة عقدية (تحديث نوفمبر 2026): الحدث الختامي final يحمل حقلًا اختياريًا
   table من النوع TablePayload (app/schemas/chat.py: columns / rows / truncated)
   يوصل جدول نتائج وكيل SQL إلى الواجهات — النوع مشترك مع ChatResponse
   (عقد واحد، مستهلكان)، والحقل اختياري فلا يكسر متلقياً قديماً.
+
+ملاحظة عقدية (تحديث ديسمبر 2026 — Sprint 2): يحمل الحدث الختامي final
+  حقلًا اختياريًا citations من النوع list[CitationItem] (افتراضياً [])
+  يوصل المصادر المرجعية الموثقة من وكيل RAG إلى الواجهات — متوافق خلفياً.
 
 أحداث مستقبلية محجوزة (لا تُستخدم بعد — تُفعَّل في السبرنتات القادمة):
   agent_start / agent_token / clarification / tool_call
@@ -23,7 +27,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.schemas.chat import TablePayload
+from app.schemas.chat import CitationItem, TablePayload
 
 # ---------------------------------------------------------------------------
 # حمولات الأحداث (Payloads) — كل نوع حدث له نموذج Pydantic موثّق
@@ -62,6 +66,10 @@ class FinalPayload(BaseModel):
     table: TablePayload | None = Field(
         default=None,
         description="جدول نتائج الاستعلام إن وُجد (columns / rows / truncated) — اختياري",
+    )
+    citations: list[CitationItem] = Field(
+        default_factory=list,
+        description="المصادر المرجعية الموثّقة إن وُجدت (مسار RAG) — اختياري",
     )
 
 

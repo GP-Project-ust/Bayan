@@ -1,37 +1,50 @@
 """نقطة نهاية المحادثة — البوابة الرئيسية للمستخدم إلى وكلاء بيان.
 
 تستقبل السؤال العربي، تمرّره عبر مخطط LangGraph (Supervisor يوجّه للوكلاء)،
-وتعيد الإجابة مع أثر التنفيذ (أي وكيل شارك وبأي ترتيب).
-
-الوضع الحالي (Sprint 0): الهيكل الأساسي فقط — الوكلاء عُلب موثّقة تُملأ
-وفق خطة المشروع في مستودع الوثائق (Bayan-Documentation):
-  Sprint 1: وكيل SQL (Smart Views + توليد + تحقق + تنفيذ آمن)
-  Sprint 2: وكيل RAG (Qdrant)
-  Sprint 3: توجيه Supervisor الحقيقي + المحلل + المُعدّ
+وتعيد الإجابة مع أثر التنفيذ (أي وكيل شارك وبأي ترتيب) والجدول والمصادر إن وُجدت.
 """
 
 import uuid
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 from app.agents.graph import bayan_graph
+from app.core.config import get_settings
 from app.core.logging import logger
-from app.schemas.chat import ChatRequest, ChatResponse, TablePayload
+from app.schemas.chat import ChatRequest, ChatResponse, CitationItem, TablePayload
 
 router = APIRouter()
 
 
+def _resolve_tenant_id(http_request: Request) -> str:
+    principal = getattr(http_request.state, "principal", None)
+    tenant_id = getattr(principal, "tenant_id", "") if principal is not None else ""
+    return tenant_id or get_settings().catalog_tenant_id
+
+
+def _normalize_citations(raw: list | None) -> list[CitationItem]:
+    if not raw:
+        return []
+    return [
+        item if isinstance(item, CitationItem) else CitationItem.model_validate(item)
+        for item in raw
+    ]
+
+
 @router.post("/chat", response_model=ChatResponse)
-def chat(request: ChatRequest) -> ChatResponse:
+def chat(request: ChatRequest, http_request: Request) -> ChatResponse:
     """معالجة سؤال عربي عبر سلسلة الوكلاء وإرجاع الإجابة."""
     conversation_id = request.conversation_id or str(uuid.uuid4())
+    tenant_id = _resolve_tenant_id(http_request)
     logger.info("سؤال وارد [%s]: %s", conversation_id[:8], request.question)
 
     state = bayan_graph.invoke(
         {
             "question": request.question,
             "conversation_id": conversation_id,
+            "tenant_id": tenant_id,
             "agent_trace": [],
+            "citations": [],
         }
     )
 
@@ -41,6 +54,7 @@ def chat(request: ChatRequest) -> ChatResponse:
         if results
         else None
     )
+    citations = _normalize_citations(state.get("citations"))
 
     return ChatResponse(
         conversation_id=conversation_id,
@@ -49,4 +63,5 @@ def chat(request: ChatRequest) -> ChatResponse:
         route=state.get("route", ""),
         agent_trace=state.get("agent_trace", []),
         table=table,
+        citations=citations,
     )
