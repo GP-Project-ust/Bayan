@@ -3,6 +3,7 @@
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 from app.core.logging import logger
 from app.services.ingestion.chunker import ArabicDocumentChunker, ChunkingConfig
@@ -31,7 +32,7 @@ from app.services.ingestion.repository import IngestionRepository
 from app.services.ingestion.tenant_scope import TenantScope, validate_tenant_id
 
 _LOCKS_GUARD = threading.Lock()
-_DOCUMENT_LOCKS: dict[tuple[str, str], threading.RLock] = {}
+_DOCUMENT_LOCKS: WeakValueDictionary[tuple[str, str], threading.RLock] = WeakValueDictionary()
 
 
 class DocumentIngestionPipeline:
@@ -140,6 +141,7 @@ class DocumentIngestionPipeline:
                     point_ids,
                     status="ready",
                 )
+                self.repository.mark_indexed(scope.tenant_id, document.document_id, indexing_key)
                 # بعد حفظ الحالة وتفعيل الجيل الجديد والتحقق منه، صار المستند
                 # مرجعياً في المستودع. التقاعد الكامل يمنع بقاء نسخة مصنفة
                 # سابقاً (مثلاً داخلي -> عام) قابلة للاسترجاع في سياق آخر.
@@ -257,6 +259,7 @@ class DocumentIngestionPipeline:
         candidates = self.index.search(scope, vector, top_k=min(top_k * 3, 100))
         verified: list[SearchHit] = []
         state_cache: dict[str, DocumentState | None] = {}
+        embedding_fingerprint = self.embedder.fingerprint
         for hit in candidates:
             document_id = str(hit.payload.get("document_id", ""))
             if not document_id:
@@ -272,6 +275,8 @@ class DocumentIngestionPipeline:
             # استثناء، كي لا يتحول وجود بقايا فهرسة إلى تعطيل البحث كله.
             if state.security_level not in scope.allowed_security_levels:
                 continue
+            if state.embedding_fingerprint != embedding_fingerprint:
+                continue  # لا تُقارَن متجهات من مزوّد أو نموذج آخر ولو تساوت الأبعاد.
             if hit.payload.get("version_id") != state.version_id:
                 continue
             if hit.payload.get("indexing_key") != state.indexing_key:
@@ -301,18 +306,18 @@ class DocumentIngestionPipeline:
 
         if not isinstance(scope, TenantScope):
             raise TenantIsolationError("سياق المؤسسة إلزامي لسحب المستند")
-        state = self.repository.get(scope.tenant_id, document_id)
-        if state is None:
-            raise DocumentNotFoundError("المستند غير موجود داخل النطاق المصرح")
-        # التفويض يُفحص على الحالة المرجعية أولاً. بعدها يجوز تنظيف كل أجيال
-        # المستند نفسه داخل المؤسسة، بما فيها بقايا تصنيف قديم لم يُقاعد سابقاً.
-        scope.require_level(state.security_level)
-        retired = self.index.withdraw_document(
-            TenantScope.trusted_all(scope.tenant_id),
-            document_id,
-        )
-        self.repository.mark_withdrawn(scope.tenant_id, document_id)
-        return retired
+        with _document_lock(scope.tenant_id, document_id):
+            state = self.repository.get(scope.tenant_id, document_id)
+            if state is None or state.status == "withdrawn":
+                raise DocumentNotFoundError("المستند غير موجود داخل النطاق المصرح")
+            # نفحص الحالة المرجعية أولاً، ثم ننظف كل أجيال المستند داخل المؤسسة.
+            scope.require_level(state.security_level)
+            retired = self.index.withdraw_document(
+                TenantScope.trusted_all(scope.tenant_id),
+                document_id,
+            )
+            self.repository.mark_withdrawn(scope.tenant_id, document_id)
+            return retired
 
     def _authoritative_payload(
         self,
@@ -514,7 +519,7 @@ class DocumentIngestionPipeline:
             title=document.metadata.title,
             document_type=document.metadata.document_type,
             security_level=document.metadata.security_level,
-            status="indexed",
+            status="indexing",
             source_path=str(document.path),
             source_directory=str(document.source_root),
             source_reference=document.source_reference,

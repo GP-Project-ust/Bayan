@@ -393,6 +393,9 @@ def test_repository_failure_cleans_staged_points_and_keeps_old_generation(
                 raise RepositoryError("simulated persistence failure")
             self.delegate.save_indexed(state)
 
+        def mark_indexed(self, tenant_id, document_id, indexing_key):
+            self.delegate.mark_indexed(tenant_id, document_id, indexing_key)
+
         def list_by_source_directory(self, source_directory, tenant_ids):
             return self.delegate.list_by_source_directory(source_directory, tenant_ids)
 

@@ -21,6 +21,10 @@ class DocumentEncodingError(DocumentLoadError):
     """محتوى لا يمكن تفسيره بوصفه UTF-8 صالحاً."""
 
 
+class DocumentExtractionError(DocumentLoadError):
+    """بنية مستند غير صالحة للاستخراج النصي الآمن."""
+
+
 class EmptyDocumentError(DocumentLoadError):
     """ملف فارغ أو بلا متن قابل للفهرسة."""
 

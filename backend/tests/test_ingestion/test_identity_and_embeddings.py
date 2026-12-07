@@ -2,9 +2,12 @@
 
 import uuid
 
+import httpx
 import pytest
 
-from app.core.qdrant import get_embeddings
+from app.core import qdrant
+from app.core.config import get_settings
+from app.core.qdrant import ensure_collection, get_embeddings
 from app.services.ingestion.embedder import EmbeddingConfig, OfficialEmbeddingService
 from app.services.ingestion.exceptions import EmbeddingError, VectorDimensionError
 from app.services.ingestion.identity import (
@@ -16,6 +19,10 @@ from app.services.ingestion.identity import (
     version_identity,
 )
 from app.services.ingestion.loader import TxtDocumentLoader
+from app.services.ingestion.pipeline import build_ingestion_pipeline
+from app.services.onboarding.indexing.embedder import (
+    OfficialEmbeddingService as OnboardingEmbeddingService,
+)
 from tests.test_ingestion.conftest import write_policy
 
 
@@ -58,6 +65,79 @@ def test_same_source_content_differs_by_tenant_and_document(tmp_path):
 def test_official_mock_factory_is_deterministic_and_arabic_compatible():
     texts = ["سياسة القبول", "Mixed Arabic-English policy"]
     assert get_embeddings(texts) == get_embeddings(texts)
+
+
+@pytest.mark.parametrize("dimensions", [1024, 16])
+def test_embedding_settings_shared_by_documents_onboarding_and_qdrant(
+    dimensions,
+    monkeypatch,
+    memory_client,
+    memory_repository,
+):
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "mock")
+    monkeypatch.setenv("EMBEDDING_MODEL", "bge-m3")
+    monkeypatch.setenv("EMBEDDING_DIMENSIONS", str(dimensions))
+    get_settings.cache_clear()
+    try:
+        pipeline = build_ingestion_pipeline(
+            qdrant_client=memory_client,
+            repository=memory_repository,
+        )
+        onboarding = OnboardingEmbeddingService()
+        texts = ["سياسة القبول", "وصف الرسوم"]
+        official = get_embeddings(texts)
+
+        assert pipeline.embedder.config.provider == "mock"
+        assert pipeline.embedder.config.model == "bge-m3"
+        assert onboarding.config_id == f"mock:bge-m3:{dimensions}:cosine"
+        assert {len(vector) for vector in official} == {dimensions}
+        assert pipeline.embedder.embed(texts) == official
+        assert onboarding.embed_texts(texts) == [tuple(vector) for vector in official]
+
+        pipeline.index.ensure_compatible_collection()
+        vectors = memory_client.get_collection(pipeline.index.collection_name).config.params.vectors
+        assert vectors.size == dimensions
+        ensure_collection(memory_client, "central_settings")
+        defaults = memory_client.get_collection("central_settings").config.params.vectors
+        assert defaults.size == dimensions
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("endpoint", ["http://embedding.example.test/", ""])
+def test_ollama_settings_reach_the_same_official_factory(endpoint, monkeypatch):
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
+    monkeypatch.setenv("EMBEDDING_MODEL", "bge-m3:configured")
+    monkeypatch.setenv("EMBEDDING_DIMENSIONS", "1024")
+    monkeypatch.setenv("EMBEDDING_BASE_URL", endpoint)
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama.example.test/")
+    texts = ["سياسة القبول"]
+    vectors = [[0.25] * 1024]
+    calls = []
+
+    def post(url, *, json, timeout):
+        calls.append((url, json, timeout))
+        return httpx.Response(200, json={"embeddings": vectors}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(qdrant.httpx, "post", post)
+    get_settings.cache_clear()
+    try:
+        embedding_config = EmbeddingConfig.from_settings()
+        assert embedding_config.provider == "ollama"
+        assert embedding_config.model == "bge-m3:configured"
+        assert embedding_config.dimensions == 1024
+        assert get_embeddings(texts) == vectors
+        assert OfficialEmbeddingService(embedding_config).embed(texts) == vectors
+
+        onboarding = OnboardingEmbeddingService()
+        assert onboarding.config_id == "ollama:bge-m3:configured:1024:cosine"
+        assert onboarding.embed_texts(texts) == [tuple(vectors[0])]
+        base_url = endpoint or "http://ollama.example.test/"
+        assert calls == [(base_url + "api/embed", {
+            "model": "bge-m3:configured", "input": texts,
+        }, 60)] * 3
+    finally:
+        get_settings.cache_clear()
 
 
 def test_embedding_service_batches_and_preserves_order():
