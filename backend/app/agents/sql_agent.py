@@ -249,6 +249,12 @@ def _extract_sql_from_response(content: str | list) -> str:
 def sql_agent_node(state: AgentState) -> dict:
     """عقدة وكيل SQL — Sprint 1: توليد LLM + تحقق AST + حلقة إصلاح ذاتي (حتى 3 محاولات)."""
     question = state.get("question", "")
+    policy_context = (state.get("policy_context") or "").strip()
+    effective_question = (
+        f"{question}\n\n[معيار مستخرج من اللائحة لتطبيقه في الشرط]: {policy_context}"
+        if policy_context
+        else question
+    )
     started = time.perf_counter()
     settings = get_settings()
     max_rows = getattr(settings, "sql_max_rows", 1000)
@@ -258,11 +264,11 @@ def sql_agent_node(state: AgentState) -> dict:
     allowed_views = [entry.view for entry in catalog]
 
     # 2. تحديد المشاهد المرشحة بمطابقة المفاهيم
-    candidate_views = _select_candidate_views(question, catalog)
+    candidate_views = _select_candidate_views(effective_question, catalog)
 
     # 3. بناء الرسائل التأسيسية
     llm = get_llm("sql")
-    messages = build_sql_messages(question, candidate_views, max_rows=max_rows)
+    messages = build_sql_messages(effective_question, candidate_views, max_rows=max_rows)
 
     last_sql = ""
     last_error = ""
