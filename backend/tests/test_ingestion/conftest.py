@@ -1,7 +1,10 @@
 """تركيبات اختبارات الفهرسة المعزولة عن الشبكة."""
 
 from collections.abc import Callable
+from inspect import signature
+from io import BytesIO
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 from qdrant_client import QdrantClient
@@ -15,6 +18,83 @@ from app.services.ingestion.pipeline import DocumentIngestionPipeline
 from app.services.ingestion.repository import InMemoryIngestionRepository
 
 TEST_DIMENSIONS = 16
+WORD_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+ARABIC_DOCX_XML = f"""
+<w:document xmlns:w="{WORD_NAMESPACE}"><w:body>
+  <w:p><w:r><w:t>المادة 1: وثيقة عربية.</w:t></w:r></w:p>
+  <w:tbl><w:tr>
+    <w:tc><w:p><w:r><w:t>الرسم</w:t><w:tab/><w:t>القيمة</w:t></w:r></w:p></w:tc>
+    <w:tc><w:p><w:r><w:t>١٠٠</w:t></w:r></w:p></w:tc>
+  </w:tr></w:tbl>
+</w:body></w:document>
+"""
+
+
+def make_docx(xml: bytes | None = None, *, extra: tuple[tuple[str, bytes], ...] = ()) -> bytes:
+    result = BytesIO()
+    with ZipFile(result, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("word/document.xml", ARABIC_DOCX_XML.encode() if xml is None else xml)
+        for path, data in extra:
+            archive.writestr(path, data)
+    return result.getvalue()
+
+
+def make_pdf(*, image_only: bool = False) -> bytes:
+    """PDF حتمي بلا قارئ خارجي: سطر عربي بـToUnicode، أو صورة مصفوفة فقط."""
+
+    def stream(data: bytes, attrs: bytes = b"") -> bytes:
+        return b"<< /Length %d %s >>\nstream\n" % (len(data), attrs) + data + b"\nendstream"
+
+    cmap = b"""/CIDInit /ProcSet findresource begin
+12 dict begin begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /TestUCS def /CMapType 2 def
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+5 beginbfchar
+<41> <0629>
+<42> <062D>
+<43> <0626>
+<44> <0627>
+<45> <0644>
+endbfchar
+endcmap CMapName currentdict /CMap defineresource pop end end"""
+    content = b"q 10 0 0 10 10 10 cm /Im0 Do Q" if image_only else b"BT /F1 14 Tf (ABCDE) Tj ET"
+    objects = (
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R "
+        b"/Resources << /Font << /F1 4 0 R >> /XObject << /Im0 7 0 R >> >> >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>",
+        stream(content),
+        stream(cmap),
+        stream(b"\x80", b"/Type /XObject /Subtype /Image /Width 1 /Height 1 "
+                        b"/ColorSpace /DeviceGray /BitsPerComponent 8"),
+    )
+    result = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = []
+    for number, obj in enumerate(objects, start=1):
+        offsets.append(len(result))
+        result.extend(b"%d 0 obj\n" % number + obj + b"\nendobj\n")
+    xref = len(result)
+    result.extend(b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1))
+    for offset in offsets:
+        result.extend(b"%010d 00000 n \n" % offset)
+    result.extend(b"trailer\n<< /Root 1 0 R /Size %d >>\nstartxref\n%d\n%%%%EOF\n"
+                  % (len(objects) + 1, xref))
+    return bytes(result)
+
+
+@pytest.fixture()
+def pdf_reader():
+    pdf = pytest.importorskip("pypdf")
+    if not (
+        hasattr(pdf, "apply_configuration")
+        and "xref_stream_maximum_entries" in signature(pdf.PdfReader).parameters
+    ):
+        pytest.skip("يتطلب هذا الاختبار قارئ PDF يدعم حدود الاستخراج")
+    return pdf
 
 
 def write_policy(

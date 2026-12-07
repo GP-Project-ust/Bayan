@@ -1,5 +1,7 @@
-"""محمل TXT آمن للوثائق الرسمية التجريبية."""
+"""تحميل وثائق TXT الموثوقة والاستخراج النصي من الملفات المرفوعة."""
 
+import unicodedata
+from collections.abc import Callable
 from pathlib import Path
 
 from app.services.ingestion.exceptions import (
@@ -10,7 +12,14 @@ from app.services.ingestion.exceptions import (
     InvalidDocumentPathError,
     UnsupportedDocumentTypeError,
 )
+from app.services.ingestion.extractors import (
+    DOCX_MEDIA_TYPE,
+    PDF_MEDIA_TYPE,
+    extract_docx_text,
+    extract_pdf_text,
+)
 from app.services.ingestion.identity import (
+    canonical_sha256,
     document_identity,
     sha256_bytes,
     version_identity,
@@ -20,8 +29,11 @@ from app.services.ingestion.models import (
     DocumentMetadata,
     LoadedDocument,
 )
-from app.services.ingestion.tenant_scope import validate_tenant_id
+from app.services.ingestion.tenant_scope import TenantScope, validate_tenant_id
 
+MAX_TXT_BYTES = 2 * 1024 * 1024
+BINARY_UPLOAD_MEDIA_TYPE = "application/octet-stream"
+UPLOAD_SECURITY_LEVEL = "داخلي"
 _HEADER_FIELDS = {
     "المستند": "title",
     "الإصدار": "version_no",
@@ -33,7 +45,10 @@ _HEADER_FIELDS = {
 class TxtDocumentLoader:
     """تحميل UTF-8 فقط ضمن جذر مصرح وبحد حجم مضبوط."""
 
-    def __init__(self, max_file_size_bytes: int = 2 * 1024 * 1024) -> None:
+    _upload_formats = {".txt": "text/plain"}
+    _upload_extractors: dict[str, Callable[[bytes], str]] = {}
+
+    def __init__(self, max_file_size_bytes: int = MAX_TXT_BYTES) -> None:
         if max_file_size_bytes <= 0:
             raise ValueError("max_file_size_bytes must be positive")
         self.max_file_size_bytes = max_file_size_bytes
@@ -69,17 +84,7 @@ class TxtDocumentLoader:
             raw_bytes = resolved.read_bytes()
         except OSError as exc:
             raise InvalidDocumentPathError("تعذر قراءة ملف المستند") from exc
-        if len(raw_bytes) > self.max_file_size_bytes:
-            raise DocumentTooLargeError("حجم ملف المستند يتجاوز الحد المسموح")
-
-        try:
-            source_text = raw_bytes.decode("utf-8-sig")
-        except UnicodeDecodeError as exc:
-            raise DocumentEncodingError("يجب أن يكون ترميز المستند UTF-8 صالحاً") from exc
-        if "\x00" in source_text:
-            raise DocumentEncodingError("يتضمن المستند محارف ثنائية غير صالحة")
-        if not source_text.strip():
-            raise EmptyDocumentError("ملف المستند لا يحتوي نصاً قابلاً للفهرسة")
+        source_text = self._decode_text(raw_bytes)
 
         header, body_start = self._parse_header(source_text)
         body = source_text[body_start:]
@@ -114,6 +119,68 @@ class TxtDocumentLoader:
             version_id=version_id,
             metadata=metadata,
         )
+
+    def load_upload(
+        self,
+        filename: str,
+        data: bytes,
+        *,
+        scope: TenantScope,
+        media_type: str = BINARY_UPLOAD_MEDIA_TYPE,
+    ) -> LoadedDocument:
+        """تحميل متن مرفوع لا يستطيع تعيين مؤسسته أو تصنيفه أو مسار ملف على القرص."""
+
+        scope.require_level(UPLOAD_SECURITY_LEVEL)
+        name = unicodedata.normalize("NFC", filename.strip())
+        if len(name) > 250 or any(c in "/\\:" or not c.isprintable() for c in name):
+            raise DocumentMetadataError("اسم ملف المستند غير صالح")
+        stem, dot, extension = name.rpartition(".")
+        suffix = dot + extension.lower()
+        expected_type = self._upload_formats.get(suffix)
+        if expected_type is None or media_type not in (expected_type, BINARY_UPLOAD_MEDIA_TYPE):
+            raise UnsupportedDocumentTypeError("نوع الملف غير مدعوم أو لا يطابق امتداد اسمه")
+        title = self._required_text(stem, "عنوان المستند")
+        if len(data) > self.max_file_size_bytes:
+            raise DocumentTooLargeError("حجم ملف المستند يتجاوز الحد المسموح")
+        extractor = self._upload_extractors.get(suffix, self._decode_text)
+        text = extractor(data)
+        file_hash = sha256_bytes(data)
+        source_root = Path("uploads")  # نطاق منطقي فقط، لا يُنشأ ملف باسم المستخدم.
+        path = source_root / f"{canonical_sha256('upload-source', name, file_hash)}{suffix}"
+        reference = path.as_posix()
+        document_id = document_identity(scope.tenant_id, reference)
+        metadata = DocumentMetadata(
+            tenant_id=scope.tenant_id,
+            title=title,
+            version_no="1.0",
+            security_level=UPLOAD_SECURITY_LEVEL,
+        )
+        return LoadedDocument(
+            path=path,
+            source_root=source_root,
+            source_reference=reference,
+            raw_bytes=data,
+            source_text=text,
+            body_text=text,
+            body_start_offset=0,
+            file_hash=file_hash,
+            document_id=document_id,
+            version_id=version_identity(document_id, metadata.version_no, file_hash),
+            metadata=metadata,
+        )
+
+    def _decode_text(self, data: bytes) -> str:
+        if len(data) > self.max_file_size_bytes:
+            raise DocumentTooLargeError("حجم ملف المستند يتجاوز الحد المسموح")
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise DocumentEncodingError("يجب أن يكون ترميز المستند UTF-8 صالحاً") from exc
+        if "\x00" in text:
+            raise DocumentEncodingError("يتضمن المستند محارف ثنائية غير صالحة")
+        if not text.strip():
+            raise EmptyDocumentError("ملف المستند لا يحتوي نصاً قابلاً للفهرسة")
+        return text
 
     @staticmethod
     def _resolve_root(source_root: str | Path) -> Path:
@@ -164,3 +231,15 @@ class TxtDocumentLoader:
         if not cleaned or len(cleaned) > 250:
             raise DocumentMetadataError(f"{label} مفقود أو غير صالح")
         return cleaned
+
+
+class UploadDocumentLoader(TxtDocumentLoader):
+    """رفع اختياري متعدد الصيغ؛ مسار الملفات الموثوقة في البذر يظل TXT فقط."""
+
+    _upload_formats = {
+        **TxtDocumentLoader._upload_formats,
+        ".docx": DOCX_MEDIA_TYPE,
+        ".pdf": PDF_MEDIA_TYPE,
+    }
+    _upload_extractors = {".docx": extract_docx_text, ".pdf": extract_pdf_text}
+    media_types = (*_upload_formats.values(), BINARY_UPLOAD_MEDIA_TYPE)
