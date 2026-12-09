@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import type { ChatMessage } from "@/types";
 import { ResultsTable } from "./ResultsTable";
+import { CitationsList } from "./CitationsList";
 import { AgentExecutionTrace } from "./AgentExecutionTrace";
 import { StreamingIndicator } from "./StreamingIndicator";
 import { ErrorMessage } from "./ErrorMessage";
@@ -54,6 +55,8 @@ export function AssistantMessage({
 
   const hasContent = Boolean(message.content && message.content.trim());
   const hasTable = Boolean(message.table);
+  const citations = message.citations || [];
+  const hasCitations = citations.length > 0;
   const traces = message.agentTrace || [];
   const hasTrace = traces.length > 0;
 
@@ -70,7 +73,7 @@ export function AssistantMessage({
         : "done";
 
   const duration = formatDuration(message.durationMs);
-  const showActions = state === "done" && (hasContent || hasTable);
+  const showActions = state === "done" && (hasContent || hasTable || hasCitations);
 
   const handleCopyAnswer = async () => {
     const ok = await copyText(message.content || "");
@@ -100,6 +103,8 @@ export function AssistantMessage({
       {hasContent && <p className="cx-answer-text">{message.content}</p>}
 
       {hasTable && <ResultsTable table={message.table} />}
+
+      {hasCitations && <CitationsList citations={citations} />}
 
       {message.error && (
         <ErrorMessage error={message.error} onRetry={canRetry ? onRetry : undefined} />

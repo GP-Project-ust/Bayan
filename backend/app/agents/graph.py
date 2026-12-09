@@ -1,16 +1,12 @@
-"""بناء مخطط LangGraph — سلسلة وكلاء بيان الكاملة.
+"""بناء مخطط LangGraph — سلسلة وكلاء بيان الكاملة (Sprint 2).
 
-الهيكل (وفق الوثيقة):
-
+الهيكل:
     START → supervisor → (توجيه شرطي)
-                          ├── refusal       → END   (Issue #24: رفض صريح في القناة)
-                          ├── sql_agent     → END
-                          ├── rag_agent     → END
-                          ├── analyst_agent → END
+                          ├── refusal       → END
+                          ├── sql_agent     ──► reporter_agent (أو END)
+                          ├── rag_agent     ──► sql_agent (هجين) أو reporter_agent (أو END)
+                          ├── analyst_agent → END (Sprint 3)
                           └── reporter_agent→ END
-
-لاحقاً (Sprint 3) تتحول الحواف إلى تدفقات مركّبة:
-    sql_agent → analyst_agent → reporter_agent → END
 """
 
 from langgraph.graph import END, START, StateGraph
@@ -28,11 +24,31 @@ from app.agents.supervisor import (
 )
 
 
+def route_after_rag(state: AgentState) -> str:
+    """تحديد الخطوة التالية بعد وكيل الاسترجاع وفق route_plan وحالة الأدلة."""
+    plan = state.get("route_plan") or []
+    # المسار الهجين: الانتقال إلى sql_agent فقط إذا وُجدت أدلة/معيار مستخرج
+    if "sql_agent" in plan:
+        has_grounding = bool(state.get("citations") or state.get("policy_context"))
+        if has_grounding and not state.get("error"):
+            return "sql_agent"
+    if "reporter_agent" in plan:
+        return "reporter_agent"
+    return END
+
+
+def route_after_sql(state: AgentState) -> str:
+    """تحديد الخطوة التالية بعد وكيل SQL وفق route_plan."""
+    plan = state.get("route_plan") or []
+    if "reporter_agent" in plan:
+        return "reporter_agent"
+    return END
+
+
 def build_graph():
     """إنشاء مخطط الحالة الكامل وتجميعه (compile)."""
     graph = StateGraph(AgentState)
 
-    # العقد — الوكلاء الخمسة + بوابة الرفض الصريح (Issue #24)
     graph.add_node("supervisor", supervisor_node)
     graph.add_node("refusal", refusal_node)
     graph.add_node("sql_agent", sql_agent_node)
@@ -40,10 +56,8 @@ def build_graph():
     graph.add_node("analyst_agent", analyst_agent_node)
     graph.add_node("reporter_agent", reporter_agent_node)
 
-    # الحواف: الدخول إلى الـ Supervisor دائماً
     graph.add_edge(START, "supervisor")
 
-    # التوجيه الشرطي وفق قرار الـ Supervisor
     graph.add_conditional_edges(
         "supervisor",
         route_from_supervisor,
@@ -56,10 +70,26 @@ def build_graph():
         },
     )
 
-    # TODO(Sprint 3): sql_agent → analyst_agent → reporter_agent → END
+    graph.add_conditional_edges(
+        "rag_agent",
+        route_after_rag,
+        {
+            "sql_agent": "sql_agent",
+            "reporter_agent": "reporter_agent",
+            END: END,
+        },
+    )
+
+    graph.add_conditional_edges(
+        "sql_agent",
+        route_after_sql,
+        {
+            "reporter_agent": "reporter_agent",
+            END: END,
+        },
+    )
+
     graph.add_edge("refusal", END)
-    graph.add_edge("sql_agent", END)
-    graph.add_edge("rag_agent", END)
     graph.add_edge("analyst_agent", END)
     graph.add_edge("reporter_agent", END)
 

@@ -22,7 +22,7 @@ class DocumentMetadata:
 
 @dataclass(frozen=True, slots=True)
 class LoadedDocument:
-    """مستند TXT محقق مع الاحتفاظ بالنص والبايتات الأصلية."""
+    """مستند محقق مع الاحتفاظ بالبايتات الأصلية والنص المقروء أو المستخرج."""
 
     path: Path
     source_root: Path
@@ -96,6 +96,35 @@ class DocumentState:
     indexing_key: str
     indexed_at: str
     chunks: tuple[StoredChunk, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentSummary:
+    """حالة المستند دون متن المقاطع أو مسارات الخادم."""
+
+    document_id: str
+    tenant_id: str
+    title: str
+    document_type: str
+    security_level: str
+    status: str
+    version_no: str
+    indexed_at: str | None
+    chunk_count: int
+
+    @classmethod
+    def from_state(cls, state: DocumentState) -> "DocumentSummary":
+        return cls(
+            document_id=state.document_id,
+            tenant_id=state.tenant_id,
+            title=state.title,
+            document_type=state.document_type,
+            security_level=state.security_level,
+            status=state.status,
+            version_no=state.version_no,
+            indexed_at=state.indexed_at if state.status == "indexed" else None,
+            chunk_count=len(state.chunks),
+        )
 
 
 @dataclass(frozen=True, slots=True)

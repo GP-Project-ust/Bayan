@@ -1,9 +1,8 @@
 """مستودع الحالة المرجعية للفهرسة مع مخطط متوافق مع ERD الأكاديمي.
 
-لا توجد migrations معتمدة لكيانات المستندات في المستودع الرسمي بعد. لذلك
-يوفر هذا الملف عقداً قابلاً لاستبدال تطبيقه، وتطبيق SQLite محلياً لصفحة
-التطوير والاختبارات. أسماء الجداول والحقول الأساسية تطابق ``documents`` و
-``document_versions`` و``document_chunks`` تمهيداً لمحوّل PostgreSQL لاحق.
+يوفر هذا الملف العقد المشترك وتطبيقي الذاكرة وSQLite للتطوير والاختبارات.
+التطبيق الاختياري في ``postgres_repository`` يستخدم مخططاً مخصصاً دون تعديل
+ملفات ترحيل المنصة أو تغيير مخزن الحالة الافتراضي.
 """
 
 import sqlite3
@@ -15,7 +14,8 @@ from pathlib import Path
 from typing import Protocol
 
 from app.services.ingestion.exceptions import RepositoryError
-from app.services.ingestion.models import DocumentState, StoredChunk
+from app.services.ingestion.models import DocumentState, DocumentSummary, StoredChunk
+from app.services.ingestion.tenant_scope import TenantScope
 
 
 class IngestionRepository(Protocol):
@@ -25,7 +25,13 @@ class IngestionRepository(Protocol):
         """إرجاع الحالة الحالية داخل مؤسسة واحدة فقط."""
 
     def save_indexed(self, state: DocumentState) -> None:
-        """حفظ إصدار ومقاطعه بوصفه الجيل المفهرس الحالي."""
+        """حفظ الجيل المرشح ومقاطعه بالحالة التي حددها خط الفهرسة."""
+
+    def mark_indexed(self, tenant_id: str, document_id: str, indexing_key: str) -> None:
+        """إعلان نجاح الجيل الحالي بعد التحقق من تفعيله في Qdrant."""
+
+    def list_documents(self, scope: TenantScope) -> list[DocumentSummary]:
+        """سرد ملخصات المستندات غير المسحوبة ضمن المؤسسة والتصنيفات المفوضة."""
 
     def list_by_source_directory(
         self,
@@ -52,6 +58,27 @@ class InMemoryIngestionRepository:
     def save_indexed(self, state: DocumentState) -> None:
         with self._lock:
             self._states[(state.tenant_id, state.document_id)] = state
+
+    def mark_indexed(self, tenant_id: str, document_id: str, indexing_key: str) -> None:
+        with self._lock:
+            key = (tenant_id, document_id)
+            state = self._states.get(key)
+            if state is None or state.indexing_key != indexing_key or state.status != "indexing":
+                raise RepositoryError("تغير جيل المستند قبل تأكيد الفهرسة")
+            self._states[key] = replace(state, status="indexed")
+
+    def list_documents(self, scope: TenantScope) -> list[DocumentSummary]:
+        with self._lock:
+            return sorted(
+                (
+                    DocumentSummary.from_state(state)
+                    for state in self._states.values()
+                    if state.tenant_id == scope.tenant_id
+                    and state.security_level in scope.allowed_security_levels
+                    and state.status != "withdrawn"
+                ),
+                key=lambda item: (item.title, item.document_id),
+            )
 
     def list_by_source_directory(
         self,
@@ -146,13 +173,16 @@ class SQLiteIngestionRepository:
         ON document_chunks (version_id, chunk_no);
     """
 
-    def __init__(self, database_path: str | Path) -> None:
+    def __init__(self, database_path: str | Path, *, read_only: bool = False) -> None:
         self.database_path = Path(database_path)
+        self._read_only = read_only
+        self._lock = threading.RLock()
+        if read_only:
+            return  # لا ينشئ البحث مخزناً أو يغيّر مخططه.
         try:
             self.database_path.parent.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             raise RepositoryError("تعذر تهيئة مسار مخزن حالة الفهرسة") from exc
-        self._lock = threading.RLock()
         self._initialize()
 
     def get(self, tenant_id: str, document_id: str) -> DocumentState | None:
@@ -241,7 +271,7 @@ class SQLiteIngestionRepository:
                         version_id, document_id, version_no, file_path, file_hash,
                         created_at, indexed_at, chunking_fingerprint,
                         embedding_fingerprint, indexing_key, status
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'indexed')
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(version_id) DO UPDATE SET
                         version_no = excluded.version_no,
                         file_path = excluded.file_path,
@@ -250,7 +280,7 @@ class SQLiteIngestionRepository:
                         chunking_fingerprint = excluded.chunking_fingerprint,
                         embedding_fingerprint = excluded.embedding_fingerprint,
                         indexing_key = excluded.indexing_key,
-                        status = 'indexed'
+                        status = excluded.status
                     """,
                     (
                         state.version_id,
@@ -263,6 +293,7 @@ class SQLiteIngestionRepository:
                         state.chunking_fingerprint,
                         state.embedding_fingerprint,
                         state.indexing_key,
+                        state.status,
                     ),
                 )
                 connection.execute(
@@ -303,12 +334,13 @@ class SQLiteIngestionRepository:
                     """
                     UPDATE documents
                     SET current_version_id = ?, current_indexing_key = ?,
-                        status = 'indexed', updated_at = ?
+                        status = ?, updated_at = ?
                     WHERE document_id = ? AND tenant_id = ?
                     """,
                     (
                         state.version_id,
                         state.indexing_key,
+                        state.status,
                         state.indexed_at,
                         state.document_id,
                         state.tenant_id,
@@ -319,6 +351,58 @@ class SQLiteIngestionRepository:
             raise
         except sqlite3.Error as exc:
             raise RepositoryError("تعذر حفظ حالة فهرسة المستند") from exc
+
+    def mark_indexed(self, tenant_id: str, document_id: str, indexing_key: str) -> None:
+        try:
+            with self._lock, self._connect() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute(
+                    """
+                    SELECT current_version_id FROM documents
+                    WHERE tenant_id = ? AND document_id = ?
+                      AND current_indexing_key = ? AND status = 'indexing'
+                    """,
+                    (tenant_id, document_id, indexing_key),
+                ).fetchone()
+                if row is None or row["current_version_id"] is None:
+                    raise RepositoryError("تغير جيل المستند قبل تأكيد الفهرسة")
+                connection.execute(
+                    "UPDATE documents SET status = 'indexed' "
+                    "WHERE tenant_id = ? AND document_id = ?",
+                    (tenant_id, document_id),
+                )
+                connection.execute(
+                    "UPDATE document_versions SET status = 'indexed' WHERE version_id = ?",
+                    (row["current_version_id"],),
+                )
+                connection.commit()
+        except sqlite3.Error as exc:
+            raise RepositoryError("تعذر تأكيد فهرسة المستند") from exc
+
+    def list_documents(self, scope: TenantScope) -> list[DocumentSummary]:
+        levels = sorted(scope.allowed_security_levels)
+        placeholders = ", ".join("?" for _ in levels)
+        try:
+            with self._connect() as connection:
+                rows = connection.execute(
+                    f"""
+                    SELECT d.document_id, d.tenant_id, d.title, d.document_type,
+                           d.security_level, d.status, v.version_no,
+                           CASE WHEN d.status = 'indexed' THEN v.indexed_at END AS indexed_at,
+                           (SELECT COUNT(*) FROM document_chunks c
+                            WHERE c.version_id = v.version_id) AS chunk_count
+                    FROM documents d
+                    JOIN document_versions v ON v.version_id = d.current_version_id
+                                           AND v.document_id = d.document_id
+                    WHERE d.tenant_id = ? AND d.security_level IN ({placeholders})
+                      AND d.status != 'withdrawn'
+                    ORDER BY d.title, d.document_id
+                    """,
+                    [scope.tenant_id, *levels],
+                ).fetchall()
+                return [DocumentSummary(**dict(row)) for row in rows]
+        except sqlite3.Error as exc:
+            raise RepositoryError("تعذر سرد مستندات المؤسسة") from exc
 
     def list_by_source_directory(
         self,
@@ -392,7 +476,11 @@ class SQLiteIngestionRepository:
         الحالة أو اختبارات العزل من تنظيف مجلدها المؤقت.
         """
 
-        connection = sqlite3.connect(self.database_path, timeout=10)
+        if self._read_only:
+            uri = self.database_path.absolute().as_uri() + "?mode=ro"
+            connection = sqlite3.connect(uri, uri=True, timeout=10)
+        else:
+            connection = sqlite3.connect(self.database_path, timeout=10)
         try:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA foreign_keys = ON")
