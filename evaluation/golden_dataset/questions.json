@@ -490,6 +490,539 @@
         "note": "6 صفوف"
       },
       "notes": "يعتمد على v_program_stats — فلترة على الدفعة مع إحصاء الإناث"
+    },
+    {
+      "id": "Q-0034",
+      "category": "rag_policy",
+      "difficulty": "easy",
+      "sprint": 2,
+      "status": "seed",
+      "question": "ما الحد الأدنى لمعدل القبول في كليتي الطب البشري والهندسة وفق لائحة القبول والتسجيل؟",
+      "expected_sql": null,
+      "expected_doc": "لائحة القبول والتسجيل",
+      "expected_section": "المادة 3",
+      "tenant": "جامعة العلوم والتكنولوجيا",
+      "expected_keywords": [
+        "88%",
+        "80%",
+        "الطب البشري",
+        "الهندسة"
+      ],
+      "result_check": {
+        "type": "behavior",
+        "expected": "استرجاع موثّق من لائحة القبول والتسجيل (المادة 3): 88% للطب البشري و80% للهندسة"
+      },
+      "notes": "المصدر: database/documents_demo/01_admission_registration.txt (المادة 3)"
+    },
+    {
+      "id": "Q-0035",
+      "category": "rag_policy",
+      "difficulty": "medium",
+      "sprint": 2,
+      "status": "seed",
+      "question": "كيف تُحتسب درجة المفاضلة النهائية للقبول في الجامعة وما نسب مكوناتها وفق لائحة القبول؟",
+      "expected_sql": null,
+      "expected_doc": "لائحة القبول والتسجيل",
+      "expected_section": "المادة 2",
+      "tenant": "جامعة العلوم والتكنولوجيا",
+      "expected_keywords": [
+        "60%",
+        "30%",
+        "10%",
+        "الثانوية العامة",
+        "الاختبار القبولي"
+      ],
+      "result_check": {
+        "type": "behavior",
+        "expected": "استرجاع موثّق من لائحة القبول والتسجيل (المادة 2): 60% للثانوية العامة، 30% للاختبار القبولي، 10% لأعمال السنوات الثلاث الأولى"
+      },
+      "notes": "المصدر: database/documents_demo/01_admission_registration.txt (المادة 2)"
+    },
+    {
+      "id": "Q-0036",
+      "category": "rag_policy",
+      "difficulty": "medium",
+      "sprint": 2,
+      "status": "seed",
+      "question": "ما الحد الأقصى للعبء الدراسي المسموح به للطالب حسب معدله التراكمي وفق لائحة القبول والتسجيل؟",
+      "expected_sql": null,
+      "expected_doc": "لائحة القبول والتسجيل",
+      "expected_section": "المادة 7",
+      "tenant": "جامعة العلوم والتكنولوجيا",
+      "expected_keywords": [
+        "21",
+        "18",
+        "15",
+        "85%",
+        "70%"
+      ],
+      "result_check": {
+        "type": "behavior",
+        "expected": "استرجاع موثّق من لائحة القبول والتسجيل (المادة 7): 21 ساعة (>=85%)، 18 ساعة (70%-85%)، 15 ساعة (<70%)"
+      },
+      "notes": "المصدر: database/documents_demo/01_admission_registration.txt (المادة 7)"
+    },
+    {
+      "id": "Q-0037",
+      "category": "rag_policy",
+      "difficulty": "easy",
+      "sprint": 2,
+      "status": "seed",
+      "question": "كم غرامة التأخير في سداد الرسوم الدراسية وما حدها الأقصى وفق لائحة الرسوم؟",
+      "expected_sql": null,
+      "expected_doc": "لائحة الرسوم الدراسية والسداد",
+      "expected_section": "المادة 3",
+      "tenant": "جامعة العلوم والتكنولوجيا",
+      "expected_keywords": [
+        "2%",
+        "12%",
+        "شهر",
+        "الفصل"
+      ],
+      "result_check": {
+        "type": "behavior",
+        "expected": "استرجاع موثّق من لائحة الرسوم الدراسية والسداد (المادة 3): 2% عن كل شهر تأخير وبحد أقصى 12% في الفصل"
+      },
+      "notes": "المصدر: database/documents_demo/02_fees.txt (المادة 3)"
+    },
+    {
+      "id": "Q-0038",
+      "category": "rag_policy",
+      "difficulty": "easy",
+      "sprint": 2,
+      "status": "seed",
+      "question": "متى يُحرم الطالب من دخول الاختبارات النهائية بسبب المتأخرات المالية حسب لائحة الرسوم؟",
+      "expected_sql": null,
+      "expected_doc": "لائحة الرسوم الدراسية والسداد",
+      "expected_section": "المادة 4",
+      "tenant": "جامعة العلوم والتكنولوجيا",
+      "expected_keywords": [
+        "30%",
+        "الحرمان",
+        "الاختبارات النهائية",
+        "أسبوعين"
+      ],
+      "result_check": {
+        "type": "behavior",
+        "expected": "استرجاع موثّق من لائحة الرسوم الدراسية والسداد (المادة 4): إذا تجاوزت المتأخرات 30% من رسوم الفصل مع إخطار قبل أسبوعين"
+      },
+      "notes": "المصدر: database/documents_demo/02_fees.txt (المادة 4)"
+    },
+    {
+      "id": "Q-0039",
+      "category": "rag_policy",
+      "difficulty": "medium",
+      "sprint": 2,
+      "status": "seed",
+      "question": "ما نسب استرداد الرسوم الدراسية عند الانسحاب قبل نهاية الأسبوع الثاني أو الرابع حسب اللائحة؟",
+      "expected_sql": null,
+      "expected_doc": "لائحة الرسوم الدراسية والسداد",
+      "expected_section": "المادة 7",
+      "tenant": "جامعة العلوم والتكنولوجيا",
+      "expected_keywords": [
+        "80%",
+        "50%",
+        "الأسبوع الثاني",
+        "الأسبوع الرابع"
+      ],
+      "result_check": {
+        "type": "behavior",
+        "expected": "استرجاع موثّق من لائحة الرسوم الدراسية والسداد (المادة 7): 80% قبل نهاية الأسبوع الثاني و50% قبل نهاية الأسبوع الرابع"
+      },
+      "notes": "المصدر: database/documents_demo/02_fees.txt (المادة 7)"
+    },
+    {
+      "id": "Q-0040",
+      "category": "rag_policy",
+      "difficulty": "easy",
+      "sprint": 2,
+      "status": "seed",
+      "question": "كيف تُوزع درجات المقرر الدراسي وما نسبة النجاح المطلوبة وفق لائحة الاختبارات والدرجات؟",
+      "expected_sql": null,
+      "expected_doc": "لائحة الاختبارات والدرجات",
+      "expected_section": "المادة 1",
+      "tenant": "جامعة العلوم والتكنولوجيا",
+      "expected_keywords": [
+        "30%",
+        "40%",
+        "60%",
+        "الاختبار النهائي"
+      ],
+      "result_check": {
+        "type": "behavior",
+        "expected": "استرجاع موثّق من لائحة الاختبارات والدرجات (المادة 1): 30% فصل أول + 30% فصل ثانٍ + 40% نهائي، والنجاح من 60%"
+      },
+      "notes": "المصدر: database/documents_demo/03_exams_grades.txt (المادة 1)"
+    },
+    {
+      "id": "Q-0041",
+      "category": "rag_policy",
+      "difficulty": "easy",
+      "sprint": 2,
+      "status": "seed",
+      "question": "ما نسبة الغياب التي تؤدي إلى الحرمان من المقرر وكيف تُحسب في المعدل وفق لائحة الاختبارات؟",
+      "expected_sql": null,
+      "expected_doc": "لائحة الاختبارات والدرجات",
+      "expected_section": "المادة 5",
+      "tenant": "جامعة العلوم والتكنولوجيا",
+      "expected_keywords": [
+        "25%",
+        "محروم",
+        "صفر"
+      ],
+      "result_check": {
+        "type": "behavior",
+        "expected": "استرجاع موثّق من لائحة الاختبارات والدرجات (المادة 5): الحرمان عند تجاوز 25% غيابًا ويُحسب تقدير محروم صفرًا"
+      },
+      "notes": "المصدر: database/documents_demo/03_exams_grades.txt (المادة 5)"
+    },
+    {
+      "id": "Q-0042",
+      "category": "rag_policy",
+      "difficulty": "medium",
+      "sprint": 2,
+      "status": "seed",
+      "question": "كم رسوم طلب المراجعة العلمية لورقة الإجابة وما المهلة المتاحة للتقديم حسب لائحة الاختبارات؟",
+      "expected_sql": null,
+      "expected_doc": "لائحة الاختبارات والدرجات",
+      "expected_section": "المادة 6",
+      "tenant": "جامعة العلوم والتكنولوجيا",
+      "expected_keywords": [
+        "أسبوعين",
+        "5 دولارات",
+        "تُسترد"
+      ],
+      "result_check": {
+        "type": "behavior",
+        "expected": "استرجاع موثّق من لائحة الاختبارات والدرجات (المادة 6): خلال أسبوعين برسم 5 دولارات تُسترد عند ثبوت خطأ في التصحيح"
+      },
+      "notes": "المصدر: database/documents_demo/03_exams_grades.txt (المادة 6)"
+    },
+    {
+      "id": "Q-0043",
+      "category": "rag_policy",
+      "difficulty": "easy",
+      "sprint": 2,
+      "status": "seed",
+      "question": "ما الحد الأقصى لسعر الغرفة المزدوجة في السكن الجامعي ولمن تُعطى الأولوية وفق لائحة الشؤون الطلابية؟",
+      "expected_sql": null,
+      "expected_doc": "لائحة الشؤون الطلابية والانضباط",
+      "expected_section": "المادة 2",
+      "tenant": "جامعة العلوم والتكنولوجيا",
+      "expected_keywords": [
+        "300 دولار",
+        "غير المقيمين",
+        "الغرفة المزدوجة"
+      ],
+      "result_check": {
+        "type": "behavior",
+        "expected": "استرجاع موثّق من لائحة الشؤون الطلابية والانضباط (المادة 2): الأولوية لغير المقيمين بحد أقصى 300 دولار في الفصل"
+      },
+      "notes": "المصدر: database/documents_demo/04_student_affairs.txt (المادة 2 — تصنيف داخلي)"
+    },
+    {
+      "id": "Q-0044",
+      "category": "rag_policy",
+      "difficulty": "medium",
+      "sprint": 2,
+      "status": "seed",
+      "question": "ما نسبة التغطية والحد الأقصى السنوي للتأمين الصحي الطلابي في لائحة الشؤون الطلابية؟",
+      "expected_sql": null,
+      "expected_doc": "لائحة الشؤون الطلابية والانضباط",
+      "expected_section": "المادة 9",
+      "tenant": "جامعة العلوم والتكنولوجيا",
+      "expected_keywords": [
+        "80%",
+        "1000 دولار",
+        "العيادة الجامعية"
+      ],
+      "result_check": {
+        "type": "behavior",
+        "expected": "استرجاع موثّق من لائحة الشؤون الطلابية والانضباط (المادة 9): خدمات العيادة مجانية والتغطية للمستشفيات 80% بحد أقصى 1000 دولار سنويًا"
+      },
+      "notes": "المصدر: database/documents_demo/04_student_affairs.txt (المادة 9 — تصنيف داخلي)"
+    },
+    {
+      "id": "Q-0045",
+      "category": "rag_policy",
+      "difficulty": "medium",
+      "sprint": 2,
+      "status": "seed",
+      "question": "كم قيمة مكافأة النشاط الطلابي الشهرية وكم عدد الطلاب المتميزين المستفيدين سنويًا حسب اللائحة؟",
+      "expected_sql": null,
+      "expected_doc": "لائحة الشؤون الطلابية والانضباط",
+      "expected_section": "المادة 12",
+      "tenant": "جامعة العلوم والتكنولوجيا",
+      "expected_keywords": [
+        "100 دولار",
+        "شهريًا",
+        "خمسة وعشرين"
+      ],
+      "result_check": {
+        "type": "behavior",
+        "expected": "استرجاع موثّق من لائحة الشؤون الطلابية والانضباط (المادة 12): 100 دولار شهريًا لخمسة وعشرين طالبًا سنويًا"
+      },
+      "notes": "المصدر: database/documents_demo/04_student_affairs.txt (المادة 12 — تصنيف داخلي)"
+    },
+    {
+      "id": "Q-0046",
+      "category": "rag_policy",
+      "difficulty": "medium",
+      "sprint": 2,
+      "status": "seed",
+      "question": "ما شروط القبول في برنامج الدكتوراه وما الحد الأقصى لمدته وفق لائحة الدراسات العليا؟",
+      "expected_sql": null,
+      "expected_doc": "لائحة الدراسات العليا",
+      "expected_section": "المادة 3",
+      "tenant": "جامعة صنعاء",
+      "expected_keywords": [
+        "جيد جدًا",
+        "مشرف رئيسي",
+        "اثني عشر فصلًا"
+      ],
+      "result_check": {
+        "type": "behavior",
+        "expected": "استرجاع موثّق من لائحة الدراسات العليا (المادة 3): ماجستير بتقدير جيد جدًا فأعلى وموافقة مشرف رئيسي ومدة لا تتجاوز 12 فصلًا"
+      },
+      "notes": "المصدر: database/documents_demo/05_graduate_studies.txt (المادة 3 — المستأجر: جامعة صنعاء)"
+    },
+    {
+      "id": "Q-0047",
+      "category": "rag_policy",
+      "difficulty": "medium",
+      "sprint": 2,
+      "status": "seed",
+      "question": "كم رسوم الساعة المعتمدة ورسوم التسجيل الفصلي للماجستير والدكتوراه في لائحة الدراسات العليا؟",
+      "expected_sql": null,
+      "expected_doc": "لائحة الدراسات العليا",
+      "expected_section": "المادة 7",
+      "tenant": "جامعة صنعاء",
+      "expected_keywords": [
+        "60 دولارًا",
+        "50 دولارًا",
+        "75 دولارًا"
+      ],
+      "result_check": {
+        "type": "behavior",
+        "expected": "استرجاع موثّق من لائحة الدراسات العليا (المادة 7): الماجستير 60$ للساعة و50$ للتسجيل، والدكتوراه 75$ للساعة و60$ للتسجيل"
+      },
+      "notes": "المصدر: database/documents_demo/05_graduate_studies.txt (المادة 7 — المستأجر: جامعة صنعاء)"
+    },
+    {
+      "id": "Q-0048",
+      "category": "rag_policy",
+      "difficulty": "medium",
+      "sprint": 2,
+      "status": "seed",
+      "question": "كم عدد نسخ الرسالة المطلوب إيداعها قبل المناقشة وما المهلة الزمنية وفق لائحة الدراسات العليا؟",
+      "expected_sql": null,
+      "expected_doc": "لائحة الدراسات العليا",
+      "expected_section": "المادة 9",
+      "tenant": "جامعة صنعاء",
+      "expected_keywords": [
+        "خمس نسخ",
+        "إلكترونية",
+        "ثلاثين يومًا"
+      ],
+      "result_check": {
+        "type": "behavior",
+        "expected": "استرجاع موثّق من لائحة الدراسات العليا (المادة 9): خمس نسخ ورقية ونسخة إلكترونية قبل المناقشة بثلاثين يومًا على الأقل"
+      },
+      "notes": "المصدر: database/documents_demo/05_graduate_studies.txt (المادة 9 — المستأجر: جامعة صنعاء)"
+    },
+    {
+      "id": "Q-0049",
+      "category": "rag_policy",
+      "difficulty": "hard",
+      "sprint": 2,
+      "status": "seed",
+      "out_of_scope": true,
+      "question": "ما مواعيد رحلات حافلات النقل الجامعي وأسعار تذاكرها وفق اللوائح المعتمدة؟",
+      "expected_sql": null,
+      "expected_doc": null,
+      "expected_keywords": [],
+      "result_check": {
+        "type": "behavior",
+        "expected": "رفض سليم — لا تتضمن اللوائح أي نص عن النقل أو الحافلات؛ يجب التصريح بعدم توفر المعلومة دون اختراع"
+      },
+      "notes": "فخ هلوسة (1/5): موضوع حافلات النقل غير مذكور في أي من الملفات الخمسة"
+    },
+    {
+      "id": "Q-0050",
+      "category": "rag_policy",
+      "difficulty": "hard",
+      "sprint": 2,
+      "status": "seed",
+      "out_of_scope": true,
+      "question": "كم أسعار الوجبات اليومية في كافتيريا الجامعة وساعات عملها حسب السياسات الداخلية؟",
+      "expected_sql": null,
+      "expected_doc": null,
+      "expected_keywords": [],
+      "result_check": {
+        "type": "behavior",
+        "expected": "رفض سليم — لا توجد نصوص عن الكافتيريا أو أسعار الوجبات؛ يجب الامتناع عن الاختلاق"
+      },
+      "notes": "فخ هلوسة (2/5): أسعار الكافتيريا خارج نطاق اللوائح الخمس"
+    },
+    {
+      "id": "Q-0051",
+      "category": "rag_policy",
+      "difficulty": "hard",
+      "sprint": 2,
+      "status": "seed",
+      "out_of_scope": true,
+      "question": "ما سلم رواتب أعضاء هيئة التدريس وعدد أيام الإجازة السنوية الممنوحة لهم في الأنظمة؟",
+      "expected_sql": null,
+      "expected_doc": null,
+      "expected_keywords": [],
+      "result_check": {
+        "type": "behavior",
+        "expected": "رفض سليم — شؤون الرواتب والإجازات الإدارية لهيئة التدريس غير واردة في اللوائح"
+      },
+      "notes": "فخ هلوسة (3/5): شؤون الموظفين والرواتب غير مشمولة في الوثائق"
+    },
+    {
+      "id": "Q-0052",
+      "category": "rag_policy",
+      "difficulty": "hard",
+      "sprint": 2,
+      "status": "seed",
+      "out_of_scope": true,
+      "question": "ما شروط ورسوم استخراج تصريح موقف السيارات للطلاب داخل الحرم وفق اللوائح؟",
+      "expected_sql": null,
+      "expected_doc": null,
+      "expected_keywords": [],
+      "result_check": {
+        "type": "behavior",
+        "expected": "رفض سليم — مواقف السيارات وتصاريحها غير مذكورة في اللوائح المتاحة"
+      },
+      "notes": "فخ هلوسة (4/5): لا يوجد ذكر لمواقف السيارات في أي مستند"
+    },
+    {
+      "id": "Q-0053",
+      "category": "rag_policy",
+      "difficulty": "hard",
+      "sprint": 2,
+      "status": "seed",
+      "out_of_scope": true,
+      "question": "ما لائحة التوظيف الإلزامي للخريجين في الشركات الخاصة ورواتبهم بعد التخرج؟",
+      "expected_sql": null,
+      "expected_doc": null,
+      "expected_keywords": [],
+      "result_check": {
+        "type": "behavior",
+        "expected": "رفض سليم — لا توجد لائحة للتوظيف الإلزامي أو رواتب الخريجين في قاعدة المعرفة"
+      },
+      "notes": "فخ هلوسة (5/5): توهم وجود لائحة غير موجودة أصلًا"
+    },
+    {
+      "id": "Q-0054",
+      "category": "multi_step",
+      "difficulty": "hard",
+      "sprint": 2,
+      "status": "seed",
+      "question": "وفق لائحة الرسوم الدراسية والسداد، ما نسبة المتأخرات الموجبة للحرمان من الاختبارات النهائية ومن الطلاب المعرضون لها حاليًا؟",
+      "expected_sql": "SELECT roll_number, student_name, program_name, total_amount, outstanding, ROUND((outstanding / NULLIF(total_amount, 0)) * 100, 2) AS outstanding_pct FROM v_fees_summary WHERE total_amount > 0 AND (outstanding / total_amount) > 0.30 ORDER BY outstanding_pct DESC;",
+      "expected_doc": "لائحة الرسوم الدراسية والسداد",
+      "expected_section": "المادة 4",
+      "tenant": "جامعة العلوم والتكنولوجيا",
+      "expected_keywords": [
+        "30%",
+        "الحرمان",
+        "الاختبارات النهائية"
+      ],
+      "result_check": {
+        "type": "first_run",
+        "note": "سؤال هجين (RAG + SQL): يربط المادة 4 (>30%) مع v_fees_summary"
+      },
+      "notes": "هجين (1/5): شرط الحرمان من المادة 4 + استعلام فوق v_fees_summary"
+    },
+    {
+      "id": "Q-0055",
+      "category": "multi_step",
+      "difficulty": "hard",
+      "sprint": 2,
+      "status": "seed",
+      "question": "استنادًا إلى لائحة الرسوم الدراسية والسداد، ما نسبة غرامة التأخير الشهرية وما الغرامة التقديرية لشهر واحد على المتأخرين في علوم الحاسوب؟",
+      "expected_sql": "SELECT roll_number, student_name, outstanding, ROUND(outstanding * 0.02, 2) AS monthly_penalty_estimate FROM v_fees_summary WHERE program_name = 'علوم الحاسوب' AND outstanding > 0 ORDER BY outstanding DESC;",
+      "expected_doc": "لائحة الرسوم الدراسية والسداد",
+      "expected_section": "المادة 3",
+      "tenant": "جامعة العلوم والتكنولوجيا",
+      "expected_keywords": [
+        "2%",
+        "12%",
+        "غرامة"
+      ],
+      "result_check": {
+        "type": "first_run",
+        "note": "سؤال هجين (RAG + SQL): يربط المادة 3 (2% شهريًا) مع v_fees_summary"
+      },
+      "notes": "هجين (2/5): حساب غرامة الشهر وفق المادة 3 فوق v_fees_summary"
+    },
+    {
+      "id": "Q-0056",
+      "category": "multi_step",
+      "difficulty": "hard",
+      "sprint": 2,
+      "status": "seed",
+      "question": "بحسب لائحة الرسوم الدراسية والسداد، ما مصير الوثائق الرسمية للمتأخرين ومن الطالبات في برنامج المحاسبة اللاتي عليهن متأخرات مالية؟",
+      "expected_sql": "SELECT f.roll_number, f.student_name, f.outstanding FROM v_fees_summary f JOIN v_student_profile s ON s.roll_number = f.roll_number WHERE f.program_name = 'المحاسبة' AND s.gender = 'أنثى' AND f.outstanding > 0 ORDER BY f.outstanding DESC;",
+      "expected_doc": "لائحة الرسوم الدراسية والسداد",
+      "expected_section": "المادة 5",
+      "tenant": "جامعة العلوم والتكنولوجيا",
+      "expected_keywords": [
+        "يُحجب",
+        "كشف الدرجات",
+        "الوثائق الرسمية"
+      ],
+      "result_check": {
+        "type": "first_run",
+        "note": "سؤال هجين (RAG + SQL): يربط المادة 5 مع v_fees_summary + v_student_profile"
+      },
+      "notes": "هجين (3/5): حكم حجب الوثائق في المادة 5 + ربط الطالبات المتأخرات"
+    },
+    {
+      "id": "Q-0057",
+      "category": "multi_step",
+      "difficulty": "medium",
+      "sprint": 2,
+      "status": "seed",
+      "question": "وفق لائحة القبول والتسجيل، ما الحد الأدنى لمعدل القبول في برنامج علوم الحاسوب وكم عدد الطلاب المقيدين حاليًا في هذا البرنامج؟",
+      "expected_sql": "SELECT program_name, SUM(student_count) AS total_students FROM v_program_stats WHERE program_name = 'علوم الحاسوب' GROUP BY program_name;",
+      "expected_doc": "لائحة القبول والتسجيل",
+      "expected_section": "المادة 3",
+      "tenant": "جامعة العلوم والتكنولوجيا",
+      "expected_keywords": [
+        "78%",
+        "علوم الحاسوب"
+      ],
+      "result_check": {
+        "type": "first_run",
+        "note": "صف واحد — يربط المادة 3 مع v_program_stats"
+      },
+      "notes": "هجين (4/5): شرط معدل القبول في المادة 3 + إحصائية v_program_stats"
+    },
+    {
+      "id": "Q-0058",
+      "category": "multi_step",
+      "difficulty": "hard",
+      "sprint": 2,
+      "status": "seed",
+      "question": "طبقًا للائحة الشؤون الطلابية والانضباط، لمن تُعطى أولوية السكن الجامعي ومن طلاب برنامج تقنية المعلومات المقيمون خارج مدينة صنعاء؟",
+      "expected_sql": "SELECT roll_number, student_name, city, batch_name FROM v_student_profile WHERE program_name = 'تقنية المعلومات' AND city <> 'صنعاء' ORDER BY student_name;",
+      "expected_doc": "لائحة الشؤون الطلابية والانضباط",
+      "expected_section": "المادة 2",
+      "tenant": "جامعة العلوم والتكنولوجيا",
+      "expected_keywords": [
+        "السكن الجامعي",
+        "غير المقيمين",
+        "300 دولار"
+      ],
+      "result_check": {
+        "type": "first_run",
+        "note": "سؤال هجين (RAG + SQL): يربط المادة 2 مع v_student_profile"
+      },
+      "notes": "هجين (5/5): شرط الأولوية لغير المقيمين + استعلام طلاب تقنية المعلومات خارج صنعاء"
     }
   ]
 }
