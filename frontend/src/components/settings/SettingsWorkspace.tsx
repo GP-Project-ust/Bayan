@@ -11,6 +11,7 @@ import {
   RefreshCw,
   ServerCog,
   Sparkles,
+  FileText,
 } from "lucide-react";
 
 import { AppShell } from "@/components/layout";
@@ -18,6 +19,7 @@ import { getApiBaseUrl } from "@/lib/chat/sse-client";
 import { onboardingApi } from "@/lib/onboarding-api";
 import { SMART_ONBOARDING_SETTINGS_ENTRY } from "@/lib/settings-navigation";
 import type { SystemReadinessResponse } from "@/types/onboarding";
+import { DocumentsSettingsTab } from "./DocumentsSettingsTab";
 
 const FRONTEND_VERSION = "2.1.0";
 
@@ -30,6 +32,7 @@ const ONBOARDING_FEATURES = [
 ] as const;
 
 type SettingsVariant = "organization" | "platform";
+type SettingsSection = "general" | "documents";
 
 /**
  * شاشة الإعدادات الموحدة: بوابة الدخول الرسمية لشاشات التهيئة الذكية.
@@ -40,6 +43,8 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
   const [readiness, setReadiness] = useState<SystemReadinessResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [section, setSection] = useState<SettingsSection>("general");
+  const chooseSection = (next: SettingsSection) => setSection(next);
 
   const loadReadiness = useCallback(async () => {
     setBusy(true);
@@ -95,6 +100,55 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
           </div>
         </header>
 
+        <div
+          className="flex flex-wrap gap-2 rounded-xl border border-[#E2E8F0] bg-white p-2 shadow-sm"
+          role="tablist"
+          aria-label="أقسام الإعدادات"
+          aria-orientation="horizontal"
+        >
+          <button
+            type="button"
+            id="settings-tab-general"
+            role="tab"
+            aria-selected={section === "general"}
+            aria-controls="settings-panel-general"
+            tabIndex={section === "general" ? 0 : -1}
+            onClick={() => chooseSection("general")}
+            className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-colors ${
+              section === "general"
+                ? "bg-[#EFFBFC] text-[#00636D]"
+                : "text-slate-600 hover:bg-slate-50 hover:text-[#0A2342]"
+            }`}
+          >
+            <ServerCog className="h-4 w-4" aria-hidden="true" />
+            <span>الإعدادات العامة</span>
+          </button>
+          <button
+            type="button"
+            id="settings-tab-documents"
+            role="tab"
+            aria-selected={section === "documents"}
+            aria-controls="settings-panel-documents"
+            tabIndex={section === "documents" ? 0 : -1}
+            onClick={() => chooseSection("documents")}
+            className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-colors ${
+              section === "documents"
+                ? "bg-[#EFFBFC] text-[#00636D]"
+                : "text-slate-600 hover:bg-slate-50 hover:text-[#0A2342]"
+            }`}
+          >
+            <FileText className="h-4 w-4" aria-hidden="true" />
+            <span>المستندات واللوائح</span>
+          </button>
+        </div>
+
+        <section
+          id="settings-panel-general"
+          role="tabpanel"
+          aria-labelledby="settings-tab-general"
+          hidden={section !== "general"}
+          className="space-y-6"
+        >
         {/* شريط حالة النظام الحية من خدمة التهيئة */}
         <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
           <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 shadow-sm">
@@ -224,6 +278,17 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
             </div>
           </section>
         </div>
+
+        </section>
+
+        <section
+          id="settings-panel-documents"
+          role="tabpanel"
+          aria-labelledby="settings-tab-documents"
+          hidden={section !== "documents"}
+        >
+          {section === "documents" && <DocumentsSettingsTab />}
+        </section>
       </div>
     </AppShell>
   );
