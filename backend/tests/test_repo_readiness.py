@@ -132,6 +132,7 @@ def test_cloud_deploy_readiness(monkeypatch):
     monkeypatch.setenv("QDRANT_URL", "https://example.cloud.qdrant.io")
     monkeypatch.setenv("QDRANT_API_KEY", "test-qdrant-secret")
     get_settings.cache_clear()
+    get_qdrant_client.cache_clear()
     try:
         with patch.object(qdrant_client, "QdrantClient") as mock_cls:
             get_qdrant_client()
@@ -141,4 +142,5 @@ def test_cloud_deploy_readiness(monkeypatch):
                 timeout=5,
             )
     finally:
+        get_qdrant_client.cache_clear()
         get_settings.cache_clear()
