@@ -10,6 +10,9 @@
 # استيراده كسول في app/core/qdrant.py فلا يدخل حزمة الدالة السحابية.
 qdrant-client>=1.11
 
+# مزوّد OpenAI-compatible (لـ OpenRouter عند LLM_PROVIDER=openai)
+langchain-openai>=0.2
+
 # خادم التطوير المحلي (بيئة Vercel تشغّل ASGI بنفسها — لا حاجة له سحابيًا)
 uvicorn[standard]>=0.30
 

@@ -120,7 +120,9 @@ def get_qdrant_client() -> "QdrantClient":
     """
     from qdrant_client import QdrantClient
 
-    return QdrantClient(url=get_settings().qdrant_url, timeout=5)
+    settings = get_settings()
+    api_key = settings.qdrant_api_key.strip() or None
+    return QdrantClient(url=settings.qdrant_url, api_key=api_key, timeout=5)
 
 
 def _mock_vector(text: str, dimensions: int) -> list[float]:
