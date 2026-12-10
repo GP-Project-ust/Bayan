@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     # ---------- بنية تحتية مساندة ----------
     redis_url: str = "redis://localhost:6379/0"
     qdrant_url: str = "http://localhost:6333"
+    qdrant_api_key: str = ""
 
     # ---------- النموذج اللغوي ----------
     # mock = ردود حتمية للتطوير دون أي اتصال (الأنسب لأول تشغيل لكل عضو)

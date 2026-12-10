@@ -110,3 +110,35 @@ def test_agent_state_exposes_sprint2_frozen_keys():
         "agent_trace",
     }
     assert required_keys.issubset(hints.keys())
+
+
+def test_cloud_deploy_readiness(monkeypatch):
+    """التحقق من تمرير QDRANT_API_KEY ودعم $PORT وlangchain-openai للنشر السحابي."""
+    from pathlib import Path
+    from unittest.mock import patch
+
+    import qdrant_client
+
+    from app.core.config import get_settings
+    from app.core.qdrant import get_qdrant_client
+
+    repo_root = Path(__file__).resolve().parents[2]
+    dockerfile = (repo_root / "backend" / "Dockerfile").read_text(encoding="utf-8")
+    assert "${PORT:-8000}" in dockerfile
+
+    reqs_dev = (repo_root / "backend" / "requirements-dev.txt").read_text(encoding="utf-8")
+    assert "langchain-openai" in reqs_dev
+
+    monkeypatch.setenv("QDRANT_URL", "https://example.cloud.qdrant.io")
+    monkeypatch.setenv("QDRANT_API_KEY", "test-qdrant-secret")
+    get_settings.cache_clear()
+    try:
+        with patch.object(qdrant_client, "QdrantClient") as mock_cls:
+            get_qdrant_client()
+            mock_cls.assert_called_once_with(
+                url="https://example.cloud.qdrant.io",
+                api_key="test-qdrant-secret",
+                timeout=5,
+            )
+    finally:
+        get_settings.cache_clear()
