@@ -1,13 +1,13 @@
-"""اختبارات SHA-256 ومصنع التضمين الرسمي والتحقق من الأبعاد."""
+"""اختبارات SHA-256 ومصنع التضمين الرسمي والتحقق من الأبعاد (ADR-008)."""
 
 import uuid
 
 import httpx
 import pytest
 
-from app.core import qdrant
+from app.core import embeddings
 from app.core.config import get_settings
-from app.core.qdrant import ensure_collection, get_embeddings
+from app.core.embeddings import get_embeddings
 from app.services.ingestion.embedder import EmbeddingConfig, OfficialEmbeddingService
 from app.services.ingestion.exceptions import EmbeddingError, VectorDimensionError
 from app.services.ingestion.identity import (
@@ -19,7 +19,6 @@ from app.services.ingestion.identity import (
     version_identity,
 )
 from app.services.ingestion.loader import TxtDocumentLoader
-from app.services.ingestion.pipeline import build_ingestion_pipeline
 from app.services.onboarding.indexing.embedder import (
     OfficialEmbeddingService as OnboardingEmbeddingService,
 )
@@ -68,49 +67,39 @@ def test_official_mock_factory_is_deterministic_and_arabic_compatible():
 
 
 @pytest.mark.parametrize("dimensions", [1024, 16])
-def test_embedding_settings_shared_by_documents_onboarding_and_qdrant(
+def test_embedding_settings_shared_by_documents_onboarding_and_factory(
     dimensions,
     monkeypatch,
-    memory_client,
-    memory_repository,
 ):
-    monkeypatch.setenv("EMBEDDING_PROVIDER", "mock")
+    # المزوّد الموحّد (ADR-008): LLM_PROVIDER يخدم الدردشة والتضمين معاً
+    monkeypatch.setenv("LLM_PROVIDER", "mock")
     monkeypatch.setenv("EMBEDDING_MODEL", "bge-m3")
     monkeypatch.setenv("EMBEDDING_DIMENSIONS", str(dimensions))
     get_settings.cache_clear()
     try:
-        pipeline = build_ingestion_pipeline(
-            qdrant_client=memory_client,
-            repository=memory_repository,
-        )
         onboarding = OnboardingEmbeddingService()
         texts = ["سياسة القبول", "وصف الرسوم"]
         official = get_embeddings(texts)
 
-        assert pipeline.embedder.config.provider == "mock"
-        assert pipeline.embedder.config.model == "bge-m3"
         assert onboarding.config_id == f"mock:bge-m3:{dimensions}:cosine"
         assert {len(vector) for vector in official} == {dimensions}
-        assert pipeline.embedder.embed(texts) == official
+        # مستودع المستندات يشارك المصنع نفسه عبر EmbeddingConfig.from_settings
+        document_config = EmbeddingConfig.from_settings()
+        assert document_config.provider == "mock"
+        assert document_config.model == "bge-m3"
+        assert document_config.dimensions == dimensions
+        assert OfficialEmbeddingService(document_config).embed(texts) == official
         assert onboarding.embed_texts(texts) == [tuple(vector) for vector in official]
-
-        pipeline.index.ensure_compatible_collection()
-        vectors = memory_client.get_collection(pipeline.index.collection_name).config.params.vectors
-        assert vectors.size == dimensions
-        ensure_collection(memory_client, "central_settings")
-        defaults = memory_client.get_collection("central_settings").config.params.vectors
-        assert defaults.size == dimensions
     finally:
         get_settings.cache_clear()
 
 
-@pytest.mark.parametrize("endpoint", ["http://embedding.example.test/", ""])
-def test_ollama_settings_reach_the_same_official_factory(endpoint, monkeypatch):
-    monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
+@pytest.mark.parametrize("base_url", ["http://ollama.example.test/"])
+def test_ollama_settings_reach_the_same_official_factory(base_url, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
     monkeypatch.setenv("EMBEDDING_MODEL", "bge-m3:configured")
     monkeypatch.setenv("EMBEDDING_DIMENSIONS", "1024")
-    monkeypatch.setenv("EMBEDDING_BASE_URL", endpoint)
-    monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama.example.test/")
+    monkeypatch.setenv("OLLAMA_BASE_URL", base_url)
     texts = ["سياسة القبول"]
     vectors = [[0.25] * 1024]
     calls = []
@@ -119,7 +108,7 @@ def test_ollama_settings_reach_the_same_official_factory(endpoint, monkeypatch):
         calls.append((url, json, timeout))
         return httpx.Response(200, json={"embeddings": vectors}, request=httpx.Request("POST", url))
 
-    monkeypatch.setattr(qdrant.httpx, "post", post)
+    monkeypatch.setattr(embeddings.httpx, "post", post)
     get_settings.cache_clear()
     try:
         embedding_config = EmbeddingConfig.from_settings()
@@ -132,10 +121,62 @@ def test_ollama_settings_reach_the_same_official_factory(endpoint, monkeypatch):
         onboarding = OnboardingEmbeddingService()
         assert onboarding.config_id == "ollama:bge-m3:configured:1024:cosine"
         assert onboarding.embed_texts(texts) == [tuple(vectors[0])]
-        base_url = endpoint or "http://ollama.example.test/"
-        assert calls == [(base_url + "api/embed", {
-            "model": "bge-m3:configured", "input": texts,
-        }, 60)] * 3
+        assert calls == [
+            (base_url + "api/embed", {"model": "bge-m3:configured", "input": texts}, 60)
+        ] * 3
+    finally:
+        get_settings.cache_clear()
+
+
+def test_openai_provider_uses_dimensions_and_respects_base_url(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv("EMBEDDING_DIMENSIONS", "64")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-secret")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://openrouter.example.test/v1")
+    texts = ["لائحة الرسوم", "لائحة القبول"]
+    vectors = [[0.5] * 64, [0.25] * 64]
+    calls = []
+
+    def post(url, *, json, timeout, headers):
+        calls.append((url, json, headers))
+        return httpx.Response(
+            200,
+            json={"data": [
+                {"index": 1, "embedding": vectors[1]},
+                {"index": 0, "embedding": vectors[0]},
+            ]},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(embeddings.httpx, "post", post)
+    get_settings.cache_clear()
+    try:
+        assert get_embeddings(texts) == vectors
+        url, payload, headers = calls[0]
+        assert url == "https://openrouter.example.test/v1/embeddings"
+        assert payload == {"model": "text-embedding-3-small", "input": texts, "dimensions": 64}
+        assert headers["Authorization"] == "Bearer test-openai-secret"
+    finally:
+        get_settings.cache_clear()
+
+
+def test_openai_provider_requires_api_key(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(ValueError, match="OPENAI_API_KEY"):
+            get_embeddings(["نص"])
+    finally:
+        get_settings.cache_clear()
+
+
+def test_unsupported_provider_is_rejected_with_clear_message(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "anthropic")
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(ValueError, match="غير معتمد"):
+            _ = get_settings().effective_embedding_model
     finally:
         get_settings.cache_clear()
 

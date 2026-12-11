@@ -112,35 +112,46 @@ def test_agent_state_exposes_sprint2_frozen_keys():
     assert required_keys.issubset(hints.keys())
 
 
-def test_cloud_deploy_readiness(monkeypatch):
-    """التحقق من تمرير QDRANT_API_KEY ودعم $PORT وlangchain-openai للنشر السحابي."""
+def test_cloud_deploy_readiness(monkeypatch, pg_dsn, pg_repository):
+    """جاهزية النشر بعد ADR-008: pgvector في requirements، PORT في Dockerfile،
+    وإعدادات الذكاء قابلة للحفظ والتطبيق وقت التشغيل من قاعدة المنصة."""
     from pathlib import Path
-    from unittest.mock import patch
-
-    import qdrant_client
 
     from app.core.config import get_settings
-    from app.core.qdrant import get_qdrant_client
+    from app.services.ai_settings import service as ai_service
+    from app.services.ai_settings.models import AISettingsUpdate
 
     repo_root = Path(__file__).resolve().parents[2]
     dockerfile = (repo_root / "backend" / "Dockerfile").read_text(encoding="utf-8")
     assert "${PORT:-8000}" in dockerfile
 
-    reqs_dev = (repo_root / "backend" / "requirements-dev.txt").read_text(encoding="utf-8")
-    assert "langchain-openai" in reqs_dev
+    reqs = (repo_root / "backend" / "requirements.txt").read_text(encoding="utf-8")
+    assert "pypdf" in reqs  # قارئ PDF المعلن في /documents/upload
+    assert "qdrant" not in reqs.lower()  # ADR-008: لا مخزن متجهات خارجي
 
-    monkeypatch.setenv("QDRANT_URL", "https://example.cloud.qdrant.io")
-    monkeypatch.setenv("QDRANT_API_KEY", "test-qdrant-secret")
-    get_settings.cache_clear()
-    get_qdrant_client.cache_clear()
+    adr = (repo_root / "docs" / "adr" / "ADR-008-unified-ai-and-pgvector.md")
+    assert adr.exists(), "يجب توثيق قرار المزوّد الموحّد وpgvector في ADR-008"
+
+    # العقد الحي: الحفظ في bayan_ai_settings ثم التطبيق الفوري على الإعدادات
+    import psycopg
+    from psycopg.rows import dict_row
+
+    monkeypatch.setattr(ai_service, "_repository", lambda: ai_service.AISettingsRepository(pg_dsn))
+    settings = get_settings()
     try:
-        with patch.object(qdrant_client, "QdrantClient") as mock_cls:
-            get_qdrant_client()
-            mock_cls.assert_called_once_with(
-                url="https://example.cloud.qdrant.io",
-                api_key="test-qdrant-secret",
-                timeout=5,
-            )
+        view = ai_service.update(
+            AISettingsUpdate(rag_score_threshold=0.42, llm_model="readiness-probe"),
+            actor="ci",
+        )
+        assert view.updated_by == "ci"
+        assert settings.rag_score_threshold == 0.42
+        assert settings.llm_model == "readiness-probe"
+        with psycopg.connect(pg_dsn, row_factory=dict_row) as connection:
+            row = connection.execute(
+                "SELECT value, updated_by FROM bayan_ai_settings WHERE key = %s",
+                ("rag_score_threshold",),
+            ).fetchone()
+        assert row["value"] == "0.42" and row["updated_by"] == "ci"
     finally:
-        get_qdrant_client.cache_clear()
-        get_settings.cache_clear()
+        ai_service.reset_runtime_overrides()
+
