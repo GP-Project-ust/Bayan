@@ -110,14 +110,23 @@ def test_pdf_rejects_encryption(pdf_reader):
 
 @pytest.mark.parametrize(
     ("limit", "value"),
-    [("_MAX_PDF_PAGES", 0), ("_MAX_PDF_STREAM_BYTES", 16), ("_MAX_TEXT_BYTES", 0)],
+    [
+        ("_MAX_PDF_PAGES", 0),
+        ("_MAX_PDF_PAGE_TEXT_BYTES", 0),
+        ("_MAX_TEXT_BYTES", 0),
+    ],
 )
-def test_pdf_limits_do_not_change_reader_configuration(limit, value, monkeypatch, pdf_reader):
-    previous = pdf_reader.get_configuration()
+def test_pdf_limits_are_enforced_per_call_without_global_state(
+    limit, value, monkeypatch, pdf_reader
+):
+    """الحدود تفرض داخل الاستدعاء — لا إعداد عالمي يتسرب بين الطلبات."""
+    original = getattr(extractors, limit)
     monkeypatch.setattr(extractors, limit, value)
     with pytest.raises(DocumentTooLargeError):
         extractors.extract_pdf_text(make_pdf())
-    assert pdf_reader.get_configuration() is previous
+    # إعادة الحد إلى الأصل تجعل الاستخراج يعمل من جديد (لا حالة متبقية)
+    monkeypatch.setattr(extractors, limit, original)
+    assert extractors.extract_pdf_text(make_pdf())
 
 
 def test_pdf_is_opt_in_at_runtime_without_a_required_import(monkeypatch):

@@ -110,3 +110,48 @@ def test_agent_state_exposes_sprint2_frozen_keys():
         "agent_trace",
     }
     assert required_keys.issubset(hints.keys())
+
+
+def test_cloud_deploy_readiness(monkeypatch, pg_dsn, pg_repository):
+    """جاهزية النشر بعد ADR-008: pgvector في requirements، PORT في Dockerfile،
+    وإعدادات الذكاء قابلة للحفظ والتطبيق وقت التشغيل من قاعدة المنصة."""
+    from pathlib import Path
+
+    from app.core.config import get_settings
+    from app.services.ai_settings import service as ai_service
+    from app.services.ai_settings.models import AISettingsUpdate
+
+    repo_root = Path(__file__).resolve().parents[2]
+    dockerfile = (repo_root / "backend" / "Dockerfile").read_text(encoding="utf-8")
+    assert "${PORT:-8000}" in dockerfile
+
+    reqs = (repo_root / "backend" / "requirements.txt").read_text(encoding="utf-8")
+    assert "pypdf" in reqs  # قارئ PDF المعلن في /documents/upload
+    assert "qdrant" not in reqs.lower()  # ADR-008: لا مخزن متجهات خارجي
+
+    adr = (repo_root / "docs" / "adr" / "ADR-008-unified-ai-and-pgvector.md")
+    assert adr.exists(), "يجب توثيق قرار المزوّد الموحّد وpgvector في ADR-008"
+
+    # العقد الحي: الحفظ في bayan_ai_settings ثم التطبيق الفوري على الإعدادات
+    import psycopg
+    from psycopg.rows import dict_row
+
+    monkeypatch.setattr(ai_service, "_repository", lambda: ai_service.AISettingsRepository(pg_dsn))
+    settings = get_settings()
+    try:
+        view = ai_service.update(
+            AISettingsUpdate(rag_score_threshold=0.42, llm_model="readiness-probe"),
+            actor="ci",
+        )
+        assert view.updated_by == "ci"
+        assert settings.rag_score_threshold == 0.42
+        assert settings.llm_model == "readiness-probe"
+        with psycopg.connect(pg_dsn, row_factory=dict_row) as connection:
+            row = connection.execute(
+                "SELECT value, updated_by FROM bayan_ai_settings WHERE key = %s",
+                ("rag_score_threshold",),
+            ).fetchone()
+        assert row["value"] == "0.42" and row["updated_by"] == "ci"
+    finally:
+        ai_service.reset_runtime_overrides()
+

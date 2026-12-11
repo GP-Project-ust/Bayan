@@ -28,7 +28,7 @@ class IngestionRepository(Protocol):
         """حفظ الجيل المرشح ومقاطعه بالحالة التي حددها خط الفهرسة."""
 
     def mark_indexed(self, tenant_id: str, document_id: str, indexing_key: str) -> None:
-        """إعلان نجاح الجيل الحالي بعد التحقق من تفعيله في Qdrant."""
+        """إعلان نجاح الجيل الحالي بعد التحقق من تفعيله في فهرس المتجهات."""
 
     def list_documents(self, scope: TenantScope) -> list[DocumentSummary]:
         """سرد ملخصات المستندات غير المسحوبة ضمن المؤسسة والتصنيفات المفوضة."""
@@ -165,7 +165,7 @@ class SQLiteIngestionRepository:
         end_offset INTEGER NOT NULL,
         source_reference TEXT NOT NULL,
         page_no INTEGER,
-        qdrant_point_id TEXT NOT NULL,
+        point_id TEXT NOT NULL,
         point_identity_sha256 TEXT NOT NULL,
         UNIQUE (version_id, chunk_no)
     );
@@ -306,7 +306,7 @@ class SQLiteIngestionRepository:
                         chunk_id, version_id, chunk_no, content, normalized_content,
                         content_hash, embedding_text_hash, section, article_id,
                         start_offset, end_offset, source_reference, page_no,
-                        qdrant_point_id, point_identity_sha256
+                        point_id, point_identity_sha256
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
@@ -324,7 +324,7 @@ class SQLiteIngestionRepository:
                             chunk.end_offset,
                             chunk.source_reference,
                             chunk.page_number,
-                            chunk.qdrant_point_id,
+                            chunk.point_id,
                             chunk.point_identity_sha256,
                         )
                         for chunk in state.chunks
@@ -509,7 +509,7 @@ class SQLiteIngestionRepository:
                 end_offset=row["end_offset"],
                 source_reference=row["source_reference"],
                 page_number=row["page_no"],
-                qdrant_point_id=row["qdrant_point_id"],
+                point_id=row["point_id"],
                 point_identity_sha256=row["point_identity_sha256"],
             )
             for row in chunk_rows

@@ -114,12 +114,12 @@ footer.page b { color: var(--warn); }
 
   <header class="page">
     <h1>بيان — فحص الفهرسة والبحث</h1>
-    <p>فهرسة لوائح الجامعة التجريبية في Qdrant والبحث فيها — أداة تطوير لسلسلة RAG &nbsp;·&nbsp; <a href="/dev/playground">واجهة الاختبار الموحدة ←</a></p>
+    <p>فهرسة لوائح الجامعة التجريبية في pgvector والبحث فيها — أداة تطوير لسلسلة RAG &nbsp;·&nbsp; <a href="/dev/playground">واجهة الاختبار الموحدة ←</a></p>
   </header>
 
   <!-- حالة النظام -->
   <section class="card">
-    <h2>حالة الفهرسة <span class="hint">تُجلب تلقائيًا عند فتح الصفحة</span> <span id="qdrant-badge" class="badge mut">…</span></h2>
+    <h2>حالة الفهرسة <span class="hint">تُجلب تلقائيًا عند فتح الصفحة</span> <span id="indexer-badge" class="badge mut">…</span></h2>
     <div class="meta-grid" id="meta-grid"></div>
     <div id="status-msg"></div>
   </section>
@@ -177,21 +177,21 @@ async function api(path, options) {
 
 /* ----- الحالة ----- */
 async function loadStatus() {
-  const badge = $("qdrant-badge"), grid = $("meta-grid"), msg = $("status-msg");
+  const badge = $("indexer-badge"), grid = $("meta-grid"), msg = $("status-msg");
   badge.className = "badge mut"; badge.textContent = "…";
   msg.innerHTML = ""; grid.innerHTML = "";
   try {
     const s = await api("/dev/indexer/status");
-    if (s.qdrant === "up") {
-      badge.className = "badge ok"; badge.textContent = "Qdrant يعمل";
+    if (s.pgvector === "up" && s.indexed) {
+      badge.className = "badge ok"; badge.textContent = "pgvector يعمل";
     } else {
-      badge.className = "badge err"; badge.textContent = "Qdrant متوقف";
+      badge.className = "badge err"; badge.textContent = "pgvector متوقف";
       msg.appendChild(el("div", "msg err",
-        "تعذر الوصول إلى Qdrant — شغّل البنية التحتية أولًا: make infra"));
+        "تعذر الوصول إلى قاعدة المنصة (pgvector) — شغّل البنية التحتية أولًا: make infra"));
     }
     const items = [
       ["المجموعة", s.collection],
-      ["المقاطع المفهرسة", s.qdrant === "up" ? String(s.points_count) : "—"],
+      ["المقاطع المفهرسة", s.pgvector === "up" ? String(s.points_count) : "—"],
       ["مزوّد التضمين", s.embedding_provider],
       ["نموذج التضمين", s.embedding_model],
       ["الأبعاد", String(s.embedding_dimensions)],

@@ -4,6 +4,24 @@ from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# المزوّدون المعتمدون لمسار الذكاء الموحّد (ADR-008): مزوّد واحد يخدم
+# النموذج اللغوي والتضمين معاً — لا مزوّد مستقل لكل وظيفة.
+#   mock   — تطوير وCI: ردود ومتجهات حتمية بلا أي اتصال
+#   ollama — محلي داخل الجامعة: qwen2.5 + bge-m3 بلا مفاتيح
+#   openai — سحابي (أو OpenRouter عبر OPENAI_BASE_URL): REST مباشر
+#   gemini — السحابي الرسمي للنشر: REST مباشر بلا SDK
+# ملاحظة: anthropic غير معتمد في المسار الموحّد لأنه لا يقدم API للتضمين.
+SUPPORTED_AI_PROVIDERS = frozenset({"mock", "ollama", "openai", "gemini"})
+
+# نموذج التضمين الافتراضي لكل مزوّد حين لا يحدد المشغل قيمة صريحة.
+# الأبعاد الافتراضية الموحدة 1024 متوافقة مع كل المزوّدين (outputDimensionality).
+PROVIDER_EMBEDDING_DEFAULTS: dict[str, str] = {
+    "mock": "bayan-mock",
+    "ollama": "bge-m3",
+    "openai": "text-embedding-3-small",
+    "gemini": "gemini-embedding-001",
+}
+
 
 class Settings(BaseSettings):
     """كل إعدادات المنصة في مكان واحد — مصدر الحقيقة الوحيد."""
@@ -12,31 +30,31 @@ class Settings(BaseSettings):
 
     # ---------- التطبيق ----------
     app_name: str = "بيان — Bayan API"
-    version: str = "2.1.0"
+    version: str = "2.3.0"
     api_prefix: str = "/api/v1"
     cors_origins: str = "http://localhost:3000"
 
-    # ---------- قاعدة بيانات المنصة (محادثات + ذاكرة pgvector + تدقيق) ----------
+    # ---------- قاعدة بيانات المنصة (محادثات + ذاكرة + فهرس متجهات + تدقيق) ----------
+    # PostgreSQL وحيد مع امتداد pgvector (ADR-008): الحالة المرجعية للمستندات
+    # ومتجهاتها وكتالوج التهيئة الذكية كلها في القاعدة نفسها.
     database_url: str = "postgresql://bayan:bayan@localhost:5432/bayan"
 
     # ---------- بنية تحتية مساندة ----------
     redis_url: str = "redis://localhost:6379/0"
-    qdrant_url: str = "http://localhost:6333"
 
-    # ---------- النموذج اللغوي ----------
-    # mock = ردود حتمية للتطوير دون أي اتصال (الأنسب لأول تشغيل لكل عضو)
+    # ---------- مزوّد الذكاء الموحّد (ADR-008) ----------
+    # مزوّد واحد يخدم المحادثة والتضمين معاً؛ القيم القابلة للتعديل وقت
+    # التشغيل تُدار من بوابة /api/v1/ai/settings وتُحفظ في bayan_ai_settings.
     llm_provider: str = "mock"
     llm_model: str = "qwen2.5:14b"
-    ollama_base_url: str = "http://localhost:11434"
-
-    # ---------- التضمين (ADR-005: bge-m3 عبر Ollama — 1024 بعداً) ----------
-    # مزوّد مستقل عن مزوّد النموذج اللغوي: mock = متجهات حتمية بلا أي اتصال
-    # (افتراضي التطوير وCI) | ollama = bge-m3 المحلي (راجع app/core/qdrant.py)
-    embedding_provider: str = "mock"
-    embedding_model: str = "bge-m3"
+    # فارغ = الافتراضي الرسمي للمزوّد (PROVIDER_EMBEDDING_DEFAULTS)
+    embedding_model: str = ""
     embedding_dimensions: int = 1024
-    # فارغ = يفرَّغ تلقائياً إلى ollama_base_url (يضبط فقط لخادم تضمين مستقل)
-    embedding_base_url: str = ""
+    ollama_base_url: str = "http://localhost:11434"
+    # فارغ = نقطة OpenAI الرسمية (أو أي مزوّد متوافق مثل OpenRouter)
+    openai_base_url: str = ""
+    # عتبة تشابه RAG لاعتماد المقطع (قابلة للتحرير وقت التشغيل — ADR-008)
+    rag_score_threshold: float = 0.35
 
     # ---------- وكيل SQL — Issue #6 (Waleed) ----------
     # سقف صفوف الاستعلام: مستقل عن حد عرض الواجهة (50 في schemas/chat.py)
@@ -74,6 +92,20 @@ class Settings(BaseSettings):
     odoo_db_name: str = "university"
     odoo_db_user: str = "bayan_reader"
     odoo_db_password: str = ""
+
+    @property
+    def effective_embedding_model(self) -> str:
+        """نموذج التضمين الفعلي: القيمة الصريحة أو افتراض المزوّد الموحّد."""
+        explicit = self.embedding_model.strip()
+        if explicit:
+            return explicit
+        provider = self.llm_provider.strip().lower()
+        default = PROVIDER_EMBEDDING_DEFAULTS.get(provider)
+        if default is None:
+            raise ValueError(
+                f"مزوّد غير معتمد: {provider!r} (المعتمد: {sorted(SUPPORTED_AI_PROVIDERS)})"
+            )
+        return default
 
     @property
     def odoo_database_url(self) -> str:

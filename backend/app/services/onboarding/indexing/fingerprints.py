@@ -11,8 +11,8 @@ from app.services.onboarding.discovery.fingerprints import canonical_json
 
 def build_embedding_config_id(app_settings: Settings) -> str:
     """معرّف حتمي لإعداد التضمين الحالي يُجبر إعادة الفهرسة عند تغير النموذج أو الأبعاد."""
-    provider = app_settings.embedding_provider.strip().lower()
-    model = app_settings.embedding_model.strip()
+    provider = app_settings.llm_provider.strip().lower()
+    model = app_settings.effective_embedding_model
     dims = int(app_settings.embedding_dimensions)
     return f"{provider}:{model}:{dims}:cosine"
 

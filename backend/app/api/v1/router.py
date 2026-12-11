@@ -2,7 +2,14 @@
 
 from fastapi import APIRouter
 
-from app.api.v1.endpoints import auth, chat, documents, health, stream
+from app.api.v1.endpoints import (
+    ai_settings,
+    auth,
+    chat,
+    documents,
+    health,
+    stream,
+)
 
 api_router = APIRouter()
 api_router.include_router(health.router, tags=["الصحة"])
@@ -10,3 +17,4 @@ api_router.include_router(auth.router, tags=["المصادقة"])
 api_router.include_router(chat.router, tags=["المحادثة"])
 api_router.include_router(stream.router, tags=["المحادثة"])
 api_router.include_router(documents.router, tags=["المستندات"])
+api_router.include_router(ai_settings.router, tags=["إعدادات الذكاء"])

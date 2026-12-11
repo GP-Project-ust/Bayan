@@ -1,37 +1,32 @@
-"""مصنع Qdrant والتضمين — البوابة الوحيدة في بيان لمستودع المتجهات والتضمين (ADR-005).
+"""مصنع التضمين الموحّد — البوابة الوحيدة في بيان لتضمين النصوص (ADR-008).
 
 قاعدة دستورية توازي مصنع النماذج (ADR-002): لا يستورد أي وكيل أو خدمة
-عميل Qdrant أو SDK تضمين مباشرة — الجميع يمر من هنا:
+SDK تضميناً مباشرة — الجميع يمر من هنا:
 
-  - get_qdrant_client() — عميل وحيد مشترك من إعدادات QDRANT_URL
-  - get_embeddings(texts) — تضمين دفعي عبر EMBEDDING_PROVIDER (mock | ollama | gemini)
-  - ensure_collection() — تجهيز مجموعة بقياس جيب التمام (cosine)
+  - get_embeddings(texts) — تضمين دفعي عبر LLM_PROVIDER الموحّد
+    (mock | ollama | openai | gemini): مزوّد واحد يخدم الدردشة والتضمين.
 
 المزوّدون:
   mock   — افتراضي التطوير وCI: متجهات حتمية من SHA-256 بلا أي اتصال
            (نفس النص ← نفس المتجه دائماً — قابلة للاختبار والفهرسة)
   ollama — bge-m3 المحلي (1024 بعداً) عبر /api/embed — بلا مفاتيح
-  gemini — السحابي الرسمي للنشر (REST مباشرة بلا SDK — نحافة الحزمة إلزامية):
-           gemini-embedding-001 عبر batchEmbedContents مع أبعاد مضبوطة من
-           EMBEDDING_DIMENSIONS؛ المفتاح من GEMINI_API_KEY/GOOGLE_API_KEY
-           حصراً (نفس مفتاح الدردشة — لا مفاتيح جديدة)
+  openai — REST مباشر بلا SDK (text-embedding-3-small بأبعاد مضبوطة)؛
+           يدعم OpenRouter وأي مزوّد متوافق عبر OPENAI_BASE_URL. المفتاح
+           من OPENAI_API_KEY حصراً.
+  gemini — السحابي الرسمي للنشر (REST بلا SDK): gemini-embedding-001 عبر
+           batchEmbedContents مع outputDimensionality من EMBEDDING_DIMENSIONS؛
+           المفتاح من GEMINI_API_KEY/GOOGLE_API_KEY حصراً.
+
+المفاتيح لا تُخزَّن أبداً في قاعدة البيانات — بيئة تشغيل حصراً.
 """
 
 import hashlib
 import os
 import time
-from functools import lru_cache
-from typing import TYPE_CHECKING
 
 import httpx
 
-from app.core.config import get_settings
-
-if TYPE_CHECKING:  # تعليقات توضيحية فقط — لا استيراد وقت الإقلاع
-    from qdrant_client import QdrantClient
-
-# مجموعة لوائح وسياسات الجامعة — الاسم المعتمد في كل بيان (الفصل الرابع §4)
-QDRANT_POLICIES_COLLECTION = "bayan_policies"
+from app.core.config import PROVIDER_EMBEDDING_DEFAULTS, get_settings
 
 # حد دفعة batchEmbedContents — محافظ عمداً (طلبات أقل أثقل معنىً لحدود المعدل)
 _GEMINI_BATCH_LIMIT = 8
@@ -41,13 +36,29 @@ _GEMINI_BACKOFF_SECONDS = (10, 20, 40, 60)
 # تمهيل بسيط بين الدفعات — يبقي الطلب بعيداً عن حد الطلبات في الدقيقة
 _GEMINI_INTER_BATCH_SLEEP = 3.0
 
+# نفس حدود Gemini للتوحيد — حدود المعدل المشتركة بين المزوّدين السحابيين
+_OPENAI_BATCH_LIMIT = 64
+_OPENAI_MAX_RETRIES = 2
+_OPENAI_BACKOFF_SECONDS = (2.0, 5.0)
+
 
 def _gemini_api_key() -> str:
-    """مفتاح Gemini — نفس مصدر مفتاح الدردشة (env حصراً — لا يُخزَّن أبداً)."""
+    """مفتاح Gemini — من بيئة التشغيل حصراً (لا يُخزَّن أبداً)."""
     return (
         os.getenv("GEMINI_API_KEY", "").strip()
         or os.getenv("GOOGLE_API_KEY", "").strip()
     )
+
+
+def _openai_credentials() -> tuple[str, str]:
+    """(المفتاح، نقطة النهاية) — من بيئة التشغيل حصراً."""
+    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    base_url = (
+        os.getenv("OPENAI_BASE_URL", "").strip().rstrip("/")
+        or get_settings().openai_base_url.strip().rstrip("/")
+        or "https://api.openai.com/v1"
+    )
+    return api_key, base_url
 
 
 def _gemini_embed_batch(texts: list[str], *, model: str, dimensions: int) -> list[list[float]]:
@@ -110,17 +121,49 @@ def _gemini_embed_batch(texts: list[str], *, model: str, dimensions: int) -> lis
     return vectors
 
 
-@lru_cache
-def get_qdrant_client() -> "QdrantClient":
-    """عميل Qdrant وحيد مشترك لعملية التشغيل — من إعدادات QDRANT_URL.
+def _openai_embed_batch(texts: list[str], *, model: str, dimensions: int) -> list[list[float]]:
+    """تضمين دفعة عبر REST متوافق مع OpenAI (يشمل OpenRouter) — بلا أي SDK.
 
-    استيراد كسول عمداً: حزمة qdrant-client تجلب numpy (~66MB) ولا تُستورد
-    في مسار إقلاع الوظيفة السحابية (الـ RAG الفعلي لاحقاً) — فيسمح حذفها
-    من متطلبات النشر الدقيقة (ADR-05: هذه البوابة هي مسؤول الوصول الوحيد).
+    text-embedding-3-* يدعم معامل dimensions فيقتصر الطول عند المطلوب؛
+    أي مزوّد آخر لا يدعمه يجب أن يعيد الأبعاد نفسها وإلا رُفضت النتيجة.
     """
-    from qdrant_client import QdrantClient
-
-    return QdrantClient(url=get_settings().qdrant_url, timeout=5)
+    api_key, base_url = _openai_credentials()
+    if not api_key:
+        raise ValueError("مزوّد التضمين openai يتطلب OPENAI_API_KEY في البيئة.")
+    payload = {
+        "model": model,
+        "input": texts,
+        "dimensions": dimensions,
+    }
+    response = None
+    for _attempt, backoff in enumerate((*_OPENAI_BACKOFF_SECONDS, 0.0)):
+        response = httpx.post(
+            f"{base_url}/embeddings",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json=payload,
+            timeout=90,
+        )
+        if response.status_code not in (429, 500, 502, 503, 504):
+            break
+        if backoff <= 0:
+            break
+        time.sleep(backoff)
+    assert response is not None
+    response.raise_for_status()
+    items = response.json().get("data", [])
+    if len(items) != len(texts):
+        raise ValueError(
+            f"المزوّد أعاد {len(items)} متجهاً لـ {len(texts)} نصاً — عدد غير متطابق"
+        )
+    ordered = sorted(items, key=lambda item: int(item.get("index", 0)))
+    vectors = [list(map(float, item.get("embedding", []))) for item in ordered]
+    for i, vector in enumerate(vectors):
+        if len(vector) != dimensions:
+            raise ValueError(
+                f"المتجه {i} بطول {len(vector)} والمتوقع {dimensions} "
+                f"(راجع EMBEDDING_DIMENSIONS واسم النموذج EMBEDDING_MODEL)"
+            )
+    return vectors
 
 
 def _mock_vector(text: str, dimensions: int) -> list[float]:
@@ -129,7 +172,7 @@ def _mock_vector(text: str, dimensions: int) -> list[float]:
     الغرض وحده يهم في mock: أبعاد صحيحة + حتمية + قيم محدودة (finite) دائمًا
     وتوزيع متنوع بما يكفي لتمييز النصوص المختلفة في الاختبارات وفهرسة التطوير —
     ليست جودة دلالية. تُشتت القيم من أعداد صحيحة (لا من تفسير بايتات كأعمدة
-    عائمة — فهي قد تنتج NaN/inf فترفضها Qdrant).
+    عائمة — فهي قد تنتج NaN/inf ترفضها قاعدة البيانات).
     """
     values: list[float] = []
     seed = hashlib.sha256(text.encode("utf-8")).digest()
@@ -146,23 +189,24 @@ def _mock_vector(text: str, dimensions: int) -> list[float]:
 
 
 def get_embeddings(texts: list[str]) -> list[list[float]]:
-    """تضمين دفعة نصوص عبر مزوّد الإعدادات — يعيد متجهاً لكل نص بترتيبه.
+    """تضمين دفعة نصوص عبر المزوّد الموحّد — يعيد متجهاً لكل نص بترتيبه.
 
     الضمانات: عدد المتجهات == عدد النصوص، وطول كل متجه == EMBEDDING_DIMENSIONS،
     وmock حتمي تماماً (نفس المدخلات ← نفس المخرجات).
     """
     settings = get_settings()
-    provider = settings.embedding_provider.strip().lower()
+    provider = settings.llm_provider.strip().lower()
     dimensions = settings.embedding_dimensions
+    model = settings.effective_embedding_model
 
     if provider == "mock":
         return [_mock_vector(text, dimensions) for text in texts]
 
     if provider == "ollama":
-        base = (settings.embedding_base_url or settings.ollama_base_url).rstrip("/")
+        base = settings.ollama_base_url.rstrip("/")
         response = httpx.post(
             f"{base}/api/embed",
-            json={"model": settings.embedding_model, "input": texts},
+            json={"model": model, "input": texts},
             timeout=60,
         )
         response.raise_for_status()
@@ -179,42 +223,31 @@ def get_embeddings(texts: list[str]) -> list[list[float]]:
                 )
         return [list(map(float, vector)) for vector in embeddings]
 
-    if provider == "gemini":
+    if provider == "openai":
         vectors: list[list[float]] = []
+        for start in range(0, len(texts), _OPENAI_BATCH_LIMIT):
+            batch = texts[start : start + _OPENAI_BATCH_LIMIT]
+            vectors.extend(
+                _openai_embed_batch(batch, model=model, dimensions=dimensions)
+            )
+        return vectors
+
+    if provider == "gemini":
+        gemini_vectors: list[list[float]] = []
         for index, start in enumerate(range(0, len(texts), _GEMINI_BATCH_LIMIT)):
             if index > 0:
                 time.sleep(_GEMINI_INTER_BATCH_SLEEP)  # تمهيل يحترم حد الطلبات
             batch = texts[start : start + _GEMINI_BATCH_LIMIT]
-            vectors.extend(
+            gemini_vectors.extend(
                 _gemini_embed_batch(
                     batch,
-                    model=settings.embedding_model,
+                    model=model,
                     dimensions=dimensions,
                 )
             )
-        return vectors
+        return gemini_vectors
 
     raise ValueError(
-        f"مزوّد تضمين غير مدعوم: {provider!r} (المعتمد: mock / ollama / gemini)"
+        f"مزوّد تضمين غير مدعوم: {provider!r} "
+        f"(المعتمد: {sorted(PROVIDER_EMBEDDING_DEFAULTS)})"
     )
-
-
-def ensure_collection(
-    client: "QdrantClient",
-    name: str = QDRANT_POLICIES_COLLECTION,
-    dimensions: int | None = None,
-) -> bool:
-    """تجهيز مجموعة إن لم توجد (قياس cosine) — يعيد True إن أُنشئت الآن.
-
-    idempotent: استدعاؤها المتكرر آمن — لا تعيد الإنشاء ولا ترفع خطأ.
-    """
-    from qdrant_client.http import models as qmodels
-
-    dims = dimensions if dimensions is not None else get_settings().embedding_dimensions
-    if client.collection_exists(name):
-        return False
-    client.create_collection(
-        collection_name=name,
-        vectors_config=qmodels.VectorParams(size=dims, distance=qmodels.Distance.COSINE),
-    )
-    return True

@@ -329,8 +329,9 @@ def system_readiness(request: Request) -> Dict[str, Any]:
         "env": os.getenv("BAYAN_ENV", "development"),
         "ai_gateway": gateway.describe_configuration(),
         "catalog_provider_active": os.getenv("CATALOG_PROVIDER", "legacy"),
-        "embedding_provider": settings.embedding_provider,
-        "embedding_model": settings.embedding_model,
+        # المزوّد الموحّد (ADR-008): نفس LLM_PROVIDER يخدم الدردشة والتضمين
+        "embedding_provider": settings.llm_provider,
+        "embedding_model": settings.effective_embedding_model,
     }
 
 

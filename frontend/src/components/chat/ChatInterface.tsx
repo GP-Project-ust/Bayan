@@ -199,6 +199,8 @@ export function ChatInterface() {
                 ...copy[targetIndex],
                 content: finalData.answer || "(تم إكمال الاستعلام)",
                 table: finalData.table || null,
+                // المصادر المرجعية الموثقة من وكيل RAG — اختيارية في العقد
+                citations: finalData.citations || [],
                 route: finalData.route,
                 agents: finalData.agents,
                 durationMs: totalDuration,

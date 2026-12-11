@@ -292,7 +292,7 @@ body {
   <div class="health" id="health-dots" role="group" aria-label="حالة المكونات">
     <span class="health-item" data-component="database"><i class="dot" aria-hidden="true"></i><span>القاعدة</span></span>
     <span class="health-item" data-component="redis"><i class="dot" aria-hidden="true"></i><span>Redis</span></span>
-    <span class="health-item" data-component="qdrant"><i class="dot" aria-hidden="true"></i><span>Qdrant</span></span>
+    <span class="health-item" data-component="pgvector"><i class="dot" aria-hidden="true"></i><span>pgvector</span></span>
     <span class="health-item" data-component="ollama"><i class="dot" aria-hidden="true"></i><span>Ollama</span></span>
     <button class="h-refresh" id="health-refresh" type="button">تحديث</button>
   </div>
@@ -367,7 +367,7 @@ const AGENT_COLORS = {
   reporter_agent: { color: '#38bdf8', soft: 'rgba(56, 189, 248, .16)' },
 };
 const STATUS_LABELS = { done: 'اكتمل', failed: 'فشل', skipped: 'تخطّى' };
-const COMPONENT_LABELS = { database: 'القاعدة', redis: 'Redis', qdrant: 'Qdrant', ollama: 'Ollama' };
+const COMPONENT_LABELS = { database: 'القاعدة', redis: 'Redis', pgvector: 'pgvector', ollama: 'Ollama' };
 
 /* ----- قسم 2: حالة التطبيق ----- */
 const state = {

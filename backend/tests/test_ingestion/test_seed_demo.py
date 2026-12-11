@@ -10,37 +10,37 @@ from app.services.ingestion.tenant_scope import TenantScope
 from tests.test_ingestion.conftest import make_pipeline, write_policy
 
 
-def test_demo_seed_copies_all_five_and_reruns_without_duplicates(memory_client, memory_repository):
-    pipeline = make_pipeline(memory_client, memory_repository)
+def test_demo_seed_copies_all_five_and_reruns_without_duplicates(pg_dsn, pg_repository):
+    pipeline = make_pipeline(pg_dsn, pg_repository)
     assert pipeline.sync_directory(DEMO_SOURCE_DIR).chunks == 65
     source_scopes = [
         TenantScope.trusted_all("جامعة العلوم والتكنولوجيا"),
         TenantScope.trusted_all("جامعة صنعاء"),
     ]
-    original = [memory_repository.list_documents(scope) for scope in source_scopes]
+    original = [pg_repository.list_documents(scope) for scope in source_scopes]
 
     result = seed_demo_documents(pipeline)
     scope = TenantScope.trusted_all(DEMO_TENANT)
-    documents = memory_repository.list_documents(scope)
+    documents = pg_repository.list_documents(scope)
     assert result.files == result.indexed_files == len(documents) == 5
     assert result.chunks == result.upserted_chunks == pipeline.index.count(scope) == 65
     assert {item.tenant_id for item in documents} == {DEMO_TENANT}
     assert Counter(item.security_level for item in documents) == {"عام": 4, "داخلي": 1}
-    assert [memory_repository.list_documents(scope) for scope in source_scopes] == original
+    assert [pg_repository.list_documents(scope) for scope in source_scopes] == original
     assert [pipeline.index.count(scope) for scope in source_scopes] == [52, 13]
 
     rerun = seed_demo_documents(pipeline)
     assert rerun.skipped_files == 5 and rerun.upserted_chunks == 0
-    assert memory_repository.list_documents(scope) == documents
+    assert pg_repository.list_documents(scope) == documents
     assert pipeline.index.count(scope) == 65
 
 
-def test_demo_seed_requires_all_five_before_writing(tmp_path, memory_client, memory_repository):
+def test_demo_seed_requires_all_five_before_writing(tmp_path, pg_dsn, pg_repository):
     write_policy(tmp_path, name="01_admission_registration.txt")
-    pipeline = make_pipeline(memory_client, memory_repository)
+    pipeline = make_pipeline(pg_dsn, pg_repository)
 
     with pytest.raises(InvalidDocumentPathError):
         seed_demo_documents(pipeline, source_dir=tmp_path)
 
-    assert not memory_client.collection_exists(pipeline.index.collection_name)
-    assert not memory_repository.list_documents(TenantScope.trusted_all(DEMO_TENANT))
+    assert not pipeline.index.has_schema()
+    assert not pg_repository.list_documents(TenantScope.trusted_all(DEMO_TENANT))

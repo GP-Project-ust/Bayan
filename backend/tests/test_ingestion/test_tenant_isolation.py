@@ -1,6 +1,8 @@
-"""اختبار سلبي فعلي لعزل المؤسسات والتصنيف على Qdrant المحلي."""
+"""اختبار سلبي فعلي لعزل المؤسسات والتصنيف على فهرس pgvector (ADR-008)."""
 
+import psycopg
 import pytest
+from psycopg.rows import dict_row
 
 from app.services.ingestion.exceptions import (
     DocumentNotFoundError,
@@ -15,7 +17,7 @@ TENANT_B = "Tenant B"
 SHARED_CONTENT = "المادة 1: المحتوى المؤسسي المتطابق لا يجوز أن يعبر حدود المؤسسة."
 
 
-def _index_two_tenants(tmp_path, memory_client, memory_repository):
+def _index_two_tenants(tmp_path, pg_dsn, pg_repository):
     write_policy(
         tmp_path,
         name="tenant-a.txt",
@@ -30,17 +32,17 @@ def _index_two_tenants(tmp_path, memory_client, memory_repository):
         title="سياسة مشتركة",
         body=SHARED_CONTENT,
     )
-    pipeline = make_pipeline(memory_client, memory_repository)
+    pipeline = make_pipeline(pg_dsn, pg_repository)
     pipeline.sync_directory(tmp_path)
     return pipeline
 
 
 def test_actual_search_filter_isolates_identical_content_both_directions(
     tmp_path,
-    memory_client,
-    memory_repository,
+    pg_dsn,
+    pg_repository,
 ):
-    pipeline = _index_two_tenants(tmp_path, memory_client, memory_repository)
+    pipeline = _index_two_tenants(tmp_path, pg_dsn, pg_repository)
 
     hits_a = pipeline.search(
         TenantScope.public_only(TENANT_A),
@@ -60,33 +62,30 @@ def test_actual_search_filter_isolates_identical_content_both_directions(
     assert hits_a[0].payload["chunk_id"] != hits_b[0].payload["chunk_id"]
 
 
-def test_cross_tenant_direct_read_update_and_delete_are_noops(
+def test_cross_tenant_read_and_delete_are_noops(
     tmp_path,
-    memory_client,
-    memory_repository,
+    pg_dsn,
+    pg_repository,
 ):
-    pipeline = _index_two_tenants(tmp_path, memory_client, memory_repository)
+    pipeline = _index_two_tenants(tmp_path, pg_dsn, pg_repository)
     scope_a = TenantScope.public_only(TENANT_A)
     scope_b = TenantScope.public_only(TENANT_B)
     hit_b = pipeline.search(scope_b, "المحتوى المؤسسي", top_k=1)[0]
     point_b = hit_b.point_id
 
-    assert pipeline.index.get_points(scope_a, [point_b]) == []
-    assert pipeline.index.update_points_payload(scope_a, [point_b], {"marker": "hacked"}) == 0
+    # قراءة متجهات مستند مؤسسة أخرى من سياق مؤسسة أ ← لا شيء
+    assert pipeline.index.fetch_vectors(scope_a, hit_b.payload["document_id"], [point_b]) == {}
+    # حذف نقطة مؤسسة أخرى من سياق مؤسسة أ ← لا صفوف
     assert pipeline.index.delete_points(scope_a, [point_b]) == 0
-
-    remaining_b = pipeline.index.get_points(scope_b, [point_b])
-    assert len(remaining_b) == 1
-    assert "marker" not in remaining_b[0]["payload"]
     assert pipeline.index.count(scope_b) == 1
 
 
 def test_cross_tenant_withdrawal_cannot_discover_or_remove_document(
     tmp_path,
-    memory_client,
-    memory_repository,
+    pg_dsn,
+    pg_repository,
 ):
-    pipeline = _index_two_tenants(tmp_path, memory_client, memory_repository)
+    pipeline = _index_two_tenants(tmp_path, pg_dsn, pg_repository)
     scope_a = TenantScope.public_only(TENANT_A)
     scope_b = TenantScope.public_only(TENANT_B)
     hit_b = pipeline.search(scope_b, "المحتوى", top_k=1)[0]
@@ -98,10 +97,10 @@ def test_cross_tenant_withdrawal_cannot_discover_or_remove_document(
 
 def test_search_and_statistics_without_scope_fail_closed(
     tmp_path,
-    memory_client,
-    memory_repository,
+    pg_dsn,
+    pg_repository,
 ):
-    pipeline = _index_two_tenants(tmp_path, memory_client, memory_repository)
+    pipeline = _index_two_tenants(tmp_path, pg_dsn, pg_repository)
     vector = pipeline.embedder.embed(["سؤال"])[0]
     with pytest.raises(TenantIsolationError):
         pipeline.index.search(None, vector)  # type: ignore[arg-type]
@@ -113,10 +112,10 @@ def test_search_and_statistics_without_scope_fail_closed(
         TenantScope.public_only("")
 
 
-def test_security_classification_filter_is_applied_inside_qdrant(
+def test_security_classification_filter_is_applied_inside_sql(
     tmp_path,
-    memory_client,
-    memory_repository,
+    pg_dsn,
+    pg_repository,
 ):
     write_policy(
         tmp_path,
@@ -132,7 +131,7 @@ def test_security_classification_filter_is_applied_inside_qdrant(
         classification="داخلي",
         body=SHARED_CONTENT,
     )
-    pipeline = make_pipeline(memory_client, memory_repository)
+    pipeline = make_pipeline(pg_dsn, pg_repository)
     pipeline.sync_directory(tmp_path)
 
     public_hits = pipeline.search(
@@ -149,56 +148,51 @@ def test_security_classification_filter_is_applied_inside_qdrant(
     assert {hit.payload["security_level"] for hit in privileged_hits} == {"عام", "داخلي"}
 
 
-def test_security_fields_cannot_be_changed_through_generic_payload_update(
+def test_index_exposes_no_generic_payload_update_surface(
     tmp_path,
-    memory_client,
-    memory_repository,
+    pg_dsn,
+    pg_repository,
 ):
-    pipeline = _index_two_tenants(tmp_path, memory_client, memory_repository)
-    scope = TenantScope.public_only(TENANT_A)
-    point_id = pipeline.search(scope, "المحتوى", top_k=1)[0].point_id
-    with pytest.raises(TenantIsolationError):
-        pipeline.index.update_points_payload(scope, [point_id], {"tenant_id": TENANT_B})
-    with pytest.raises(TenantIsolationError):
-        pipeline.index.update_points_payload(scope, [point_id], {"security_level": "سري"})
+    """ADR-008: لا يوجد سطح تحديث حمولات عامة أصلاً — الحمولة تُشتق من المرجع.
+
+    في Qdrant كان تحديث الحمولات مسموحاً مع قائمة حقول محمية؛ في pgvector
+    الحماية بنيوية: لا واجهة تحديث حمولة، والبحث يبني الحمولة من الجداول
+    المرجعية حصراً في كل استعلام.
+    """
+    pipeline = _index_two_tenants(tmp_path, pg_dsn, pg_repository)
+    index = pipeline.index
+    assert not hasattr(index, "update_points_payload")
+    assert not hasattr(index, "get_points")
 
 
-def test_lifecycle_identity_and_text_payload_fields_are_protected(
+def test_point_row_tampering_cannot_change_returned_payload(
     tmp_path,
-    memory_client,
-    memory_repository,
+    pg_dsn,
+    pg_repository,
 ):
-    pipeline = _index_two_tenants(tmp_path, memory_client, memory_repository)
+    """العبث المباشر بصف النقطة لا يستطيع تزوير نص النتيجة أو تصنيفها.
+
+    الحقول المحمية سابقاً (النص/التصنيف/الهوية) أصبحت مشتقة من المستودع
+    المرجعي في كل بحث — لا يمكن للنقطة أن تدّعي ما يخالف مرجعها.
+    """
+    pipeline = _index_two_tenants(tmp_path, pg_dsn, pg_repository)
     scope = TenantScope.public_only(TENANT_A)
-    point_id = pipeline.search(scope, "المحتوى", top_k=1)[0].point_id
-    protected_fields = (
-        "tenant",
-        "document",
-        "document_id",
-        "version",
-        "version_id",
-        "section",
-        "classification",
-        "indexing_status",
-        "indexing_key",
-        "chunk_id",
-        "chunk_no",
-        "point_identity_sha256",
-        "text",
-        "content",
-        "content_hash",
-        "file_hash",
-        "source_reference",
-        "start_offset",
-        "end_offset",
-        "document_status",
-        "embedding_fingerprint",
-    )
-    for field in protected_fields:
-        with pytest.raises(TenantIsolationError):
-            pipeline.index.update_points_payload(scope, [point_id], {field: "قيمة مزيفة"})
-    # الحقول الإضافية غير الحساسة تبقى مسموحة للتوافق.
-    assert pipeline.index.update_points_payload(scope, [point_id], {"marker": "ok"}) == 1
+    original = pipeline.search(scope, "المحتوى المؤسسي", top_k=1)[0]
+
+    # محاولة تزوير فاشلة: فصل النقطة عن مقطعها المرجعي
+    with psycopg.connect(pg_dsn, row_factory=dict_row) as connection:
+        connection.execute(
+            "UPDATE bayan_ingestion.document_points"
+            " SET chunk_id = 'forged', indexing_status = 'ready'"
+            " WHERE point_id = %s",
+            (original.point_id,),
+        )
+        connection.commit()
+
+    hits = pipeline.search(scope, "المحتوى المؤسسي", top_k=5)
+    assert all(hit.payload["content"] == original.payload["content"] for hit in hits)
+    assert all(hit.payload["tenant_id"] == TENANT_A for hit in hits)
+    assert all(hit.payload["security_level"] == "عام" for hit in hits)
 
 
 @pytest.mark.parametrize(

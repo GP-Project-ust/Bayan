@@ -28,10 +28,12 @@ def _check_tcp(host: str, port: int, timeout: float = 2.0) -> bool:
         return False
 
 
-def _check_http(url: str, timeout: float = 2.0) -> bool:
+def _check_http(
+    url: str, timeout: float = 2.0, headers: dict[str, str] | None = None
+) -> bool:
     """فحص جاهزية خدمة HTTP (يُستخدم لـ Qdrant و Ollama)."""
     try:
-        response = httpx.get(url, timeout=timeout)
+        response = httpx.get(url, headers=headers, timeout=timeout)
         return response.status_code < 500
     except httpx.HTTPError:
         return False
@@ -52,6 +54,18 @@ def _check_university_database() -> bool:
     try:
         with psycopg.connect(get_settings().odoo_database_url, connect_timeout=2):
             return True
+    except Exception:  # noqa: BLE001 — أي فشل اتصال يعني "غير جاهز"
+        return False
+
+
+def _check_pgvector_extension() -> bool:
+    """فحص امتداد pgvector في قاعدة المنصة (متطلب فهرس المستندات والكتالوج)."""
+    try:
+        with get_platform_engine().connect() as conn:
+            result = conn.execute(
+                text("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')")
+            )
+            return bool(result.scalar())
     except Exception:  # noqa: BLE001 — أي فشل اتصال يعني "غير جاهز"
         return False
 
@@ -78,9 +92,10 @@ def health_check() -> dict:
             redis_url.hostname or "localhost", redis_url.port or 6379
         )
 
-    # Qdrant — يُفحص فقط عند مزوّد تضمين حقيقي (ليس mock)
-    if settings.embedding_provider.strip().lower() != "mock":
-        components["qdrant"] = _check_http(settings.qdrant_url.rstrip("/") + "/healthz")
+    # امتداد pgvector — يُفحص فقط عند مزوّد ذكاء حقيقي (mock لا يحتاجه):
+    # فهرس المستندات وكتالوج التهيئة كلاهما فوق قاعدة المنصة نفسها (ADR-008)
+    if settings.llm_provider.strip().lower() != "mock":
+        components["pgvector"] = _check_pgvector_extension()
 
     # Ollama — يُفحص فقط عند اعتماد LLM محلي عليه
     if settings.llm_provider.strip().lower() == "ollama":
