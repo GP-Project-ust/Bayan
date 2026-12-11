@@ -3,7 +3,7 @@
 قاعدة دستورية: **لا يستورد أي وكيل SDK مزوّداً مباشرةً** —
 كل وكيل يطلب نموذجه عبر get_llm(role) فيحصل على:
   1) نموذجاً مضبوطاً مسبقاً بدوره (درجة حرارة منخفضة للـ SQL، ...)
-  2) مزوّداً قابلاً للتبديل من متغير بيئة واحد LLM_PROVIDER دون أي تغيير في الكود.
+  2) مزوّداً قابلاً للتبديل من متغير واحد LLM_PROVIDER دون أي تغيير في الكود.
 
 الأدوار المعتمدة (وفق وثيقة التصميم — الوكلاء الخمسة):
   supervisor  — توجيه سريع: نموذج خفيف ودرجة حرارة 0 (قرارات حتمية)
@@ -12,13 +12,17 @@
   analyst     — تحليل: حرارة منخفضة (استنتاج مقيد بالبيانات)
   reporter    — تنسيق عربي: حرارة معتدلة (صياغة طبيعية)
 
-المزوّدون:
+المزوّدون (ADR-008 — مزوّد موحّد للدردشة والتضمين معاً):
   mock   — افتراضي التطوير: ردود حتمية بلا أي اتصال (راجع mock.py)
   ollama — محلي: Qwen 2.5 (بلا مفاتيح، داخل شبكة الجامعة)
-  openai / anthropic / gemini — سحابي: يتطلب حزمة SDK إضافية
-           (langchain-openai / langchain-anthropic / langchain-google-genai)
-           تُثبَّت عند الحاجة فقط حتى تبقى بيئة الفريق خفيفة، وتُدار
-           المفاتيح من .env حصراً — ولا تُرفع إلى Git أبداً.
+  openai — سحابي متوافق (يشمل OpenRouter عبر OPENAI_BASE_URL):
+           يتطلب حزمة langchain-openai الاختيارية
+  gemini — سحابي: يتطلب langchain-google-genai الاختيارية
+  الحزم السحابية تُثبَّت عند الحاجة فقط حتى تبقى بيئة الفريق خفيفة، وتُدار
+  المفاتيح من .env حصراً — ولا تُرفع إلى Git أبداً.
+
+ملاحظة: anthropic غير معتمد لأنه لا يقدم API للتضمين، والمسار الموحّد
+(ADR-008) يشترط مزوّداً واحداً يخدم الدردشة والتضمين معاً.
 """
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -37,6 +41,12 @@ ROLE_TEMPERATURES: dict[str, float] = {
 }
 
 DEFAULT_ROLE = "reporter"  # الدور العام حين لا يحدد الطالب دوره
+
+# حزم SDK السحابية الاختيارية — تُثبَّت عند تفعيل المزوّد فقط
+_SDK_PACKAGES = {
+    "openai": "langchain-openai",
+    "gemini": "langchain-google-genai",
+}
 
 
 def get_llm(role: str = DEFAULT_ROLE) -> BaseChatModel:
@@ -63,27 +73,19 @@ def get_llm(role: str = DEFAULT_ROLE) -> BaseChatModel:
             temperature=ROLE_TEMPERATURES[role],
         )
 
-    if provider in ("openai", "anthropic", "gemini"):
+    if provider in ("openai", "gemini"):
         # استيراد كسول: الحزم السحابية اختيارية ولا تُثبَّت إلا عند التفعيل
-        sdk_packages = {
-            "openai": "langchain_openai",
-            "anthropic": "langchain_anthropic",
-            "gemini": "langchain_google_genai",
-        }
         try:
             if provider == "openai":
                 from langchain_openai import ChatOpenAI
 
+                base_url = (
+                    settings.openai_base_url.strip().rstrip("/") or None
+                )  # فارغ = نقطة OpenAI الرسمية
                 return ChatOpenAI(
                     model=settings.llm_model,
                     temperature=ROLE_TEMPERATURES[role],
-                )
-            if provider == "anthropic":
-                from langchain_anthropic import ChatAnthropic
-
-                return ChatAnthropic(
-                    model=settings.llm_model,
-                    temperature=ROLE_TEMPERATURES[role],
+                    **({"base_url": base_url} if base_url else {}),
                 )
             from langchain_google_genai import ChatGoogleGenerativeAI
 
@@ -93,11 +95,18 @@ def get_llm(role: str = DEFAULT_ROLE) -> BaseChatModel:
             )
         except ImportError as exc:  # pragma: no cover — يعتمد على بيئة العضو
             raise ValueError(
-                f"المزوّد {provider} يتطلب تثبيت {sdk_packages[provider]} — "
+                f"المزوّد {provider} يتطلب تثبيت {_SDK_PACKAGES[provider]} — "
                 "راجع تعليق التثبيت في backend/requirements.txt"
             ) from exc
 
+    if provider == "anthropic":
+        raise ValueError(
+            "مزوّد anthropic غير معتمد في المسار الموحّد (ADR-008): "
+            "لا يقدم API للتضمين، والمزوّد الواحد يجب أن يخدم الدردشة والتضمين معاً. "
+            "استخدم ollama أو openai أو gemini."
+        )
+
     raise ValueError(
         f"مزوّد غير مدعوم: {provider!r} "
-        "(المعتمد: mock / ollama / openai / anthropic / gemini)"
+        "(المعتمد: mock / ollama / openai / gemini)"
     )

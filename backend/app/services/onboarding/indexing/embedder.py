@@ -1,4 +1,4 @@
-"""تكامل حصري مع مصنع التضمين الرسمي ``app.core.qdrant.get_embeddings`` (ADR-005)."""
+"""تكامل حصري مع مصنع التضمين الموحّد ``app.core.embeddings.get_embeddings`` (ADR-008)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import time
 from typing import Callable, Sequence
 
 from app.core.config import Settings, get_settings
-from app.core.qdrant import get_embeddings
+from app.core.embeddings import get_embeddings
 
 from .fingerprints import build_embedding_config_id
 

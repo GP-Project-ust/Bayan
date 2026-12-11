@@ -4,12 +4,6 @@
 # تثبت فوق requirements.txt في CI والأجهزة المحلية وحاوية Docker:
 #   pip install -r requirements.txt -r requirements-dev.txt
 
--r requirements.txt
-
-# مستودع المتجهات — للاختبارات الحية (test_ingestion) والـ RAG المحلي.
-# استيراده كسول في app/core/qdrant.py فلا يدخل حزمة الدالة السحابية.
-qdrant-client>=1.11
-
 # مزوّد OpenAI-compatible (لـ OpenRouter عند LLM_PROVIDER=openai)
 langchain-openai>=0.2
 
