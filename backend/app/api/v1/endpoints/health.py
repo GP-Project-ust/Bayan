@@ -58,6 +58,18 @@ def _check_university_database() -> bool:
         return False
 
 
+def _check_pgvector_extension() -> bool:
+    """فحص امتداد pgvector في قاعدة المنصة (متطلب فهرس المستندات والكتالوج)."""
+    try:
+        with get_platform_engine().connect() as conn:
+            result = conn.execute(
+                text("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')")
+            )
+            return bool(result.scalar())
+    except Exception:  # noqa: BLE001 — أي فشل اتصال يعني "غير جاهز"
+        return False
+
+
 @router.get("/health")
 def health_check() -> dict:
     """حالة التطبيق وكل مكونات البنية التحتية.
@@ -80,16 +92,10 @@ def health_check() -> dict:
             redis_url.hostname or "localhost", redis_url.port or 6379
         )
 
-    # Qdrant — يُفحص فقط عند مزوّد تضمين حقيقي (ليس mock)
-    if settings.embedding_provider.strip().lower() != "mock":
-        qdrant_headers = (
-            {"api-key": settings.qdrant_api_key.strip()}
-            if settings.qdrant_api_key.strip()
-            else None
-        )
-        components["qdrant"] = _check_http(
-            settings.qdrant_url.rstrip("/") + "/healthz", headers=qdrant_headers
-        )
+    # امتداد pgvector — يُفحص فقط عند مزوّد ذكاء حقيقي (mock لا يحتاجه):
+    # فهرس المستندات وكتالوج التهيئة كلاهما فوق قاعدة المنصة نفسها (ADR-008)
+    if settings.llm_provider.strip().lower() != "mock":
+        components["pgvector"] = _check_pgvector_extension()
 
     # Ollama — يُفحص فقط عند اعتماد LLM محلي عليه
     if settings.llm_provider.strip().lower() == "ollama":

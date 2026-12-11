@@ -17,7 +17,6 @@ from app.services.ingestion.exceptions import (
     TenantScopeError,
 )
 from app.services.ingestion.identity import indexing_identity, point_identity
-from app.services.ingestion.indexer import QdrantDocumentIndex
 from app.services.ingestion.loader import TxtDocumentLoader
 from app.services.ingestion.models import (
     DocumentChunk,
@@ -28,6 +27,7 @@ from app.services.ingestion.models import (
     SearchHit,
     StoredChunk,
 )
+from app.services.ingestion.pgvector_index import PgVectorDocumentIndex
 from app.services.ingestion.repository import IngestionRepository
 from app.services.ingestion.tenant_scope import TenantScope, validate_tenant_id
 
@@ -44,7 +44,7 @@ class DocumentIngestionPipeline:
         loader: TxtDocumentLoader,
         chunker: ArabicDocumentChunker,
         embedder: OfficialEmbeddingService,
-        index: QdrantDocumentIndex,
+        index: PgVectorDocumentIndex,
         repository: IngestionRepository,
     ) -> None:
         self.loader = loader
@@ -166,7 +166,7 @@ class DocumentIngestionPipeline:
                     )
                 if saved:
                     logger.warning(
-                        "حُفظت الحالة المرجعية قبل اكتمال تفعيل Qdrant؛ ستُصالح عند الإعادة"
+                        "حُفظت الحالة المرجعية قبل اكتمال تفعيل الفهرس؛ ستُصالح عند الإعادة"
                     )
                 raise
 
@@ -241,12 +241,13 @@ class DocumentIngestionPipeline:
         *,
         top_k: int = 5,
     ) -> list[SearchHit]:
-        """بحث متجهي ثم إعادة نص مرجعي من المستودع لا من حمولة Qdrant.
+        """بحث متجهي ثم إعادة نص مرجعي من المستودع لا من الفهرس وحده.
 
-        حمولة Qdrant قد تكون قديمة أو تعرضت للعبث. لذلك تُستخدم فقط لاختيار
-        المرشحين، بينما يأتي النص والتصنيف والاستشهاد من الحالة المرجعية
-        الحالية. أي مرشح لا يطابقها يُسقط بصمت (fail closed) بدل كسر البحث
-        كله أو إعادة محتوى غير موثوق.
+        نتائج الفهرس تُستخدم لاختيار المرشحين، بينما يأتي النص والتصنيف
+        والاستشهاد من الحالة المرجعية الحالية. أي مرشح لا يطابقها يُسقط
+        بصمت (fail closed) بدل كسر البحث كله أو إعادة محتوى غير موثوق.
+        (ملاحظة ADR-008: فهرس pgvector يوصل المرشحين بالجيل المرجعي نفسه،
+        فيبقى هذا التحقق طبقة دفاع إضافية فوق ضمان الفهرس.)
         """
 
         if not isinstance(scope, TenantScope):
@@ -281,18 +282,18 @@ class DocumentIngestionPipeline:
                 continue
             if hit.payload.get("indexing_key") != state.indexing_key:
                 continue
-            stored = {chunk.qdrant_point_id: chunk for chunk in state.chunks}.get(hit.point_id)
+            stored = {chunk.point_id: chunk for chunk in state.chunks}.get(hit.point_id)
             if stored is None or hit.payload.get("chunk_id") != stored.chunk_id:
                 continue
             if hit.payload.get("security_level") != state.security_level:
                 logger.warning(
-                    "حمولة Qdrant لا تطابق التصنيف المرجعي للمستند %s؛ سيُستخدم المصدر المرجعي",
+                    "حمولة الفهرس لا تطابق التصنيف المرجعي للمستند %s؛ سيُستخدم المصدر المرجعي",
                     document_id[:12],
                 )
             authoritative = self._authoritative_payload(hit.payload, state, stored)
             verified.append(
                 SearchHit(
-                    point_id=stored.qdrant_point_id,
+                    point_id=stored.point_id,
                     score=hit.score,
                     payload=authoritative,
                 )
@@ -325,7 +326,7 @@ class DocumentIngestionPipeline:
         state: DocumentState,
         chunk: StoredChunk,
     ) -> dict:
-        """دمج حمولة Qdrant مع الحقول المرجعية الحاسمة من المستودع.
+        """دمج حمولة الفهرس مع الحقول المرجعية الحاسمة من المستودع.
 
         تُحفظ الحقول الإضافية غير المعروفة كما هي للتوافق، لكن كل حقل يشارك
         في العزل أو الهوية أو الاستشهاد أو نص النتيجة يُستبدل بقيمة المستودع.
@@ -404,10 +405,10 @@ class DocumentIngestionPipeline:
             old_vectors = self.index.fetch_vectors(
                 scope,
                 document.document_id,
-                [chunk.qdrant_point_id for chunk in current.chunks],
+                [chunk.point_id for chunk in current.chunks],
             )
             for old_chunk in current.chunks:
-                vector = old_vectors.get(old_chunk.qdrant_point_id)
+                vector = old_vectors.get(old_chunk.point_id)
                 if vector is not None:
                     reusable.setdefault(old_chunk.embedding_text_hash, vector)
 
@@ -501,7 +502,7 @@ class DocumentIngestionPipeline:
                     end_offset=chunk.end_offset,
                     source_reference=source_reference,
                     page_number=chunk.page_number,
-                    qdrant_point_id=point_id,
+                    point_id=point_id,
                     point_identity_sha256=point_sha,
                 )
             )
@@ -536,7 +537,7 @@ class DocumentIngestionPipeline:
 
 def build_ingestion_pipeline(
     *,
-    qdrant_client: object,
+    index: PgVectorDocumentIndex,
     repository: IngestionRepository,
     chunk_size: int = 1200,
     overlap: int = 120,
@@ -550,10 +551,7 @@ def build_ingestion_pipeline(
         loader=TxtDocumentLoader(),
         chunker=ArabicDocumentChunker(ChunkingConfig(chunk_size=chunk_size, overlap=overlap)),
         embedder=embedder,
-        index=QdrantDocumentIndex(
-            qdrant_client,
-            dimensions=embedding_config.dimensions,
-        ),
+        index=index,
         repository=repository,
     )
 

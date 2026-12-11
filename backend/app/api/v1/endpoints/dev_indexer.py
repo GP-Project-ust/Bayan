@@ -3,8 +3,9 @@
 الغرض: أن يرى كل عضو فهرسة لوائح الجامعة التجريبية والبحث فيها من المتصفح
 مباشرة (database/documents_demo/) — بنفس روح /dev/playground لسلسلة SQL.
 
-يربط هذا الملف عقد الصفحة القائم بحزمة ``app.services.ingestion``؛ لا يعيش فيه
-منطق تحميل أو تقطيع أو هوية أو وصول مباشر غير مقيد إلى Qdrant.
+يربط هذا الملف عقد الصفحة القائم بحزمة ``app.services.ingestion`` فوق
+فهرس pgvector الموحّد (ADR-008)؛ لا يعيش فيه منطق تحميل أو تقطيع أو هوية
+أو وصول مباشر غير مقيد إلى القاعدة.
 
 تُعطَّل كلياً في بيئة الإنتاج عبر ENABLE_PLAYGROUND=false (مثل playground).
 """
@@ -17,29 +18,26 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.core.config import get_settings
 from app.core.logging import logger
-from app.core.qdrant import (
-    QDRANT_POLICIES_COLLECTION,
-    get_qdrant_client,
-)
 from app.services.ingestion.exceptions import (
     CollectionConfigurationError,
     DocumentLoadError,
     EmbeddingError,
     IngestionError,
-    QdrantOperationError,
     RepositoryError,
     TenantIsolationError,
     TenantScopeError,
+    VectorStoreError,
 )
-from app.services.ingestion.pipeline import build_ingestion_pipeline
-from app.services.ingestion.repository import SQLiteIngestionRepository
+from app.services.ingestion.runtime import (
+    build_persistent_pipeline,
+    get_document_index,
+)
 from app.services.ingestion.tenant_scope import TenantScope
 
 router = APIRouter()
 
 _INDEXER_HTML = Path(__file__).resolve().parents[3] / "static" / "indexer.html"
 _DOCUMENTS_DIR = Path(__file__).resolve().parents[5] / "database" / "documents_demo"
-_STATE_DB = Path(__file__).resolve().parents[4] / ".ingestion" / "document_state.sqlite3"
 
 
 class SearchRequest(BaseModel):
@@ -67,16 +65,6 @@ def _require_enabled() -> None:
         raise HTTPException(status_code=404, detail="أدوات التطوير معطّلة في هذه البيئة")
 
 
-def _qdrant_client():
-    """توحيد فشل إنشاء العميل إلى خطأ خدمة قابل للتصنيف."""
-
-    try:
-        return get_qdrant_client()
-    except Exception as exc:  # noqa: BLE001 — حد اتصال خارجي
-        logger.warning("تعذر إنشاء عميل Qdrant: %s", type(exc).__name__)
-        raise QdrantOperationError("تعذر الاتصال بخدمة Qdrant") from exc
-
-
 @router.get("/dev/indexer", include_in_schema=False)
 def indexer_page() -> FileResponse:
     """تقديم صفحة فحص الفهرسة (ملف واحد خارج /api/v1 — أداة تطوير)."""
@@ -88,33 +76,31 @@ def indexer_page() -> FileResponse:
 
 @router.get("/dev/indexer/status")
 def indexer_status() -> dict:
-    """حالة مجموعة الفهرسة: هل Qdrant يعمل؟ كم مقطعًا مفهرسًا؟ ومَن المزوّد؟"""
+    """حالة فهرس pgvector: هل القاعدة جاهزة؟ كم مقطعًا مفهرسًا؟ ومَن المزوّد؟"""
     _require_enabled()
     settings = get_settings()
     base = {
-        "collection": QDRANT_POLICIES_COLLECTION,
-        "embedding_provider": settings.embedding_provider,
-        "embedding_model": settings.embedding_model,
+        "index": "bayan_ingestion.document_points",
+        "embedding_provider": settings.llm_provider,
+        "embedding_model": settings.effective_embedding_model,
         "embedding_dimensions": settings.embedding_dimensions,
     }
     try:
-        client = get_qdrant_client()
-        info = client.get_collection(QDRANT_POLICIES_COLLECTION)
-        return {
-            **base,
-            "qdrant": "up",
-            "points_count": info.points_count,
-        }
+        index = get_document_index()
+        if not index.has_schema():
+            return {**base, "pgvector": "up", "indexed": False, "points_count": 0}
+        return {**base, "pgvector": "up", "indexed": True, "points_count": index.count_all()}
     except Exception as exc:  # noqa: BLE001 — أدوات تطوير: عطل واضح أفضل من انهيار
         logger.warning(
-            "تعذر الوصول إلى Qdrant من /dev/indexer: %s",
+            "تعذر الوصول إلى فهرس pgvector من /dev/indexer: %s",
             type(exc).__name__,
         )
         return {
             **base,
-            "qdrant": "down",
+            "pgvector": "down",
+            "indexed": False,
             "points_count": 0,
-            "error": "تعذر الاتصال بخدمة Qdrant",
+            "error": "تعذر الاتصال بقاعدة المنصة (pgvector)",
         }
 
 
@@ -141,12 +127,7 @@ def indexer_ingest() -> dict:
         )
 
     try:
-        client = _qdrant_client()
-        repository = SQLiteIngestionRepository(_STATE_DB)
-        pipeline = build_ingestion_pipeline(
-            qdrant_client=client,
-            repository=repository,
-        )
+        pipeline = build_persistent_pipeline()
         stats = pipeline.sync_directory(_DOCUMENTS_DIR)
     except CollectionConfigurationError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -158,7 +139,7 @@ def indexer_ingest() -> dict:
         logger.warning("فشل مزود التضمين أثناء الفهرسة: %s", type(exc).__name__)
         raise HTTPException(
             status_code=503,
-            detail="تعذر إنشاء تضمينات المستندات — تحقق من مزود التضمين",
+            detail="تعذر إنشاء تضمينات المستندات — تحقق من المزوّد الموحّد",
         ) from exc
     except RepositoryError as exc:
         logger.error("فشل مخزن حالة الفهرسة: %s", type(exc).__name__)
@@ -166,11 +147,11 @@ def indexer_ingest() -> dict:
             status_code=500,
             detail="تعذر حفظ حالة الفهرسة؛ لم تُسجَّل العملية بوصفها ناجحة",
         ) from exc
-    except QdrantOperationError as exc:
-        logger.warning("فشل Qdrant أثناء الفهرسة: %s", type(exc).__name__)
+    except VectorStoreError as exc:
+        logger.warning("فشل فهرس pgvector أثناء الفهرسة: %s", type(exc).__name__)
         raise HTTPException(
             status_code=503,
-            detail="تعذر الوصول إلى Qdrant — شغّل البنية التحتية أولًا (make infra)",
+            detail="تعذر الوصول إلى قاعدة المنصة (pgvector) — شغّل البنية التحتية أولًا (make infra)",
         ) from exc
     except IngestionError as exc:
         logger.error("فشل داخلي أثناء الفهرسة: %s", type(exc).__name__)
@@ -188,9 +169,9 @@ def indexer_ingest() -> dict:
     settings = get_settings()
     result = {
         **stats.as_dict(),
-        "collection": QDRANT_POLICIES_COLLECTION,
-        "embedding_provider": settings.embedding_provider,
-        "embedding_model": settings.embedding_model,
+        "index": "bayan_ingestion.document_points",
+        "embedding_provider": settings.llm_provider,
+        "embedding_model": settings.effective_embedding_model,
         "embedding_dimensions": settings.embedding_dimensions,
     }
     logger.info("فهرسة تزايدية عبر /dev/indexer: %s", result)
@@ -199,25 +180,17 @@ def indexer_ingest() -> dict:
 
 @router.post("/dev/indexer/search")
 def indexer_search(request: SearchRequest) -> dict:
-    """بحث عامّ التصنيف مع TenantScope إلزامي وفلتر داخل Qdrant."""
+    """بحث عامّ التصنيف مع TenantScope إلزامي وفلتر داخل pgvector."""
     _require_enabled()
     try:
-        client = _qdrant_client()
-        try:
-            collection_exists = client.collection_exists(QDRANT_POLICIES_COLLECTION)
-        except Exception as exc:  # noqa: BLE001 — حد خدمة Qdrant
-            raise QdrantOperationError("تعذر فحص مجموعة فهرسة المستندات") from exc
-        if not collection_exists:
+        index = get_document_index()
+        if not index.has_schema():
             raise HTTPException(
                 status_code=409,
-                detail="المجموعة غير موجودة بعد — اضغط «فهرسة اللوائح» أولًا",
+                detail="فهرس المستندات غير مُجهز بعد — اضغط «فهرسة اللوائح» أولًا",
             )
         scope = TenantScope.public_only(request.tenant or "")
-        repository = SQLiteIngestionRepository(_STATE_DB)
-        pipeline = build_ingestion_pipeline(
-            qdrant_client=client,
-            repository=repository,
-        )
+        pipeline = build_persistent_pipeline()
         results = pipeline.search(scope, request.query, top_k=request.top_k)
     except HTTPException:
         raise
@@ -227,16 +200,16 @@ def indexer_search(request: SearchRequest) -> dict:
         logger.warning("فشل تضمين سؤال البحث: %s", type(exc).__name__)
         raise HTTPException(
             status_code=503,
-            detail="تعذر إنشاء تضمين سؤال البحث — تحقق من مزود التضمين",
+            detail="تعذر إنشاء تضمين سؤال البحث — تحقق من المزوّد الموحّد",
         ) from exc
     except RepositoryError as exc:
         logger.error("فشل التحقق المرجعي لنتائج البحث: %s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="تعذر التحقق من مراجع المستندات") from exc
-    except QdrantOperationError as exc:
-        logger.warning("فشل Qdrant أثناء البحث: %s", type(exc).__name__)
+    except VectorStoreError as exc:
+        logger.warning("فشل فهرس pgvector أثناء البحث: %s", type(exc).__name__)
         raise HTTPException(
             status_code=503,
-            detail="تعذر البحث في Qdrant — شغّل البنية التحتية أولًا (make infra)",
+            detail="تعذر البحث في فهرس pgvector — شغّل البنية التحتية أولًا (make infra)",
         ) from exc
     except TenantIsolationError as exc:
         logger.error("رُفضت نتيجة بحث خارج نطاق العزل: %s", type(exc).__name__)

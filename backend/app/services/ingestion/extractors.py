@@ -1,7 +1,6 @@
 """استخراج متن DOCX وPDF دون فتح موارد خارجية أو استخراج ملفات إلى القرص."""
 
 import zlib
-from inspect import signature
 from io import BytesIO
 from xml.parsers import expat
 from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
@@ -20,8 +19,8 @@ _MAX_DOCX_XML_BYTES = 4 * 1024 * 1024
 _MAX_XML_DEPTH = 96
 _MAX_TEXT_BYTES = 2 * 1024 * 1024
 _MAX_PDF_PAGES = 50
-_MAX_PDF_XREF_ENTRIES = 4096
-_MAX_PDF_STREAM_BYTES = 4 * 1024 * 1024
+# سقف نص الصفحة الواحدة — حماية إضافية ضد قنابل فك الضغط داخل PDF
+_MAX_PDF_PAGE_TEXT_BYTES = 256 * 1024
 _DOCUMENT_XML = "word/document.xml"
 _WORD_NAMESPACES = frozenset(
     {
@@ -132,63 +131,51 @@ def _extract_word_xml(xml: bytes) -> str:
 
 
 def extract_pdf_text(data: bytes) -> str:
+    """استخراج نص PDF عبر واجهة pypdf العامة مع حدودنا الصارمة.
+
+    الحدود المفروضة داخلياً (pypdf لا يفرض حدود فك ضغط بنفسه):
+      - رفض الملفات المشفرة، وسقف صفحات (50)، وسقف نص لكل صفحة، وسقف نص كلي،
+        ورفض المحارف الثنائية — كلها قبل قبول أي متن للفهرسة.
+    """
     if not data.startswith(b"%PDF-"):
         raise UnsupportedDocumentTypeError("محتوى الملف لا يطابق صيغة PDF")
     try:
-        from pypdf import Configuration, PdfReader, apply_configuration
-        from pypdf.errors import LimitReachedError
+        from pypdf import PdfReader
+        from pypdf.errors import PdfReadError
     except ImportError as exc:
         raise UnsupportedDocumentTypeError("قارئ PDF نصي متوافق غير متاح") from exc
-    if "xref_stream_maximum_entries" not in signature(PdfReader).parameters:
-        raise UnsupportedDocumentTypeError("نسخة قارئ PDF لا تدعم حدود الاستخراج المطلوبة")
-    try:
-        limits = Configuration(
-            maximum_declared_stream_length=_MAX_PDF_STREAM_BYTES,
-            array_based_stream_maximum_output_length=_MAX_PDF_STREAM_BYTES,
-            brotli_maximum_output_length=_MAX_PDF_STREAM_BYTES,
-            lzw_maximum_output_length=_MAX_PDF_STREAM_BYTES,
-            run_length_maximum_output_length=_MAX_PDF_STREAM_BYTES,
-            zlib_maximum_output_length=_MAX_PDF_STREAM_BYTES,
-            stream_decoding_work_maximum_length=4 * _MAX_PDF_STREAM_BYTES,
-            stream_parsing_work_maximum_count=250_000,
-            page_tree_maximum_entries=512,
-            page_tree_maximum_page_entries=_MAX_PDF_PAGES,
-            xform_maximum_invocations_per_extraction=128,
-            jbig2dec_binary=None,
-        )
-    except TypeError as exc:
-        raise UnsupportedDocumentTypeError("نسخة قارئ PDF لا تدعم حدود الاستخراج المطلوبة") from exc
 
     try:
-        # إعداد خاص بعملية الاستخراج فقط؛ لا نعدل الإعداد العام أو نستدعي قارئ صور خارجي.
-        with (
-            apply_configuration(limits),
-            PdfReader(
-                BytesIO(data), strict=True, xref_stream_maximum_entries=_MAX_PDF_XREF_ENTRIES
-            ) as reader,
-        ):
-            if reader.is_encrypted:
-                raise DocumentExtractionError("ملفات PDF المشفرة غير مدعومة")
-            if len(reader.pages) > _MAX_PDF_PAGES:
-                raise DocumentTooLargeError("عدد صفحات PDF يتجاوز الحد المسموح")
-            pages: list[str] = []
-            text_bytes = 0
-            for page in reader.pages:
-                value = page.extract_text().strip()
-                if not value:
-                    continue
-                if "\x00" in value:
-                    raise DocumentExtractionError("يتضمن PDF نصاً غير صالح")
-                text_bytes += len(value.encode("utf-8")) + (2 if pages else 0)
-                if text_bytes > _MAX_TEXT_BYTES:
-                    raise DocumentTooLargeError("حجم النص المستخرج من PDF يتجاوز الحد المسموح")
-                pages.append(value)
-    except LimitReachedError as exc:
-        raise DocumentTooLargeError("يتجاوز ملف PDF حدود الاستخراج النصي") from exc
+        reader = PdfReader(BytesIO(data), strict=True)
+        if reader.is_encrypted:
+            raise DocumentExtractionError("ملفات PDF المشفرة غير مدعومة")
+        if len(reader.pages) > _MAX_PDF_PAGES:
+            raise DocumentTooLargeError("عدد صفحات PDF يتجاوز الحد المسموح")
+
+        pages: list[str] = []
+        text_bytes = 0
+        for page in reader.pages:
+            value = (page.extract_text() or "").strip()
+            if not value:
+                continue
+            if "\x00" in value:
+                raise DocumentExtractionError("يتضمن PDF نصاً غير صالح")
+            page_bytes = len(value.encode("utf-8"))
+            if page_bytes > _MAX_PDF_PAGE_TEXT_BYTES:
+                raise DocumentTooLargeError("نص صفحة PDF يتجاوز الحد المسموح")
+            text_bytes += page_bytes + (2 if pages else 0)
+            if text_bytes > _MAX_TEXT_BYTES:
+                raise DocumentTooLargeError("حجم النص المستخرج من PDF يتجاوز الحد المسموح")
+            pages.append(value)
     except (DocumentExtractionError, DocumentTooLargeError):
         raise
-    except Exception as exc:  # حدود محلل ملفات خارجية؛ لا نكشف تفاصيله للمستخدم.
-        raise DocumentExtractionError("تعذر استخراج نص من ملف PDF صالح") from exc
+    except PdfReadError as exc:
+        raise DocumentExtractionError("بنية ملف PDF غير صالحة للاستخراج النصي") from exc
+    except Exception as exc:  # noqa: BLE001 — حدود محلل ملفات خارجية؛ لا نكشف تفاصيله للمستخدم
+        raise DocumentExtractionError("تعذر استخراج نص PDF بشكل آمن") from exc
+
     if not pages:
-        raise EmptyDocumentError("لا يحتوي PDF نصاً قابلاً للاستخراج؛ لا يُستخدم OCR")
+        raise EmptyDocumentError(
+            "لا يحتوي PDF نصاً قابلاً للفهرسة — الملفات المصورة تتطلب OCR خارجياً"
+        )
     return "\n\n".join(pages)

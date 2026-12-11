@@ -1,30 +1,26 @@
-"""وكيل RAG — يسترجع الإجابات الموثقة من لوائح الجامعة عبر Qdrant ويمنع الهلوسة.
+"""وكيل RAG — يسترجع الإجابات الموثقة من لوائح الجامعة عبر pgvector ويمنع الهلوسة.
 
-التدفق (Issue #48 — Sprint 2):
+التدفق (Issue #48 — Sprint 2، ومخزن المتجهات pgvector وفق ADR-008):
   1. قراءة السؤال ومعرّف المؤسسة (tenant_id) من AgentState؛ الإيقاف الآمن عند غياب المؤسسة.
   2. تطبيع السؤال العربي عبر normalize_for_embedding.
-  3. تضمين السؤال عبر مصنع التضمين الموحد get_embeddings (mock | ollama | gemini).
-  4. البحث في مجموعة bayan_policies (top_k=5) عبر QdrantDocumentIndex + TenantScope
-     لضمان تطبيق فلتر المؤسسة والتصنيف داخل Qdrant نفسه، ثم تطبيق عتبة التشابه القابلة للضبط.
+  3. تضمين السؤال عبر المصنع الموحّد get_embeddings (mock | ollama | openai | gemini).
+  4. البحث في bayan_ingestion.document_points (top_k=5) عبر PgVectorDocumentIndex
+     + TenantScope — فلتر المؤسسة والتصنيف داخل SQL نفسه والنتائج موثّقة
+     بنيوياً من الجيل المرجعي الحالي، ثم تطبيق عتبة التشابه القابلة للضبط.
   5. عند غياب المقاطع المؤهلة: الامتناع الرسمي دون استدعاء النموذج وإرجاع citations=[].
   6. عند توافر المقاطع: بناء citations وفق CitationItem من بيانات المقاطع الحقيقية،
-     وتجميع rag_context، واستخلاص policy_context للمعايير الرقمية المدعومة في المسار الهجين،
-     ثم توليد الإجابة المقيدة بالنصوص عبر get_llm("rag").
+     وتجميع rag_context، واستخلاص policy_context للمعايير الرقمية المدعومة
+     في المسار الهجين، ثم توليد الإجابة المقيدة بالنصوص عبر get_llm("rag").
 """
 
-import os
 import re
 import time
 from typing import Any
 
 from app.agents.state import AgentState
 from app.core.config import get_settings
+from app.core.embeddings import get_embeddings
 from app.core.logging import logger
-from app.core.qdrant import (
-    QDRANT_POLICIES_COLLECTION,
-    get_embeddings,
-    get_qdrant_client,
-)
 from app.llm.prompts.rag_answering import (
     PROMPT_VERSION,
     REFUSAL_ANSWER,
@@ -33,13 +29,12 @@ from app.llm.prompts.rag_answering import (
 from app.llm.provider import get_llm
 from app.schemas.chat import CitationItem
 from app.services.ingestion.exceptions import (
-    QdrantOperationError,
     TenantIsolationError,
     TenantScopeError,
 )
-from app.services.ingestion.indexer import QdrantDocumentIndex
 from app.services.ingestion.models import SearchHit
 from app.services.ingestion.normalizer import normalize_for_embedding
+from app.services.ingestion.runtime import get_document_index
 from app.services.ingestion.tenant_scope import TenantScope
 
 RAG_AGENT_NAME = "rag_agent"
@@ -67,26 +62,18 @@ def resolve_score_threshold(override: float | None = None) -> float:
             raise ValueError("score_threshold يجب أن يكون بين 0.0 و 1.0")
         return value
 
+    # الإعداد الرسمي أولاً (قابل للتحرير وقت التشغيل عبر بوابة الإعدادات)،
+    # ثم متغير البيئة للتجارب السريعة، ثم الافتراض المعتمد.
     settings = get_settings()
-    for attr in ("rag_score_threshold", "score_threshold"):
-        configured = getattr(settings, attr, None)
-        if configured is not None:
-            try:
-                value = float(configured)
-                if 0.0 <= value <= 1.0:
-                    return value
-            except (TypeError, ValueError):
-                pass
-
-    env_raw = os.getenv("RAG_SCORE_THRESHOLD", "").strip()
-    if env_raw:
-        try:
-            value = float(env_raw)
-            if 0.0 <= value <= 1.0:
-                return value
-            logger.warning("قيمة RAG_SCORE_THRESHOLD خارج النطاق [0, 1]: %s", env_raw)
-        except ValueError:
-            logger.warning("قيمة RAG_SCORE_THRESHOLD غير رقمية: %s", env_raw)
+    try:
+        configured = float(settings.rag_score_threshold)
+        if 0.0 <= configured <= 1.0:
+            return configured
+        logger.warning(
+            "قيمة RAG_SCORE_THRESHOLD خارج النطاق [0, 1]: %s", configured
+        )
+    except (TypeError, ValueError):
+        logger.warning("قيمة RAG_SCORE_THRESHOLD غير رقمية: %s", settings.rag_score_threshold)
 
     return DEFAULT_SCORE_THRESHOLD
 
@@ -123,7 +110,7 @@ def _refusal_result(
 
 
 def _hit_to_citation(hit: SearchHit) -> dict[str, Any] | None:
-    """تحويل نتيجة بحث Qdrant حقيقية إلى قاموس مطابق لعقد CitationItem."""
+    """تحويل نتيجة بحث موثقة إلى قاموس مطابق لعقد CitationItem."""
     payload = hit.payload or {}
     excerpt = str(
         payload.get("content")
@@ -232,34 +219,6 @@ def extract_policy_context(
     return " | ".join(selected)
 
 
-class _QdrantQueryCompat:
-    """مواءم خفيف لدعم إصدارات qdrant-client الأقدم من 1.10 التي تفتقر إلى query_points."""
-
-    def __init__(self, client: Any) -> None:
-        self._client = client
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._client, name)
-
-    def query_points(
-        self,
-        *,
-        collection_name: str,
-        query: list[float],
-        query_filter: Any = None,
-        limit: int = 5,
-        with_payload: bool = True,
-    ) -> Any:
-        points = self._client.search(
-            collection_name=collection_name,
-            query_vector=query,
-            query_filter=query_filter,
-            limit=limit,
-            with_payload=with_payload,
-        )
-        return type("_QueryResponse", (), {"points": points})()
-
-
 def _retrieve_policy_hits(
     scope: TenantScope,
     normalized_question: str,
@@ -267,31 +226,16 @@ def _retrieve_policy_hits(
     top_k: int,
     score_threshold: float,
 ) -> tuple[list[SearchHit], str | None]:
-    """تضمين السؤال والبحث في Qdrant ضمن نطاق المؤسسة وتطبيق العتبة."""
+    """تضمين السؤال والبحث في pgvector ضمن نطاق المؤسسة وتطبيق العتبة."""
     settings = get_settings()
     vectors = get_embeddings([normalized_question])
     if len(vectors) != 1 or len(vectors[0]) != settings.embedding_dimensions:
         raise ValueError("أبعاد متجه تضمين السؤال لا تطابق الإعداد المعتمد")
 
-    client = get_qdrant_client()
-    try:
-        exists = client.collection_exists(QDRANT_POLICIES_COLLECTION)
-    except Exception as exc:  # noqa: BLE001 — توحيد حد اتصال Qdrant
-        raise QdrantOperationError("تعذر فحص مجموعة اللوائح في Qdrant") from exc
+    index = get_document_index()
+    if not index.has_schema():
+        return [], "index_missing"
 
-    if not exists:
-        return [], "collection_missing"
-
-    compatible_client = (
-        client
-        if hasattr(client, "query_points")
-        else _QdrantQueryCompat(client)
-    )
-    index = QdrantDocumentIndex(
-        compatible_client,
-        dimensions=settings.embedding_dimensions,
-        collection_name=QDRANT_POLICIES_COLLECTION,
-    )
     hits = index.search(scope, vectors[0], top_k=top_k)
     qualified = [hit for hit in hits if float(hit.score) >= score_threshold]
     qualified.sort(key=lambda hit: float(hit.score), reverse=True)
@@ -349,7 +293,7 @@ def rag_agent_node(
             status="failed",
             error="tenant_isolation_violation",
         )
-    except Exception as exc:  # noqa: BLE001 — صمود مسار المحادثة عند غياب Qdrant أو التضمين
+    except Exception as exc:  # noqa: BLE001 — صمود مسار المحادثة عند غياب القاعدة أو التضمين
         logger.warning("تعذر تنفيذ استرجاع RAG: %s", type(exc).__name__)
         return _refusal_result(
             started,
@@ -358,10 +302,10 @@ def rag_agent_node(
             error="retrieval_unavailable",
         )
 
-    if retrieval_status == "collection_missing":
+    if retrieval_status == "index_missing":
         return _refusal_result(
             started,
-            note=f"مجموعة {QDRANT_POLICIES_COLLECTION} غير موجودة بعد — امتناع آمن",
+            note="فهرس المستندات (pgvector) غير مُجهز بعد — امتناع آمن",
         )
 
     citations: list[dict[str, Any]] = []

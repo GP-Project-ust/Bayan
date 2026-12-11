@@ -1,4 +1,4 @@
-"""مخزن حالة الفهرسة الاختياري: PostgreSQL للمرجع، لا لمتجهات المستندات."""
+"""مخزن حالة الفهرسة في PostgreSQL: المرجع ومتجهات المستندات في القاعدة نفسها."""
 
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS bayan_ingestion.document_chunks (
     end_offset INTEGER NOT NULL,
     source_reference TEXT NOT NULL,
     page_number INTEGER,
-    qdrant_point_id TEXT NOT NULL,
+    point_id TEXT NOT NULL,
     point_identity_sha256 TEXT NOT NULL,
     UNIQUE (version_id, chunk_no)
 );
@@ -92,11 +92,14 @@ class PostgresIngestionRepository:
     """تنفيذ IngestionRepository من DATABASE_URL، دون DDL تلقائي أو تغيير الافتراضي.
 
     يستدعي المُشغّل ``initialize_schema()`` صراحةً على قاعدة المنصة المخصصة قبل
-    حقن المستودع. عمليات كل مستند ذرية داخل PostgreSQL؛ تبقى Qdrant خارج معاملته.
+    حقن المستودع. عمليات كل مستند ذرية داخل PostgreSQL؛
+    نقاط المتجهات عبر فهرس pgvector في اتصال مستقل.
     """
 
-    def __init__(self) -> None:
-        scheme, _, rest = get_settings().database_url.partition("://")
+    def __init__(self, dsn: str | None = None) -> None:
+        """‎``dsn`` يضبط صراحةً (اختبارات) أو يُشتق من DATABASE_URL للمنصة."""
+        source = dsn or get_settings().database_url
+        scheme, _, rest = source.partition("://")
         if not rest or scheme not in {"postgres", "postgresql", "postgresql+psycopg"}:
             raise RepositoryError("يتطلب مستودع الفهرسة رابط PostgreSQL للمنصة")
         self._dsn = f"postgresql://{rest}"
@@ -266,7 +269,7 @@ class PostgresIngestionRepository:
             """
             SELECT chunk_id, chunk_no, content, normalized_content, content_hash,
                    embedding_text_hash, section, article_id, start_offset, end_offset,
-                   source_reference, page_number, qdrant_point_id, point_identity_sha256
+                   source_reference, page_number, point_id, point_identity_sha256
             FROM bayan_ingestion.document_chunks WHERE version_id = %s ORDER BY chunk_no
             """,
             (row["version_id"],),
@@ -284,7 +287,7 @@ class PostgresIngestionRepository:
                 INSERT INTO bayan_ingestion.document_chunks (
                     chunk_id, version_id, chunk_no, content, normalized_content, content_hash,
                     embedding_text_hash, section, article_id, start_offset, end_offset,
-                    source_reference, page_number, qdrant_point_id, point_identity_sha256
+                    source_reference, page_number, point_id, point_identity_sha256
                 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 [
@@ -292,7 +295,7 @@ class PostgresIngestionRepository:
                         c.chunk_id, state.version_id, c.chunk_no, c.content, c.normalized_content,
                         c.content_hash, c.embedding_text_hash, c.section, c.article_id,
                         c.start_offset, c.end_offset, c.source_reference, c.page_number,
-                        c.qdrant_point_id, c.point_identity_sha256,
+                        c.point_id, c.point_identity_sha256,
                     )
                     for c in state.chunks
                 ],
