@@ -46,19 +46,19 @@ class EmbeddingError(IngestionError):
 
 
 class VectorDimensionError(EmbeddingError):
-    """أبعاد متجه لا تطابق إعداد المجموعة."""
+    """أبعاد متجه لا تطابق إعداد الفهرس."""
 
 
-class QdrantOperationError(IngestionError):
-    """فشل اتصال أو كتابة أو قراءة من Qdrant."""
+class VectorStoreError(IngestionError):
+    """فشل اتصال أو كتابة أو قراءة من مخزن المتجهات (pgvector)."""
 
 
-class CollectionConfigurationError(QdrantOperationError):
-    """مجموعة موجودة بإعدادات أبعاد أو مسافة غير متوافقة."""
+class CollectionConfigurationError(VectorStoreError):
+    """جدول المتجهات موجود بإعدادات أبعاد أو مسافة غير متوافقة."""
 
 
-class IndexVerificationError(QdrantOperationError):
-    """لم يمكن إثبات اكتمال الكتابة في Qdrant."""
+class IndexVerificationError(VectorStoreError):
+    """لم يمكن إثبات اكتمال الكتابة في مخزن المتجهات."""
 
 
 class RepositoryError(IngestionError):

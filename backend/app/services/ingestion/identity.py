@@ -1,7 +1,7 @@
 """اشتقاق الهويات الحتمية لخط المستندات من SHA-256.
 
 كل دالة تستخدم نطاقاً وإصداراً صريحين حتى لا تُعاد دلالة بصمة واحدة بين
-هوية الملف والمستند والإصدار والمقطع ونقطة Qdrant.
+هوية الملف والمستند والإصدار والمقطع ونقطة المتجهات.
 """
 
 import hashlib
@@ -90,14 +90,14 @@ def indexing_identity(
 
 
 def point_identity(chunk_id: str, embedding_fingerprint: str) -> tuple[str, str]:
-    """إرجاع (SHA-256 الكامل، UUID صالح) لنقطة Qdrant.
+    """إرجاع (SHA-256 الكامل، UUID صالح) لنقطة المتجهات.
 
     تُشتق بايتات UUID من أول 128 بت من SHA-256، ثم تضبط بتات نسخة UUID 5
     ومتغير RFC 4122. لا يُستخدم UUID وحده كمرجع؛ تحفظ البصمة الكاملة في
     الحمولة والمخزن المرجعي.
     """
 
-    digest = canonical_sha256("qdrant-point", chunk_id, embedding_fingerprint)
+    digest = canonical_sha256("document-point", chunk_id, embedding_fingerprint)
     point_uuid = uuid.UUID(bytes=bytes.fromhex(digest)[:16], version=5)
     return digest, str(point_uuid)
 

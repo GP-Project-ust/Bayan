@@ -57,7 +57,7 @@ class DocumentChunk:
 
 @dataclass(frozen=True, slots=True)
 class StoredChunk:
-    """مرجع مقطع محفوظ في المستودع العلائقي المؤقت."""
+    """مرجع مقطع محفوظ في المستودع العلائقي مع نقطة المتجه المرتبطة به."""
 
     chunk_id: str
     chunk_no: int
@@ -71,7 +71,7 @@ class StoredChunk:
     end_offset: int
     source_reference: str
     page_number: int | None
-    qdrant_point_id: str
+    point_id: str
     point_identity_sha256: str
 
 
@@ -129,7 +129,7 @@ class DocumentSummary:
 
 @dataclass(frozen=True, slots=True)
 class IndexedPoint:
-    """نقطة مكتملة جاهزة للرفع إلى Qdrant."""
+    """نقطة مكتملة جاهزة للكتابة في مخزن متجهات pgvector."""
 
     point_id: str
     point_identity_sha256: str

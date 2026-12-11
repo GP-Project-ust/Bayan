@@ -1,5 +1,8 @@
 """اختبارات وكيل الاسترجاع الموثق ومنع الهلوسة (RAG Agent) — Issue #48.
 
+النسخة الحالية تعمل فوق فهرس pgvector الحقيقي (ADR-008) مع مستودع مرجعي
+في PostgreSQL، فتصبح اختبارات العزل والعبث قياسات فعلية على القاعدة.
+
 التغطية:
   1. اختبارات القبول الرسمية الثلاثة:
      - سؤال له نص داعم ← إجابة موثقة + citations مطابقة لعقد CitationItem
@@ -12,7 +15,7 @@
      - سلامة الحقول الاختيارية (section / page / score) وحصر score في [0, 1]
      - استخلاص policy_context للمعايير الرقمية المدعومة فقط وتركه فارغاً بلا أرقام
      - عدم تكرار عناصر القوائم الإلحاقية (rag_context / citations / agent_trace)
-     - صمود العقدة عند تعذر Qdrant أو غياب المجموعة، وعند رفض LLM صراحةً
+     - صمود العقدة عند تعذر القاعدة، وعند رفض LLM صراحةً
 """
 
 from pathlib import Path
@@ -24,7 +27,6 @@ from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langgraph.graph import END, START, StateGraph
 from pydantic import Field
-from qdrant_client import QdrantClient
 
 from app.agents import rag_agent
 from app.agents.rag_agent import (
@@ -45,11 +47,10 @@ from app.llm.prompts.rag_answering import (
 from app.schemas.chat import ChatResponse, CitationItem
 from app.services.ingestion.chunker import ArabicDocumentChunker, ChunkingConfig
 from app.services.ingestion.embedder import EmbeddingConfig, OfficialEmbeddingService
-from app.services.ingestion.indexer import QdrantDocumentIndex
 from app.services.ingestion.loader import TxtDocumentLoader
 from app.services.ingestion.models import SearchHit
+from app.services.ingestion.pgvector_index import PgVectorDocumentIndex
 from app.services.ingestion.pipeline import DocumentIngestionPipeline
-from app.services.ingestion.repository import InMemoryIngestionRepository
 from app.services.ingestion.tenant_scope import TenantScope
 
 TENANT_A = "جامعة العلوم والتكنولوجيا"
@@ -134,8 +135,8 @@ def _write_policy_doc(
     return path
 
 
-def _build_in_memory_index(tmp_path: Path, docs: list[dict[str, str]]) -> QdrantClient:
-    """فهرسة مستندات اختبارية في QdrantClient(':memory:') عبر خط الفهرسة الرسمي."""
+def _build_pg_index(pg_dsn: str, repository, tmp_path: Path, docs: list[dict[str, str]]):
+    """فهرسة مستندات اختبارية في pgvector عبر خط الفهرسة الرسمي."""
     for idx, doc in enumerate(docs):
         _write_policy_doc(
             tmp_path,
@@ -146,7 +147,7 @@ def _build_in_memory_index(tmp_path: Path, docs: list[dict[str, str]]) -> Qdrant
             classification=doc.get("classification", "عام"),
         )
 
-    client = QdrantClient(":memory:")
+    index = PgVectorDocumentIndex(pg_dsn, dimensions=DIMENSIONS, max_retries=0)
     embedder = OfficialEmbeddingService(
         config=EmbeddingConfig(
             provider="mock",
@@ -161,20 +162,20 @@ def _build_in_memory_index(tmp_path: Path, docs: list[dict[str, str]]) -> Qdrant
         loader=TxtDocumentLoader(),
         chunker=ArabicDocumentChunker(ChunkingConfig(chunk_size=600, overlap=64)),
         embedder=embedder,
-        index=QdrantDocumentIndex(client, dimensions=DIMENSIONS, max_retries=0),
-        repository=InMemoryIngestionRepository(),
+        index=index,
+        repository=repository,
     )
     pipeline.sync_directory(tmp_path)
-    return client
+    return index
 
 
 def _patch_rag_runtime(
     monkeypatch: pytest.MonkeyPatch,
     *,
-    client: QdrantClient,
+    index,
     llm_model: BaseChatModel | None = None,
 ) -> None:
-    monkeypatch.setattr(rag_agent, "get_qdrant_client", lambda: client)
+    monkeypatch.setattr(rag_agent, "get_document_index", lambda: index)
     monkeypatch.setattr(rag_agent, "get_embeddings", _semantic_test_embeddings)
     if llm_model is not None:
         monkeypatch.setattr(rag_agent, "get_llm", lambda role="rag": llm_model)
@@ -188,9 +189,13 @@ def _patch_rag_runtime(
 def test_rag_answers_supported_question_with_valid_citations(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    pg_dsn,
+    pg_repository,
 ):
     """الحالة 1: سؤال له نص داعم ← جواب موثق وcitations مطابقة لعقد CitationItem."""
-    client = _build_in_memory_index(
+    index = _build_pg_index(
+        pg_dsn,
+        pg_repository,
         tmp_path,
         [
             {
@@ -209,7 +214,7 @@ def test_rag_answers_supported_question_with_valid_citations(
             "وفق لائحة القبول والتسجيل (المادة 13)."
         )
     )
-    _patch_rag_runtime(monkeypatch, client=client, llm_model=recorder)
+    _patch_rag_runtime(monkeypatch, index=index, llm_model=recorder)
 
     result = rag_agent_node(
         {
@@ -244,9 +249,13 @@ def test_rag_answers_supported_question_with_valid_citations(
 def test_rag_refuses_out_of_scope_question_without_calling_llm(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    pg_dsn,
+    pg_repository,
 ):
     """الحالة 2: سؤال خارج النطاق ← امتناع رسمي وcitations فارغة دون استدعاء النموذج."""
-    client = _build_in_memory_index(
+    index = _build_pg_index(
+        pg_dsn,
+        pg_repository,
         tmp_path,
         [
             {
@@ -257,7 +266,7 @@ def test_rag_refuses_out_of_scope_question_without_calling_llm(
         ],
     )
     recorder = _RecordingChatModel(reply="يجب ألا يُستدعى هذا الرد")
-    _patch_rag_runtime(monkeypatch, client=client, llm_model=recorder)
+    _patch_rag_runtime(monkeypatch, index=index, llm_model=recorder)
 
     result = rag_agent_node(
         {
@@ -276,9 +285,13 @@ def test_rag_refuses_out_of_scope_question_without_calling_llm(
 def test_rag_enforces_tenant_and_classification_isolation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    pg_dsn,
+    pg_repository,
 ):
     """الحالة 3: عزل المؤسسات والتصنيف ← لا تسرب من مؤسسة أخرى ولا من تصنيف داخلي."""
-    client = _build_in_memory_index(
+    index = _build_pg_index(
+        pg_dsn,
+        pg_repository,
         tmp_path,
         [
             {
@@ -302,7 +315,7 @@ def test_rag_enforces_tenant_and_classification_isolation(
         ],
     )
     recorder = _RecordingChatModel(reply="نسبة الغياب القصوى 25% وفق اللائحة.")
-    _patch_rag_runtime(monkeypatch, client=client, llm_model=recorder)
+    _patch_rag_runtime(monkeypatch, index=index, llm_model=recorder)
 
     # 1) مؤسسة أ تسأل عن الغياب ← تحصل على وثيقتها العامة فقط دون الوثيقة الداخلية
     res_a = rag_agent_node(
@@ -347,11 +360,11 @@ def test_rag_stops_safely_when_tenant_id_is_missing_or_spoofed(
     monkeypatch: pytest.MonkeyPatch,
 ):
     """غياب tenant_id أو احتواءه على محارف خفية يوقف المسار دون بحث أو LLM."""
-    called = {"qdrant": False, "embed": False, "llm": False}
+    called = {"index": False, "embed": False, "llm": False}
 
-    def _fail_qdrant():
-        called["qdrant"] = True
-        raise AssertionError("يجب ألا يُفتح Qdrant عند غياب المؤسسة")
+    def _fail_index():
+        called["index"] = True
+        raise AssertionError("يجب ألا يُفتح فهرس المستندات عند غياب المؤسسة")
 
     def _fail_embed(_texts):
         called["embed"] = True
@@ -361,7 +374,7 @@ def test_rag_stops_safely_when_tenant_id_is_missing_or_spoofed(
         called["llm"] = True
         raise AssertionError("يجب ألا يُستدعى النموذج عند غياب المؤسسة")
 
-    monkeypatch.setattr(rag_agent, "get_qdrant_client", _fail_qdrant)
+    monkeypatch.setattr(rag_agent, "get_document_index", _fail_index)
     monkeypatch.setattr(rag_agent, "get_embeddings", _fail_embed)
     monkeypatch.setattr(rag_agent, "get_llm", _fail_llm)
 
@@ -375,7 +388,7 @@ def test_rag_stops_safely_when_tenant_id_is_missing_or_spoofed(
         assert result["rag_context"] == []
         assert result["agent_trace"][0]["status"] == "skipped"
 
-    assert called == {"qdrant": False, "embed": False, "llm": False}
+    assert called == {"index": False, "embed": False, "llm": False}
 
 
 def test_rag_refuses_hits_below_configurable_score_threshold(
@@ -383,12 +396,13 @@ def test_rag_refuses_hits_below_configurable_score_threshold(
 ):
     """نتائج دون score_threshold ← امتناع رسمي دون استدعاء النموذج."""
     recorder = _RecordingChatModel(reply="غير مستخدم")
-    monkeypatch.setenv("RAG_SCORE_THRESHOLD", "0.85")
+    # العتبة إعداد رسمي قابل للتحرير وقت التشغيل (ADR-008) — لا متغير بيئة
+    monkeypatch.setattr(get_settings(), "rag_score_threshold", 0.85)
     assert resolve_score_threshold() == pytest.approx(0.85)
 
     class _FakeIndex:
-        def __init__(self, *_args, **_kwargs) -> None:
-            pass
+        def has_schema(self) -> bool:
+            return True
 
         def search(self, scope: TenantScope, query_vector: list[float], *, top_k: int = 5):
             return [
@@ -405,13 +419,8 @@ def test_rag_refuses_hits_below_configurable_score_threshold(
                 )
             ]
 
-    class _FakeClient:
-        def collection_exists(self, _name: str) -> bool:
-            return True
-
-    monkeypatch.setattr(rag_agent, "get_qdrant_client", lambda: _FakeClient())
+    monkeypatch.setattr(rag_agent, "get_document_index", lambda: _FakeIndex())
     monkeypatch.setattr(rag_agent, "get_embeddings", _semantic_test_embeddings)
-    monkeypatch.setattr(rag_agent, "QdrantDocumentIndex", _FakeIndex)
     monkeypatch.setattr(rag_agent, "get_llm", lambda role="rag": recorder)
 
     result = rag_agent_node(
@@ -430,13 +439,16 @@ def test_rag_refuses_hits_below_configurable_score_threshold(
 def test_rag_works_in_deterministic_mock_mode_and_validates_contracts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    pg_dsn,
+    pg_repository,
 ):
     """وضع mock يعمل حتميًا بلا خدمات خارجية وينتج مخرجات صالحة لـ ChatResponse وSSE."""
     monkeypatch.setenv("LLM_PROVIDER", "mock")
-    monkeypatch.setenv("EMBEDDING_PROVIDER", "mock")
     get_settings.cache_clear()
     try:
-        client = _build_in_memory_index(
+        index = _build_pg_index(
+            pg_dsn,
+            pg_repository,
             tmp_path,
             [
                 {
@@ -447,7 +459,7 @@ def test_rag_works_in_deterministic_mock_mode_and_validates_contracts(
             ],
         )
         # نستخدم دالة تضمين الذاكرة المتطابقة لتجاوز عشوائية SHA-256 بين سؤال ونص مختلف
-        _patch_rag_runtime(monkeypatch, client=client, llm_model=None)
+        _patch_rag_runtime(monkeypatch, index=index, llm_model=None)
 
         result = rag_agent_node(
             {
@@ -495,8 +507,8 @@ def test_rag_handles_optional_citation_fields_and_score_clamping(
     recorder = _RecordingChatModel(reply="نص موثق.")
 
     class _FakeIndex:
-        def __init__(self, *_args, **_kwargs) -> None:
-            pass
+        def has_schema(self) -> bool:
+            return True
 
         def search(self, scope: TenantScope, query_vector: list[float], *, top_k: int = 5):
             return [
@@ -526,13 +538,8 @@ def test_rag_handles_optional_citation_fields_and_score_clamping(
                 ),
             ]
 
-    class _FakeClient:
-        def collection_exists(self, _name: str) -> bool:
-            return True
-
-    monkeypatch.setattr(rag_agent, "get_qdrant_client", lambda: _FakeClient())
+    monkeypatch.setattr(rag_agent, "get_document_index", lambda: _FakeIndex())
     monkeypatch.setattr(rag_agent, "get_embeddings", _semantic_test_embeddings)
-    monkeypatch.setattr(rag_agent, "QdrantDocumentIndex", _FakeIndex)
     monkeypatch.setattr(rag_agent, "get_llm", lambda role="rag": recorder)
 
     result = rag_agent_node(
@@ -587,9 +594,13 @@ def test_extract_policy_context_grounded_only():
 def test_rag_respects_additive_reducers_without_duplicating_prior_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    pg_dsn,
+    pg_repository,
 ):
     """لا تُكرر rag_agent_node عناصر rag_context أو citations أو agent_trace السابقة."""
-    client = _build_in_memory_index(
+    index = _build_pg_index(
+        pg_dsn,
+        pg_repository,
         tmp_path,
         [
             {
@@ -600,7 +611,7 @@ def test_rag_respects_additive_reducers_without_duplicating_prior_state(
         ],
     )
     recorder = _RecordingChatModel(reply="مكافأة التفوق 30%.")
-    _patch_rag_runtime(monkeypatch, client=client, llm_model=recorder)
+    _patch_rag_runtime(monkeypatch, index=index, llm_model=recorder)
 
     def _seed_node(_state: AgentState) -> dict:
         return {
@@ -643,40 +654,49 @@ def test_rag_respects_additive_reducers_without_duplicating_prior_state(
     assert [t["agent"] for t in final_state["agent_trace"]] == ["supervisor", "rag_agent"]
 
 
-def test_rag_fails_closed_when_qdrant_returns_cross_tenant_hit(
+def test_rag_fails_closed_when_point_row_is_tampered_cross_tenant(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    pg_dsn,
+    pg_repository,
 ):
-    """حتى لو أعاد Qdrant نقطة لمؤسسة أخرى، ترفض الطبقة النتيجة بصرامة."""
+    """العبث بصف النقطة (تغيير مستأجره) يفصله الوصل المرجعي ← لا تسريب أبداً.
+
+    في pgvector لا يمكن للنقطة أن تعود من بحث مؤسسة أخرى: فلتر المستأجر داخل
+    SQL والوصل مع جدول المستندات يجعلان أي تلاعب يسقط الصف بصمت (fail closed)
+    بدل تسريب محتوى مؤسسة أخرى.
+    """
+    import psycopg
+    from psycopg.rows import dict_row
+
+    index = _build_pg_index(
+        pg_dsn,
+        pg_repository,
+        tmp_path,
+        [
+            {
+                "tenant": TENANT_A,
+                "title": "لائحة القبول",
+                "body": "المادة 13: مكافأة التفوق 30% للطلبة المتفوقين.",
+            }
+        ],
+    )
     recorder = _RecordingChatModel(reply="يجب ألا يُستدعى")
 
-    class _MaliciousClient:
-        def collection_exists(self, _name: str) -> bool:
-            return True
+    # تسريب مقصود: تحويل نقاط المؤسسة أ لتبدو تابعة للمؤسسة ب
+    with psycopg.connect(pg_dsn, row_factory=dict_row) as connection:
+        connection.execute(
+            "UPDATE bayan_ingestion.document_points SET tenant_id = %s", (TENANT_B,)
+        )
+        connection.commit()
 
-        def query_points(self, **_kwargs):
-            class _Point:
-                id = "evil-1"
-                score = 0.99
-                payload = {
-                    "tenant_id": TENANT_B,  # تسرب مقصود لاختبار الدفاع المتعمق
-                    "security_level": "عام",
-                    "document_id": "doc-evil",
-                    "title": "لائحة مسربة",
-                    "content": "بيانات مؤسسة أخرى.",
-                }
-
-            class _Resp:
-                points = [_Point()]
-
-            return _Resp()
-
-    monkeypatch.setattr(rag_agent, "get_qdrant_client", lambda: _MaliciousClient())
+    monkeypatch.setattr(rag_agent, "get_document_index", lambda: index)
     monkeypatch.setattr(rag_agent, "get_embeddings", _semantic_test_embeddings)
     monkeypatch.setattr(rag_agent, "get_llm", lambda role="rag": recorder)
 
     result = rag_agent_node(
         {
-            "question": "ما شروط الترقية؟",
+            "question": "ما مكافأة التفوق؟",
             "tenant_id": TENANT_A,
         }
     )
@@ -684,21 +704,21 @@ def test_rag_fails_closed_when_qdrant_returns_cross_tenant_hit(
     assert result["answer"] == REFUSAL_ANSWER
     assert result["citations"] == []
     assert result["rag_context"] == []
-    assert result["agent_trace"][0]["status"] == "failed"
-    assert result["error"] == "tenant_isolation_violation"
     assert recorder.calls == []
 
 
-def test_rag_handles_qdrant_unavailable_and_llm_refusal_gracefully(
+def test_rag_handles_database_unavailable_and_llm_refusal_gracefully(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    pg_dsn,
+    pg_repository,
 ):
-    """تعذر Qdrant أو رفض النموذج الصريح لا يكسر التدفق ولا يُنتج استشهادات مضللة."""
-    # 1) تعذر Qdrant
+    """تعذر القاعدة أو رفض النموذج الصريح لا يكسر التدفق ولا يُنتج استشهادات مضللة."""
+    # 1) تعذر قاعدة المنصة (فهرس المتجهات)
     monkeypatch.setattr(
         rag_agent,
-        "get_qdrant_client",
-        lambda: (_ for _ in ()).throw(ConnectionError("Qdrant offline")),
+        "get_document_index",
+        lambda: (_ for _ in ()).throw(ConnectionError("database offline")),
     )
     monkeypatch.setattr(rag_agent, "get_embeddings", _semantic_test_embeddings)
 
@@ -709,7 +729,9 @@ def test_rag_handles_qdrant_unavailable_and_llm_refusal_gracefully(
     assert down_res["error"] == "retrieval_unavailable"
 
     # 2) النموذج يرفض الإجابة لعدم كفاية الدليل رغم تجاوز عتبة التشابه
-    client = _build_in_memory_index(
+    index = _build_pg_index(
+        pg_dsn,
+        pg_repository,
         tmp_path,
         [
             {
@@ -720,7 +742,7 @@ def test_rag_handles_qdrant_unavailable_and_llm_refusal_gracefully(
         ],
     )
     refusal_llm = _RecordingChatModel(reply=f"{REFUSAL_ANSWER}.")
-    _patch_rag_runtime(monkeypatch, client=client, llm_model=refusal_llm)
+    _patch_rag_runtime(monkeypatch, index=index, llm_model=refusal_llm)
 
     refusal_res = rag_agent_node(
         {
@@ -737,6 +759,8 @@ def test_rag_handles_qdrant_unavailable_and_llm_refusal_gracefully(
 def test_rag_caps_results_at_top_k_five(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    pg_dsn,
+    pg_repository,
 ):
     """التحقق من احترام سقف top_k=5 حتى عند وجود أكثر من 5 مقاطع مطابقة."""
     docs = [
@@ -747,9 +771,9 @@ def test_rag_caps_results_at_top_k_five(
         }
         for i in range(1, 8)
     ]
-    client = _build_in_memory_index(tmp_path, docs)
+    index = _build_pg_index(pg_dsn, pg_repository, tmp_path, docs)
     recorder = _RecordingChatModel(reply="تم استرجاع 5 مصادر كحد أقصى.")
-    _patch_rag_runtime(monkeypatch, client=client, llm_model=recorder)
+    _patch_rag_runtime(monkeypatch, index=index, llm_model=recorder)
 
     result = rag_agent_node(
         {

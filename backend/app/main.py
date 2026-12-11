@@ -16,10 +16,15 @@ from app.core.logging import logger, setup_logging
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """دورة حياة التطبيق — يُستخدم لاحقاً لفتح/إغلاق اتصالات قواعد البيانات."""
+    """دورة حياة التطبيق — تجهيز إعدادات الذكاء الموحّد ثم بدء الخدمة."""
     setup_logging()
     settings = get_settings()
     logger.info("تشغيل %s إصدار %s", settings.app_name, settings.version)
+    # إعدادات الذكاء المحفوظة (ADR-008): تُطبَّق عند الإقلاع فوق إعدادات
+    # البيئة؛ فشل القاعدة لا يعطل التطبيق (فشل مفتوح إلى .env).
+    from app.services.ai_settings import service as ai_settings_service
+
+    ai_settings_service.bootstrap_runtime_settings()
     yield
     logger.info("إيقاف بيان")
 

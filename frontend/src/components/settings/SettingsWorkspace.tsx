@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   ArrowRight,
   CheckCircle2,
+  Cpu,
   History,
   Home,
   Languages,
@@ -19,6 +20,7 @@ import { getApiBaseUrl } from "@/lib/chat/sse-client";
 import { onboardingApi } from "@/lib/onboarding-api";
 import { SMART_ONBOARDING_SETTINGS_ENTRY } from "@/lib/settings-navigation";
 import type { SystemReadinessResponse } from "@/types/onboarding";
+import { AiProviderTab } from "./AiProviderTab";
 import { DocumentsSettingsTab } from "./DocumentsSettingsTab";
 
 const FRONTEND_VERSION = "2.1.0";
@@ -32,7 +34,7 @@ const ONBOARDING_FEATURES = [
 ] as const;
 
 type SettingsVariant = "organization" | "platform";
-type SettingsSection = "general" | "documents";
+type SettingsSection = "general" | "documents" | "ai-provider";
 
 /**
  * شاشة الإعدادات الموحدة: بوابة الدخول الرسمية لشاشات التهيئة الذكية.
@@ -139,6 +141,23 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
           >
             <FileText className="h-4 w-4" aria-hidden="true" />
             <span>المستندات واللوائح</span>
+          </button>
+          <button
+            type="button"
+            id="settings-tab-ai-provider"
+            role="tab"
+            aria-selected={section === "ai-provider"}
+            aria-controls="settings-panel-ai-provider"
+            tabIndex={section === "ai-provider" ? 0 : -1}
+            onClick={() => chooseSection("ai-provider")}
+            className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-colors ${
+              section === "ai-provider"
+                ? "bg-[#EFFBFC] text-[#00636D]"
+                : "text-slate-600 hover:bg-slate-50 hover:text-[#0A2342]"
+            }`}
+          >
+            <Cpu className="h-4 w-4" aria-hidden="true" />
+            <span>مزوّد النموذج</span>
           </button>
         </div>
 
@@ -288,6 +307,15 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
           hidden={section !== "documents"}
         >
           {section === "documents" && <DocumentsSettingsTab />}
+        </section>
+
+        <section
+          id="settings-panel-ai-provider"
+          role="tabpanel"
+          aria-labelledby="settings-tab-ai-provider"
+          hidden={section !== "ai-provider"}
+        >
+          {section === "ai-provider" && <AiProviderTab />}
         </section>
       </div>
     </AppShell>

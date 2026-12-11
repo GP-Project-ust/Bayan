@@ -1,19 +1,22 @@
-"""تركيبات اختبارات الفهرسة المعزولة عن الشبكة."""
+"""تركيبات اختبارات الفهرسة — فوق pgvector حقيقي معزول محلياً (ADR-008).
+
+قاعدة الاختبار: جلسة pgserver واحدة عند توفر الحزمة (تُتخطى اختبارات
+الفهرسة برسالة واضحة حين لا يمكن تشغيل PostgreSQL، وCI يشغّلها فوق
+خدمة pgvector الحية). كل اختبار يبدأ بمخطط نظيف: DROP SCHEMA CASCADE.
+"""
 
 from collections.abc import Callable
-from inspect import signature
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
-from qdrant_client import QdrantClient
 
-from app.core.qdrant import _mock_vector
+from app.core.embeddings import _mock_vector
 from app.services.ingestion.chunker import ArabicDocumentChunker, ChunkingConfig
 from app.services.ingestion.embedder import EmbeddingConfig, OfficialEmbeddingService
-from app.services.ingestion.indexer import QdrantDocumentIndex
 from app.services.ingestion.loader import TxtDocumentLoader
+from app.services.ingestion.pgvector_index import PgVectorDocumentIndex
 from app.services.ingestion.pipeline import DocumentIngestionPipeline
 from app.services.ingestion.repository import InMemoryIngestionRepository
 
@@ -88,13 +91,7 @@ endcmap CMapName currentdict /CMap defineresource pop end end"""
 
 @pytest.fixture()
 def pdf_reader():
-    pdf = pytest.importorskip("pypdf")
-    if not (
-        hasattr(pdf, "apply_configuration")
-        and "xref_stream_maximum_entries" in signature(pdf.PdfReader).parameters
-    ):
-        pytest.skip("يتطلب هذا الاختبار قارئ PDF يدعم حدود الاستخراج")
-    return pdf
+    return pytest.importorskip("pypdf")
 
 
 def write_policy(
@@ -144,7 +141,7 @@ class CountingEmbeddings:
 
 
 def make_pipeline(
-    client: QdrantClient,
+    pg_dsn: str,
     repository: object,
     *,
     embedding_function: Callable[[list[str]], list[list[float]]] | None = None,
@@ -152,7 +149,7 @@ def make_pipeline(
     chunk_size: int = 256,
     overlap: int = 32,
 ) -> DocumentIngestionPipeline:
-    """بناء خط صغير الأبعاد يحافظ على نفس العقود الرسمية."""
+    """بناء خط صغير الأبعاد يحافظ على نفس العقود الرسمية فوق pgvector."""
 
     function = embedding_function or CountingEmbeddings()
     embedder = OfficialEmbeddingService(
@@ -169,19 +166,14 @@ def make_pipeline(
         loader=TxtDocumentLoader(max_file_size_bytes=64 * 1024),
         chunker=ArabicDocumentChunker(ChunkingConfig(chunk_size=chunk_size, overlap=overlap)),
         embedder=embedder,
-        index=QdrantDocumentIndex(
-            client,
+        index=PgVectorDocumentIndex(
+            pg_dsn,
             dimensions=TEST_DIMENSIONS,
             upsert_batch_size=3,
             max_retries=0,
         ),
         repository=repository,
     )
-
-
-@pytest.fixture()
-def memory_client() -> QdrantClient:
-    return QdrantClient(":memory:")
 
 
 @pytest.fixture()

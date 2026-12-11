@@ -127,10 +127,17 @@ class TxtDocumentLoader:
         *,
         scope: TenantScope,
         media_type: str = BINARY_UPLOAD_MEDIA_TYPE,
+        security_level: str = UPLOAD_SECURITY_LEVEL,
     ) -> LoadedDocument:
-        """تحميل متن مرفوع لا يستطيع تعيين مؤسسته أو تصنيفه أو مسار ملف على القرص."""
+        """تحميل متن مرفوع لا يستطيع تعيين مؤسسته أو تصنيفه أو مسار ملف على القرص.
 
-        scope.require_level(UPLOAD_SECURITY_LEVEL)
+        التصنيف يحدده المشغل صراحةً (عام = قابل للاسترجاع في المحادثة،
+        داخلي = مرئي للإدارة فقط) والافتراض الفاشل مغلق عند التصنيف الداخلي.
+        """
+
+        if security_level not in SUPPORTED_SECURITY_LEVELS:
+            raise DocumentMetadataError("تصنيف المستند غير معتمد")
+        scope.require_level(security_level)
         name = unicodedata.normalize("NFC", filename.strip())
         if len(name) > 250 or any(c in "/\\:" or not c.isprintable() for c in name):
             raise DocumentMetadataError("اسم ملف المستند غير صالح")
@@ -153,7 +160,7 @@ class TxtDocumentLoader:
             tenant_id=scope.tenant_id,
             title=title,
             version_no="1.0",
-            security_level=UPLOAD_SECURITY_LEVEL,
+            security_level=security_level,
         )
         return LoadedDocument(
             path=path,

@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from app.core.config import Settings
-from app.core.qdrant import get_embeddings
+from app.core.embeddings import get_embeddings
 from app.services.onboarding.discovery import (
     DiscoveryPipeline,
     PostgresConnectionSettings,

@@ -10,8 +10,10 @@ from app.services.ingestion.exceptions import IngestionError
 from app.services.ingestion.identity import document_identity, version_identity
 from app.services.ingestion.models import IngestionStats
 from app.services.ingestion.pipeline import DocumentIngestionPipeline
-from app.services.ingestion.repository import SQLiteIngestionRepository
-from app.services.ingestion.runtime import DEFAULT_STATE_DB, build_persistent_pipeline
+from app.services.ingestion.runtime import (
+    build_persistent_pipeline,
+    default_state_repository,
+)
 
 DEMO_TENANT = "university-demo"
 DEMO_SOURCE_DIR = Path(__file__).resolve().parents[4] / "database" / "documents_demo"
@@ -60,10 +62,9 @@ def seed_demo_documents(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--state-db", type=Path, default=DEFAULT_STATE_DB)
-    args = parser.parse_args(argv)
+    parser.parse_args(argv)
     try:
-        repository = SQLiteIngestionRepository(args.state_db)
+        repository = default_state_repository()
         totals = seed_demo_documents(build_persistent_pipeline(repository))
     except IngestionError as exc:
         parser.exit(1, f"تعذرت فهرسة لوائح {DEMO_TENANT}: {exc}\n")

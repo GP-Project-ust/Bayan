@@ -2,7 +2,7 @@
 
 هذه الاختبارات تقرأ الملفات الحقيقية وتثبت العقد المقبول في Issue #7:
 خمسة مستندات، خمسة وستون مقطعاً، حمولة كاملة، إعادة تشغيل بلا ازدواج،
-وعزل مستأجرين وتصنيفات مثبت على Qdrant داخل الذاكرة.
+وعزل مستأجرين وتصنيفات مثبت على فهرس pgvector حي (ADR-008).
 """
 
 from collections import Counter
@@ -74,14 +74,14 @@ def _official_files() -> list[Path]:
 
 
 def test_five_official_documents_full_payload_and_idempotent_rerun(
-    memory_client,
-    memory_repository,
+    pg_dsn,
+    pg_repository,
 ):
     files = _official_files()
     embeddings = CountingEmbeddings()
     pipeline = make_pipeline(
-        memory_client,
-        memory_repository,
+        pg_dsn,
+        pg_repository,
         embedding_function=embeddings,
     )
 
@@ -92,19 +92,26 @@ def test_five_official_documents_full_payload_and_idempotent_rerun(
     assert first.skipped_files == 0
     assert embeddings.text_count == 65
 
-    records, _ = memory_client.scroll(
-        pipeline.index.collection_name,
-        limit=200,
-        with_payload=True,
-    )
-    assert len(records) == 65
     loaded = {
         path.name: pipeline.loader.load(path, source_root=DOCUMENTS_DIR) for path in files
     }
     documents_by_id = {document.document_id: document for document in loaded.values()}
+    tenants = sorted({document.metadata.tenant_id for document in loaded.values()})
+
+    # كل النقاط عبر البحث الموثق (top_k=100 يسع كل مستأجر) — الحمولة مشتقة من المرجع
+    records: list[dict] = []
+    for tenant in tenants:
+        records.extend(
+            pipeline.search(
+                TenantScope.trusted_all(tenant),
+                "الطالب الجامعة القبول الرسوم القيد الساعات المادة",
+                top_k=100,
+            )
+        )
+    assert len(records) == 65
     chunk_counts: Counter[str] = Counter()
-    for record in records:
-        payload = record.payload or {}
+    for hit in records:
+        payload = hit.payload or {}
         assert REQUIRED_PAYLOAD_FIELDS <= payload.keys()
         assert payload["indexing_status"] == "ready"
         assert payload["page_number"] is None
@@ -140,7 +147,7 @@ def test_five_official_documents_full_payload_and_idempotent_rerun(
 
     # عزل المؤسسة والتصنيف مأخوذ من الحالة المرجعية لا من أسماء ملفات.
     states = [
-        memory_repository.get(document.metadata.tenant_id, document.document_id)
+        pg_repository.get(document.metadata.tenant_id, document.document_id)
         for document in loaded.values()
     ]
     assert all(state is not None for state in states)

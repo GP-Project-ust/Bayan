@@ -76,6 +76,50 @@ describe("documents-api — الحذف", () => {
   });
 });
 
+describe("documents-api — التصنيف الأمني للرفع", () => {
+  it("يرفق security_level=داخلي في رابط الرفع عند اختيار التصنيف الداخلي", async () => {
+    installSession();
+    const fetchMock = vi.fn().mockResolvedValue(response(201, { ...summary, security_level: "داخلي" }));
+    vi.stubGlobal("fetch", fetchMock);
+    await uploadDocument(new File(["x"], "valid.txt"), "داخلي");
+    const [url] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain(
+      `/upload?${new URLSearchParams({ filename: "valid.txt", security_level: "داخلي" }).toString()}`
+    );
+  });
+  it("يعتمد التصنيف عام افتراضيًا عند عدم تحديد تصنيف", async () => {
+    installSession();
+    const fetchMock = vi.fn().mockResolvedValue(response(201, summary));
+    vi.stubGlobal("fetch", fetchMock);
+    await uploadDocument(new File(["x"], "valid.txt"));
+    const [url] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain(new URLSearchParams({ security_level: "عام" }).toString());
+  });
+});
+
+describe("DocumentsSettingsView — محدد التصنيف الأمني", () => {
+  it("يعرض خياري التصنيف مع «عام» محددًا افتراضيًا", () => {
+    const html = renderToString(<DocumentsSettingsView documents={[summary]} loadState="success" canManage />);
+    expect(html).toContain("التصنيف الأمني");
+    expect(html).toContain("عام (متاح في المحادثة)");
+    expect(html).toContain("داخلي (للإدارة فقط)");
+    expect(html).toMatch(/id="documents-upload-security-public"[^>]*checked=""/);
+    expect(html).not.toMatch(/id="documents-upload-security-internal"[^>]*checked=""/);
+  });
+  it("ينقل التحديد إلى «داخلي» عند اختياره", () => {
+    const html = renderToString(
+      <DocumentsSettingsView documents={[summary]} loadState="success" canManage securityLevel="داخلي" />
+    );
+    expect(html).toMatch(/id="documents-upload-security-internal"[^>]*checked=""/);
+    expect(html).not.toMatch(/id="documents-upload-security-public"[^>]*checked=""/);
+  });
+  it("يعطّل خيارا التصنيف عن غير المصرح لهم", () => {
+    const html = renderToString(<DocumentsSettingsView documents={[summary]} loadState="success" canManage={false} />);
+    expect(html).toMatch(/id="documents-upload-security-public"[^>]*disabled=""/);
+    expect(html).toMatch(/id="documents-upload-security-internal"[^>]*disabled=""/);
+  });
+});
+
 describe("DocumentsSettingsView — العرض والوصول", () => {
   it("يميّز التحميل والخطأ والفراغ الناجح دون مستندات خيالية", () => {
     const loading = renderToString(<DocumentsSettingsView documents={[]} loadState="loading" canManage={false} />);

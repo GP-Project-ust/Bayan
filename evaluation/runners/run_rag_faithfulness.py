@@ -11,8 +11,11 @@
   # وضع CI الحتمي بلا اتصال خارجي (LLM_PROVIDER=mock):
   python evaluation/runners/run_rag_faithfulness.py --mode mock
 
-  # الوضع الحقيقي لإنتاج أرقام الفصل السادس (Ollama / سحابي + Qdrant):
+  # الوضع الحقيقي لإنتاج أرقام الفصل السادس (Ollama / سحابي + pgvector):
   python evaluation/runners/run_rag_faithfulness.py --mode real --output report_ch6.json
+
+  # تجهيز فهرس اللوائح تلقائياً قبل القياس (قاعدة المنصة يجب أن تعمل):
+  python evaluation/runners/run_rag_faithfulness.py --mode real --seed-docs
 
   # تفعيل عتبات القبول الصارمة (بعد دمج وكيل RAG في Sprint 2):
   python evaluation/runners/run_rag_faithfulness.py --mode mock --strict --verbose
@@ -203,18 +206,35 @@ def run_evaluation(
     dataset_path: Path,
     mode: str = "mock",
     verbose: bool = False,
+    *,
+    tenant_id: str = "",
+    seed_docs: bool = False,
 ) -> dict[str, Any]:
     """تشغيل التقييم الكامل وإرجاع الأرقام التفصيلية والملخص."""
     if mode == "mock":
         os.environ["LLM_PROVIDER"] = "mock"
-        os.environ["EMBEDDING_PROVIDER"] = "mock"
 
     try:
         from app.agents.graph import bayan_graph  # noqa: PLC0415
+        from app.core.config import get_settings
     except ImportError as exc:
         print(f"❌ تعذّر استيراد bayan_graph: {exc}")
         print("تأكد من تثبيت الاعتماديات: pip install -r backend/requirements.txt")
         sys.exit(2)
+    # وكيل RAG يمتنع فشلاً مغلقاً بلا مؤسسة (tenant_id) — الحقن هنا إلزامي
+    # وإلا كانت النتيجة دائماً 0% استرجاعاً و100% رفضاً (ثغرة اكتُشفت في المراجعة).
+    settings = get_settings()
+    eval_tenant = tenant_id.strip() or settings.catalog_tenant_id
+
+    if seed_docs:
+        from app.services.ingestion import seed_demo  # noqa: PLC0415
+        from app.services.ingestion.runtime import build_persistent_pipeline
+
+        seed_totals = seed_demo.seed_demo_documents(build_persistent_pipeline())
+        print(
+            "🌱 فُهرست اللوائح التجريبية للمستأجر "
+            f"{seed_demo.DEMO_TENANT}: {seed_totals.as_dict()}"
+        )
 
     direct_rag, traps, hybrid = load_rag_questions(dataset_path)
     in_scope = direct_rag + hybrid
@@ -237,6 +257,7 @@ def run_evaluation(
                 {
                     "question": q["question"],
                     "conversation_id": f"eval-rag-{qid}",
+                    "tenant_id": eval_tenant,
                     "agent_trace": [],
                 }
             )
@@ -363,6 +384,16 @@ def main() -> int:
     parser.add_argument("--min-hit-rate", type=float, default=0.80)
     parser.add_argument("--min-grounding-rate", type=float, default=0.80)
     parser.add_argument("--min-refusal-rate", type=float, default=0.80)
+    parser.add_argument(
+        "--tenant",
+        default="",
+        help="معرّف المؤسسة للتقييم (افتراضاً: CATALOG_TENANT_ID)",
+    )
+    parser.add_argument(
+        "--seed-docs",
+        action="store_true",
+        help="فهرسة اللوائح التجريبية أولاً (يتطلب قاعدة المنصة + pgvector)",
+    )
     parser.add_argument("--verbose", "-v", action="store_true", help="عرض تفاصيل كل سؤال")
     args = parser.parse_args()
 
@@ -370,7 +401,13 @@ def main() -> int:
         print(f"❌ ملف المجموعة غير موجود: {args.dataset}")
         return 2
 
-    report = run_evaluation(args.dataset, mode=args.mode, verbose=args.verbose)
+    report = run_evaluation(
+        args.dataset,
+        mode=args.mode,
+        verbose=args.verbose,
+        tenant_id=args.tenant,
+        seed_docs=args.seed_docs,
+    )
     print_arabic_report(report)
 
     if args.output is not None:

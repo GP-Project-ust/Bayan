@@ -1,11 +1,11 @@
-"""غلاف دفعي متحقق حول مصنع التضمين الرسمي في ADR-005."""
+"""غلاف دفعي متحقق حول مصنع التضمين الموحّد (ADR-008)."""
 
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from app.core.config import get_settings
-from app.core.qdrant import get_embeddings
+from app.core.embeddings import get_embeddings
 from app.services.ingestion.exceptions import EmbeddingError, VectorDimensionError
 from app.services.ingestion.identity import canonical_sha256
 
@@ -37,10 +37,12 @@ class EmbeddingConfig:
 
     @classmethod
     def from_settings(cls, *, batch_size: int = 32, max_retries: int = 1) -> "EmbeddingConfig":
+        # المزوّد الموحّد (ADR-008): LLM_PROVIDER يخدم الدردشة والتضمين معاً،
+        # ونموذج التضمين الفعلي هو القيمة الصريحة أو افتراض المزوّد.
         settings = get_settings()
         return cls(
-            provider=settings.embedding_provider,
-            model=settings.embedding_model,
+            provider=settings.llm_provider.strip().lower(),
+            model=settings.effective_embedding_model,
             dimensions=settings.embedding_dimensions,
             batch_size=batch_size,
             max_retries=max_retries,
@@ -48,7 +50,7 @@ class EmbeddingConfig:
 
 
 class OfficialEmbeddingService:
-    """التضمين حصراً عبر ``app.core.qdrant.get_embeddings`` مع تحقق العقد."""
+    """التضمين حصراً عبر ``app.core.embeddings.get_embeddings`` مع تحقق العقد."""
 
     def __init__(
         self,

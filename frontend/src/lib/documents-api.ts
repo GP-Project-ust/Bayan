@@ -17,6 +17,9 @@ export const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
 export const DOCX_CONTENT_TYPE =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
+/** التصنيف الأمني للرفع — عام متاح في المحادثة، وداخلي للإدارة فقط. */
+export type DocumentSecurityLevel = "عام" | "داخلي";
+
 const DOCUMENT_ID_PATTERN = /^[a-f0-9]{64}$/;
 
 const STATUS_MESSAGES: Record<number, string> = {
@@ -149,10 +152,13 @@ export async function listDocuments(signal?: AbortSignal): Promise<DocumentSumma
   return payload.map(parseDocument);
 }
 
-export async function uploadDocument(file: File): Promise<DocumentSummary> {
+export async function uploadDocument(
+  file: File,
+  securityLevel: DocumentSecurityLevel = "عام"
+): Promise<DocumentSummary> {
   const token = requireToken();
   const { filename, contentType } = validateUploadFile(file);
-  const query = new URLSearchParams({ filename });
+  const query = new URLSearchParams({ filename, security_level: securityLevel });
   const body = await file.arrayBuffer();
   const response = await fetchDocuments(documentsUrl(`/upload?${query.toString()}`), {
     method: "POST",
