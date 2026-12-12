@@ -40,6 +40,7 @@ def _fresh_test_dsn() -> str:
         connection.execute("CREATE EXTENSION IF NOT EXISTS vector")
         connection.execute("DROP SCHEMA IF EXISTS bayan_ingestion CASCADE")
         connection.execute("DROP TABLE IF EXISTS bayan_ai_settings")
+        connection.execute("DROP TABLE IF EXISTS bayan_agent_instructions")
         connection.commit()
     finally:
         connection.close()

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ArrowRight, History, RefreshCw } from "lucide-react";
 
 import { AppShell } from "@/components/layout";
+import { OnboardingAuthGate } from "@/components/onboarding";
 import { onboardingApi } from "@/lib/onboarding-api";
 import { SMART_ONBOARDING_SETTINGS_ENTRY } from "@/lib/settings-navigation";
 import type { OrganizationSummary } from "@/types/onboarding";
@@ -27,6 +28,7 @@ export default function OnboardingHistoryPage() {
   }, []);
 
   return (
+    <OnboardingAuthGate nextPath="/platform/onboarding/history">
     <AppShell mode="admin" layoutClassName="feature-layout" workspaceClassName="feature-workspace">
       <div className="space-y-4 p-6 text-[#0F172A]" dir="rtl">
         <header className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
@@ -107,5 +109,6 @@ export default function OnboardingHistoryPage() {
         </div>
       </div>
     </AppShell>
+    </OnboardingAuthGate>
   );
 }

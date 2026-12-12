@@ -52,12 +52,23 @@ export interface TablePayload {
 }
 
 /**
+ * دور واحد من سياق المحادثة السابق — يُرسل ليفهم المشرف الإحالات والضمائر
+ * متطابق مع backend/app/schemas/chat.py: ChatTurn
+ */
+export interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+/**
  * طلب المحادثة الموجه إلى /api/v1/chat/stream
  * متطابق مع backend/app/schemas/chat.py: ChatRequest
  */
 export interface ChatRequest {
   question: string;
   conversation_id?: string | null;
+  /** آخر أدوار المحادثة السابقة (بحد 10) — لفهم الإحالات والضمائر */
+  history?: ChatTurn[];
 }
 
 /**

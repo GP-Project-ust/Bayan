@@ -11,7 +11,6 @@ type AppShellProps = {
   layoutClassName: string;
   workspaceClassName: string;
   onNewChat?: () => void;
-  onHistory?: (title: string) => void;
   activeChat?: string;
   userLabel?: string;
   renderSidebar?: (props: {
@@ -30,7 +29,7 @@ type AppShellProps = {
  */
 export function AppShell({
   mode, children, layoutClassName, workspaceClassName,
-  onNewChat, onHistory, activeChat, userLabel,
+  onNewChat, activeChat, userLabel,
   renderSidebar,
 }: AppShellProps) {
   const pathname = usePathname();
@@ -114,8 +113,7 @@ export function AppShell({
         <Sidebar
           mode={mode} asideRef={sidebarRef} compact={compact} menuOpen={menuOpen}
           onClose={closeMenu} onNavigate={closeMenu}
-          onNewChat={() => { closeMenu(); onNewChat?.(); }}
-          onHistory={(title) => { closeMenu(); onHistory?.(title); }} activeChat={activeChat}
+          onNewChat={() => { closeMenu(); onNewChat?.(); }} activeChat={activeChat}
         />
       )}
       <main ref={workspaceRef} className={`workspace ${workspaceClassName}`} id="bayan-main-content" tabIndex={-1}>

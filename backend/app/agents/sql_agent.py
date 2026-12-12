@@ -34,6 +34,7 @@ from app.llm.prompts.sql_generation import (
     build_sql_messages,
 )
 from app.llm.provider import get_llm
+from app.services.agent_instructions.service import effective_instructions
 
 SQL_AGENT_NAME = "sql_agent"
 
@@ -266,9 +267,18 @@ def sql_agent_node(state: AgentState) -> dict:
     # 2. تحديد المشاهد المرشحة بمطابقة المفاهيم
     candidate_views = _select_candidate_views(effective_question, catalog)
 
-    # 3. بناء الرسائل التأسيسية
+    # 3. بناء الرسائل التأسيسية — مع توجيهات مدير المنصة إن وُجدت (هندسة الأوامر)
     llm = get_llm("sql")
-    messages = build_sql_messages(effective_question, candidate_views, max_rows=max_rows)
+    try:
+        custom_instructions = effective_instructions(SQL_AGENT_NAME)
+    except Exception:  # noqa: BLE001 — التوجيه الافتراضي يكفي عند أي خلل
+        custom_instructions = ""
+    messages = build_sql_messages(
+        effective_question,
+        candidate_views,
+        max_rows=max_rows,
+        custom_instructions=custom_instructions,
+    )
 
     last_sql = ""
     last_error = ""
