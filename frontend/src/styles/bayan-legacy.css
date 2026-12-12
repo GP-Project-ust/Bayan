@@ -46,15 +46,12 @@ h1,h2,h3,p {margin:0;}
 .history-entry strong{font-size:14px;font-weight:800;}
 .history-entry small{font-size:12px;color:#b7d1e0;}
 .sidebar-campus {height:159px;width:264px;position:absolute;right:32px;bottom:94px;background: url('/assets/campus-sidebar.png') center/contain no-repeat; mix-blend-mode:screen;opacity:.75;pointer-events:none;}
-.proposed-mark {position:absolute;left:47px;right:47px;bottom:22px;height:40px;border:1.2px solid rgba(222,242,255,.72);border-radius:30px;display:flex;justify-content:center;align-items:center;font-size:18px;font-weight:600;color:#fff;}
 /* Header */
 .topbar {height:58px;border-bottom:1px solid rgba(180,196,219,.24);display:flex;align-items:center;justify-content:flex-start;direction:ltr;padding:0 35px;gap:24px;}
 .user-menu {border:0;background:transparent;display:flex;align-items:center;gap:13px; color:var(--ink);direction:ltr;font-weight:800;font-size:15px;padding:0;}
 .user-menu .avatar-circle{display:flex;align-items:center;justify-content:center;background:#e1edfa;width:38px;height:38px;border-radius:50%;}
 .user-menu b{white-space:nowrap;}
 .topbar-split{height:35px;width:1px;background:#ced8e7;}
-.notification-icon{background:transparent;border:0;color:var(--ink);position:relative;padding:4px;}
-.notification-icon i{width:10px;height:10px;border-radius:50%;background:#08bac4;position:absolute;right:1px;top:1px;}
 /* Chat screen */
 .chat-body {min-height:calc(100vh - 58px);display:flex;flex-direction:column;gap:19px;padding:18px 20px 17px;}
 .welcome-card {height:277px;flex:0 0 277px;position:relative;border-radius:18px;background:linear-gradient(165deg,rgba(255,255,255,.99),#f8fbff);box-shadow:var(--shadow);border:1px solid #edf3fa;padding:12px 15px 16px;overflow:hidden;}
@@ -194,11 +191,11 @@ h1,h2,h3,p {margin:0;}
   .stat-card{padding:10px;gap:7px;}.stat-card>div{font-size:11px;}.admin-panel{padding:9px;}
 }
 @media (max-width:1070px){
- .app-sidebar,.admin-layout .app-sidebar{width:240px;flex-basis:240px;padding:16px 10px;}.brand-word{font-size:45px;}.brand-description{font-size:12px;}.proposed-mark{left:20px;right:20px;font-size:15px;}
+ .app-sidebar,.admin-layout .app-sidebar{width:240px;flex-basis:240px;padding:16px 10px;}.brand-word{font-size:45px;}.brand-description{font-size:12px;}
  .welcome-card{height:253px;flex-basis:253px;}.suggestions{top:181px;}.suggest-heading{top:145px;}.welcome-divider{top:128px;}.hero-campus{width:39%;height:137px;}.welcome-description br{display:none;}.welcome-description{max-width:54%;right:25px;top:56px;}.suggestion{font-size:12px;gap:6px;padding:6px;}.suggestion svg{width:20px;}.answer-card{min-height:480px;}.answer-avatar{right:-8px;top:-8px;transform:scale(.75);}.answer-main-row p{font-size:13px;}.export-row{flex-wrap:wrap;}.export-explanation{flex:1 1 100%;}.admin-columns{grid-template-columns:minmax(0,1fr);}.admin-widgets{display:none;}.stat-card>svg{display:none;}.stat-card strong{font-size:19px;}.admin-hero{height:93px;}.admin-hero img{width:30%;}.admin-heading h1{font-size:26px;}
 }
 @media (max-width:730px){
- .app-layout{flex-direction:column;}.app-sidebar,.admin-layout .app-sidebar{width:100%;flex:0 0 auto;min-height:0;height:auto;position:relative;border-radius:0;padding:9px 15px;}.brand-wrap,.admin-layout .app-sidebar .brand-wrap{min-height:65px;}.brand-line{height:40px;}.brand-word{font-size:32px;}.brand-symbol{transform:scale(.70);}.brand-description{font-size:11px;margin-top:0;}.app-sidebar>.sidebar-rule,.app-sidebar>.history-title,.app-sidebar>.history-list,.app-sidebar>.sidebar-campus,.app-sidebar>.proposed-mark{display:none;}.new-chat-button{height:39px;margin-top:6px;}.side-navigation{flex-direction:row;justify-content:center;flex-wrap:wrap;margin-top:8px;gap:3px;}.side-nav-item{font-size:11px;height:32px;padding:2px 7px;gap:5px;}.side-nav-item svg{height:16px;width:16px;flex-basis:16px;}.admin-navigation .side-nav-item{height:32px;}.topbar{height:46px;padding:0 14px;gap:10px;}.user-menu{font-size:12px;}.user-menu .avatar-circle{width:28px;height:28px;}
+ .app-layout{flex-direction:column;}.app-sidebar,.admin-layout .app-sidebar{width:100%;flex:0 0 auto;min-height:0;height:auto;position:relative;border-radius:0;padding:9px 15px;}.brand-wrap,.admin-layout .app-sidebar .brand-wrap{min-height:65px;}.brand-line{height:40px;}.brand-word{font-size:32px;}.brand-symbol{transform:scale(.70);}.brand-description{font-size:11px;margin-top:0;}.app-sidebar>.sidebar-rule,.app-sidebar>.history-title,.app-sidebar>.history-list,.app-sidebar>.sidebar-campus{display:none;}.new-chat-button{height:39px;margin-top:6px;}.side-navigation{flex-direction:row;justify-content:center;flex-wrap:wrap;margin-top:8px;gap:3px;}.side-nav-item{font-size:11px;height:32px;padding:2px 7px;gap:5px;}.side-nav-item svg{height:16px;width:16px;flex-basis:16px;}.admin-navigation .side-nav-item{height:32px;}.topbar{height:46px;padding:0 14px;gap:10px;}.user-menu{font-size:12px;}.user-menu .avatar-circle{width:28px;height:28px;}
  .chat-body{min-height:0;padding:11px;gap:13px;}.welcome-card{height:285px;flex-basis:285px;}.hero-campus{top:40px;left:0;width:49%;height:110px;opacity:.55;}.welcome-heading{right:15px;top:8px;}.welcome-heading h1{font-size:24px;}.welcome-description{right:18px;top:49px;max-width:70%;font-size:11px;}.welcome-divider{top:126px;}.suggest-heading{top:137px;right:14px;font-size:13px;}.suggestions{top:171px;left:10px;right:10px;bottom:10px;grid-template-columns:1fr;gap:5px;}.suggestion{border-radius:10px;justify-content:flex-start;font-size:11px;}.user-question{align-self:stretch;}.question-bubble{min-width:0;max-width:90vw;font-size:13px;}.answer-card{min-height:0;gap:11px;padding:12px;}.answer-main-row{flex-wrap:wrap;}.answer-main-row p{font-size:12px;}.sql-code{font-size:11px;}.sql-content{padding:0 7px 7px;}.sql-code-wrap{padding:8px;}.copy-sql{right:5px;}.sources-box{padding:4px 8px 10px;}.source-line{font-size:11px;}.export-row{flex-direction:column;align-items:stretch;}.export-formats{justify-content:center;}.main-export-button{width:100%;}.composer{margin-top:0;}.admin-main{padding:9px;}.admin-hero{height:86px;}.admin-heading h1{font-size:22px;}.admin-heading p{font-size:10px;max-width:80vw;}.admin-campus-top{opacity:.30;top:10px;}.stats-grid{height:auto;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;}.stat-card{min-height:70px;}.stat-card strong{font-size:17px;}.stat-card strong small{display:none;}.panel-heading h2{font-size:15px;}.panel-heading p{font-size:10px;padding-right:0;}.panel-heading button{font-size:11px;padding:0 6px;}.table-scroller{margin:0 -1px;}.admin-panel{padding:10px;}.admin-primary{gap:11px;}
 }
 @media print {
@@ -257,3 +254,12 @@ h1,h2,h3,p {margin:0;}
 @media(max-width:1400px){.feature-layout-grid{grid-template-columns:165px minmax(0,1fr)}.feature-nav-group a{font-size:11px}.feature-shell{padding:17px}.screen-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:1100px){.feature-layout-grid{grid-template-columns:minmax(0,1fr)}.feature-nav{position:static;max-height:230px;overflow:auto}.feature-nav-group{display:inline-block;vertical-align:top;min-width:160px;margin-bottom:10px}.feature-form{grid-template-columns:1fr}.feature-stats{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:650px){.feature-heading{padding:20px;display:block}.feature-heading h1{font-size:24px}.feature-status{display:inline-flex;margin-top:14px}.feature-shell{padding:11px}.feature-panel{padding:16px}.feature-stats,.feature-detail-cols,.screen-grid{grid-template-columns:1fr}.feature-bar-row{grid-template-columns:110px 1fr 35px}}
+
+/* محادثات حقيقية في الشريط الجانبي — لا قوائم وهمية */
+.history-empty {color:rgba(216,233,244,.75);font-size:12px;line-height:1.8;padding:10px 12px 4px;text-align:center;}
+/* زر تسجيل الخروج في الشريط العلوي (بديل جرس إشعارات بلا خدمة) */
+.topbar-icon-button{background:transparent;border:0;color:var(--ink);padding:4px;display:flex;align-items:center;cursor:pointer;border-radius:8px;}
+.topbar-icon-button:hover{background:rgba(8,186,196,.12);}
+.topbar-icon-button:disabled{opacity:.5;cursor:wait;}
+.topbar-spinner{width:18px;height:18px;border:2px solid rgba(8,186,196,.35);border-top-color:#08bac4;border-radius:50%;animation:topbar-spin .8s linear infinite;display:inline-block;}
+@keyframes topbar-spin{to{transform:rotate(360deg);}}
