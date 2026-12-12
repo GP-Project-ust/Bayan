@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     # التشغيل تُدار من بوابة /api/v1/ai/settings وتُحفظ في bayan_ai_settings.
     llm_provider: str = "mock"
     llm_model: str = "qwen2.5:14b"
+    # سقف توكنات الإخراج لكل نداء محادثة: مزوّدات مثل OpenRouter ترفض الطلب
+    # (402) حين يتضمن النداء سقفاً افتراضياً ضخماً (65536) يتجاوز الرصيد —
+    # والسقف الصريح يحمي أيضاً من التكلفة والهدر أياً كان المزوّد.
+    llm_max_tokens: int = 2048
     # فارغ = الافتراضي الرسمي للمزوّد (PROVIDER_EMBEDDING_DEFAULTS)
     embedding_model: str = ""
     embedding_dimensions: int = 1024
