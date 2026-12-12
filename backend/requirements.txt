@@ -23,6 +23,8 @@ psycopg[binary]>=3.2
 langgraph>=0.2.60
 langchain-core>=0.3
 langchain-ollama>=0.2
+# مزوّد OpenAI المتوافق (يشمل OpenRouter عبر OPENAI_BASE_URL) — يُفعَّل عند LLM_PROVIDER=openai
+langchain-openai>=1.0
 # مزوّد Gemini السحابي — يُفعَّل عند LLM_PROVIDER=gemini للنشر التجريبي المجاني
 langchain-google-genai>=1.0
 
