@@ -40,3 +40,6 @@ evaluation/reports/*.md
 .DS_Store
 Thumbs.db
 *.swp
+
+# ===== أدوات النشر المحلية =====
+.vercel/
