@@ -11,6 +11,7 @@ import type {
   FinalPayload,
   ErrorPayload,
 } from "@/types";
+import { getStoredToken } from "@/lib/auth";
 
 /**
  * استخراج عنوان الـ API الأساسي من متغيرات البيئة مع قيمة افتراضية آمنة
@@ -196,15 +197,19 @@ export async function streamChat(
   const endpoint = `${baseUrl}/api/v1/chat/stream`;
 
   try {
+    // التوكن اختياري: الدردشة عامة، لكن رفعه يضمن هوية المؤسسة الصحيحة
+    const token = getStoredToken();
     const response = await fetch(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Accept: "text/event-stream",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify({
         question: trimmed,
         conversation_id: request.conversation_id || null,
+        history: (request.history ?? []).slice(-10),
       }),
       signal: options?.signal,
     });

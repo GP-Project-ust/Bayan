@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
 import { ChatInterface } from "@/components/chat";
 import "@/styles/chat.css";
@@ -9,5 +10,9 @@ export const metadata: Metadata = {
 };
 
 export default function ChatPage() {
-  return <ChatInterface />;
+  return (
+    <Suspense fallback={null}>
+      <ChatInterface />
+    </Suspense>
+  );
 }

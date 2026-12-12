@@ -3,9 +3,16 @@
 import datetime
 import decimal
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+
+class ChatTurn(BaseModel):
+    """دور واحد من سياق المحادثة السابق — يرسله العميل ليفهم المشرف الإحالات."""
+
+    role: Literal["user", "assistant"] = Field(description="قائل الدور")
+    content: str = Field(min_length=1, max_length=4000, description="نص الدور")
 
 
 class ChatRequest(BaseModel):
@@ -21,6 +28,11 @@ class ChatRequest(BaseModel):
     conversation_id: str | None = Field(
         default=None,
         description="معرّف المحادثة إن كانت متابعة لحوار سابق",
+    )
+    history: list[ChatTurn] = Field(
+        default_factory=list,
+        max_length=10,
+        description="آخر أدوار المحادثة السابقة (بترتيبها) لفهم الإحالات والضمائر",
     )
 
 
