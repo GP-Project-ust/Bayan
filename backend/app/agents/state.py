@@ -14,6 +14,8 @@ class AgentState(TypedDict, total=False):
     الحقول الأساسية:
       question          — سؤال المستخدم العربي (بعد التطبيع العربي لاحقاً)
       conversation_id   — معرّف المحادثة (لربط الذاكرة)
+      history           — سياق المحادثة السابق [{role, content}] — يقرؤه المشرف
+                          لفهم الإحالات والضمائر في الأسئلة التالية
       tenant_id         — معرّف المؤسسة المعتمد لفلترة العروض الذكية وQdrant (Sprint 2)
       route             — قرار الـ Supervisor الحالي: sql_agent / rag_agent / ...
       route_plan        — خطة التوجيه متعددة الخطوات (مثل ["rag_agent", "sql_agent"])
@@ -34,6 +36,7 @@ class AgentState(TypedDict, total=False):
 
     question: str
     conversation_id: str
+    history: list[dict[str, str]]
     tenant_id: str
     route: str
     route_plan: list[str]

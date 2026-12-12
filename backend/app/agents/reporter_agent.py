@@ -14,6 +14,7 @@ from app.agents.state import AgentState
 from app.core.config import get_settings
 from app.core.logging import logger
 from app.llm.provider import get_llm
+from app.services.agent_instructions.service import effective_instructions
 
 REPORTER_AGENT_NAME = "reporter_agent"
 
@@ -110,6 +111,16 @@ def _llm_synthesis(state: AgentState, fallback_answer: str) -> str:
         f"عدد صفوف البيانات: {len(results)} | عينة: {sample_rows}\n"
         f"الإجابة الأولية: {prior_answer}\n"
     )
+    try:
+        custom = effective_instructions(REPORTER_AGENT_NAME).strip()
+    except Exception:  # noqa: BLE001 — التوجيه الافتراضي يكفي عند أي خلل
+        custom = ""
+    if custom:
+        prompt += (
+            "توجيهات خاصة من مدير المنصة (طبّقها ما لم تتعارض مع القواعد الصارمة أعلاه):\n"
+            + custom
+            + "\n"
+        )
     llm = get_llm(REPORTER_AGENT_NAME)
     response = llm.invoke(prompt)
     text = str(response.content if hasattr(response, "content") else response).strip()

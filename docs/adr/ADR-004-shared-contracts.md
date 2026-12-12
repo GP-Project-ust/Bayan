@@ -19,11 +19,12 @@
 |---|---|---|
 | `question` | نقطة الدخول (API) | سؤال المستخدم العربي |
 | `conversation_id` | نقطة الدخول (API) | معرّف المحادثة للذاكرة |
-| `route` | `supervisor` | قرار التوجيه: `sql_agent` / `rag_agent` / `analyst_agent` / `reporter_agent` |
+| `history` | نقطة الدخول (API) | سياق المحادثة السابق `[{role, content}]` — يقرؤه المشرف لفهم الإحالات والضمائر (2026-12، بحد أقصى 10 أدوار من العميل) |
+| `route` | `supervisor` | قرار التوجيه: `sql_agent` / `rag_agent` / `analyst_agent` / `reporter_agent` / `supervisor` (إجابة مباشرة عن استشارة عامة) / `refusal` |
 | `sql_query` | `sql_agent` | الاستعلام المولَّد (بعد التحقق) |
 | `query_results` | `sql_agent` | الصفوف المنفَّذة (قائمة قواميس) |
 | `rag_context` | `rag_agent` (reducer دمج) | المقاطع المسترجعة من Qdrant |
-| `answer` | الوكيل الختامي في المسار | الإجابة النهائية المجمّعة |
+| `answer` | الوكيل الختامي في المسار، أو المشرف نفسه في مسار الإجابة المباشرة | الإجابة النهائية المجمّعة |
 | `agent_trace` | كل وكيل (reducer دمج) | أثر التنفيذ — بنية `AgentTraceEntry` في `app/schemas/chat.py` |
 | `error` | أي وكيل عند الفشل | الخطأ — يشغّل فرع الإصلاح الذاتي |
 
@@ -32,7 +33,7 @@
 كل وكيل دالة عقدة LangGraph موقّعة `(state) -> dict` تُرجع **فقط** الحقول
 التي يملكها من الجدول أعلاه — لا يعيد بناء الحالة كاملة أبدًا:
 
-- **supervisor**: يقرأ `question` (لاحقًا السياق) ← يكتب `route`.
+- **supervisor**: يقرأ `question` و`history` ← يكتب `route`، ويكتب `answer` مباشرةً عند اختياره مسار `supervisor` (الاستشارات العامة: تحيات، هوية، قدرات، شكر).
 - **sql_agent**: يقرأ `question` ← يكتب `sql_query` و`query_results` و`agent_trace` و`error`.
 - **rag_agent**: يقرأ `question` ← يكتب `rag_context` و`agent_trace` و`error`.
 - **analyst_agent**: يقرأ `query_results` ← يكتب `agent_trace` و`error` (لاحقًا `answer`).
