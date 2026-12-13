@@ -3,13 +3,13 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { getHealth } from "@/lib/api";
-import { ORGANIZATION_ROUTES, AUXILIARY_ROUTES } from "@/lib/routes";
+import { ORGANIZATION_ROUTES, AUXILIARY_ROUTES, PLATFORM_ROUTES } from "@/lib/routes";
 import type { ComponentStatus } from "@/types";
 
 const AGENTS = [
   { name: "Supervisor", role: "يحلل السؤال ويوجّه المسار", sprint: "Sprint 3" },
   { name: "وكيل SQL", role: "سؤال عربي ← استعلام آمن فوق Smart Views", sprint: "Sprint 1" },
-  { name: "وكيل RAG", role: "استرجاع اللوائح والسياسات من Qdrant", sprint: "Sprint 2" },
+  { name: "وكيل RAG", role: "استرجاع اللوائح والسياسات من فهرس pgvector الموثّق", sprint: "Sprint 2" },
   { name: "المحلل", role: "تحليل الاتجاهات واختيار الرسوم", sprint: "Sprint 3" },
   { name: "المُعِدّ", role: "تجميع الإجابة العربية النهائية", sprint: "Sprint 3" },
 ];
@@ -103,8 +103,11 @@ export default function HomePage() {
           <Link
             href={AUXILIARY_ROUTES.screens}
             className="rounded-xl bg-gold-500/20 px-4 py-2.5 text-sm font-semibold text-gold-400 border border-gold-500/40 hover:bg-gold-500/30 transition-colors"
+            aria-disabled="true"
+            onClick={(event) => event.preventDefault()}
+            title="تُفتح مع شاشات Sprint القادمة"
           >
-            خريطة الشاشات (42 شاشة)
+            خريطة الشاشات (قريباً)
           </Link>
           <Link
             href={ORGANIZATION_ROUTES.conversations}
@@ -113,10 +116,10 @@ export default function HomePage() {
             سجل المحادثات
           </Link>
           <Link
-            href={ORGANIZATION_ROUTES.dashboard}
+            href={PLATFORM_ROUTES.onboarding}
             className="rounded-xl bg-bayan-800/60 px-4 py-2.5 text-sm text-bayan-200 border border-bayan-700 hover:bg-bayan-700/60 transition-colors"
           >
-            لوحة الإدارة
+            لوحة التهيئة والإدارة
           </Link>
         </div>
       </section>
