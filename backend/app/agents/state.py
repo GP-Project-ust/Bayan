@@ -35,6 +35,9 @@ class AgentState(TypedDict, total=False):
     question: str
     conversation_id: str
     tenant_id: str
+    # مشاهد الكتالوج المسموحة لصاحب الجلسة حصرًا (فتحة الأدوار RBAC — ADR-009):
+    # None يعني كل مشاهد كتالوج المستأجر (سلوك ما قبل نظام الأدوار).
+    allowed_views: list[str]
     route: str
     route_plan: list[str]
     sql_query: str
