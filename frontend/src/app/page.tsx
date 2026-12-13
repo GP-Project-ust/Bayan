@@ -62,7 +62,7 @@ export default function HomePage() {
         </div>
         <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-4">
           {Object.entries(components).length === 0
-            ? ["database", "redis", "qdrant", "ollama"].map((name) => (
+            ? ["database", "university_database", "redis", "pgvector"].map((name) => (
                 <div key={name} className="rounded-xl bg-bayan-950/60 p-3 text-center">
                   <div className="text-sm text-bayan-300">{name}</div>
                   <div className="mt-1 h-2 w-2 animate-pulse rounded-full bg-bayan-600" />
