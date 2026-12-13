@@ -84,7 +84,7 @@ def test_supervisor_llm_structured_routing_and_safe_fallback(monkeypatch):
     assert plan3 == [REFUSAL_ROUTE]
 
 
-def test_golden_hybrid_flow_passes_policy_context_and_streams_both_outputs(monkeypatch):
+def test_golden_hybrid_flow_passes_policy_context_and_streams_both_outputs(monkeypatch, client):
     """المسار الهجين الذهبي: RAG -> SQL -> Reporter يبث citations وtable معاً في SSE."""
     captured_sql_inputs: list[dict] = []
 
@@ -176,7 +176,7 @@ def test_golden_hybrid_flow_passes_policy_context_and_streams_both_outputs(monke
 
     monkeypatch.setattr("app.api.v1.endpoints.stream.bayan_graph", compiled)
 
-    client = TestClient(app)
+    # client: عميل conftest المصادق مسبقاً — المحادثة محمية (ADR-009)
     with client.stream(
         "POST",
         "/api/v1/chat/stream",

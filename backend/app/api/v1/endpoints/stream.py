@@ -15,11 +15,19 @@ from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 
 from app.agents.graph import bayan_graph
-from app.api.v1.endpoints.chat import ChatRequest, _normalize_citations, _resolve_tenant_id
+from app.api.v1.endpoints.chat import (
+    ChatRequest,
+    _enforce_chat_rate_limit,
+    _normalize_citations,
+    _persist_history,
+    _principal_or_401,
+    _resolve_tenant_id,
+)
 from app.core.config import get_settings
 from app.core.events import AgentEndPayload, ErrorPayload, FinalPayload, MetaPayload, sse_event
 from app.core.logging import logger
 from app.schemas.chat import TablePayload
+from app.services.auth.roles import resolve_allowed_views
 
 router = APIRouter()
 
@@ -43,11 +51,17 @@ def _node_payload(node_name: str, node_state: dict) -> AgentEndPayload:
 
 @router.post("/chat/stream")
 def chat_stream(request: ChatRequest, http_request: Request) -> StreamingResponse:
-    """بث إجابة السؤال عبر المخطط — أحداث SSE حسب العقدة المكتملة."""
+    """بث إجابة السؤال عبر المخطط — أحداث SSE وفق العقد (هوية مطلوبة)."""
+    principal = _principal_or_401(http_request)
+    _enforce_chat_rate_limit(http_request)
     settings = get_settings()
     conversation_id = request.conversation_id or str(uuid.uuid4())
     tenant_id = _resolve_tenant_id(http_request)
-    logger.info("بث وارد [%s]: %s", conversation_id[:8], request.question)
+    allowed_views = resolve_allowed_views(principal.roles, principal.allowed_views)
+    logger.info(
+        "بث وارد [%s] من %s: %s",
+        conversation_id[:8], principal.user_id[:11], request.question,
+    )
 
     def event_stream() -> Iterator[str]:
         # 1) الحدث الأول دائماً: meta — هوية الطلب والمزوّد الحالي
@@ -76,6 +90,7 @@ def chat_stream(request: ChatRequest, http_request: Request) -> StreamingRespons
                     "question": request.question,
                     "conversation_id": conversation_id,
                     "tenant_id": tenant_id,
+                    "allowed_views": allowed_views,
                     "agent_trace": [],
                     "citations": [],
                 },
@@ -100,6 +115,11 @@ def chat_stream(request: ChatRequest, http_request: Request) -> StreamingRespons
                 else None
             )
             citations = _normalize_citations(raw_citations)
+            _persist_history(
+                tenant_id=tenant_id, user_id=principal.user_id,
+                conversation_id=conversation_id, question=request.question,
+                answer=answer, agent_route=route, sql_query="",
+            )
             yield sse_event(
                 "final",
                 FinalPayload(

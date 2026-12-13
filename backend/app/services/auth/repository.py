@@ -85,6 +85,9 @@ CREATE TABLE IF NOT EXISTS bay_memberships (
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+-- فتحة الأدوار RBAC (توصية الفصل الثامن): مشاهد العضو المسموحة حصراً
+ALTER TABLE bay_memberships
+    ADD COLUMN IF NOT EXISTS allowed_views JSONB NOT NULL DEFAULT '[]'::jsonb;
 CREATE INDEX IF NOT EXISTS idx_bay_memberships_user ON bay_memberships (user_id);
 CREATE TABLE IF NOT EXISTS bay_sessions (
     session_id TEXT PRIMARY KEY,
@@ -97,6 +100,18 @@ CREATE TABLE IF NOT EXISTS bay_sessions (
     revoked_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_bay_sessions_token ON bay_sessions (token_hash);
+"""
+
+# جدول الأدوار المؤسسية — يُزرع مرة واحدة (idempotent) من تعريفات roles.py
+_ROLES_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS bay_roles (
+    role_key TEXT PRIMARY KEY,
+    label_ar TEXT NOT NULL,
+    description_ar TEXT NOT NULL,
+    permissions JSONB NOT NULL,
+    is_system BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 """
 
 
@@ -130,9 +145,33 @@ class PostgresAuthRepository:
         with self._lock:
             if self._schema_ready:
                 return
+            from app.services.auth.roles import ROLE_DEFINITIONS
+
             with self._connect() as conn:
                 with conn.cursor() as cur:
                     cur.execute(_CREATE_SQL)
+                    cur.execute(_ROLES_TABLE_SQL)
+                    # زرع الأدوار النظامية (idempotent) — التعريف البرمجي مصدر الحقيقة
+                    for role_key, definition in ROLE_DEFINITIONS.items():
+                        cur.execute(
+                            """
+                            INSERT INTO bay_roles
+                                (role_key, label_ar, description_ar, permissions)
+                            VALUES (%s, %s, %s, %s::jsonb)
+                            ON CONFLICT (role_key) DO UPDATE
+                                SET label_ar = EXCLUDED.label_ar,
+                                    description_ar = EXCLUDED.description_ar,
+                                    permissions = EXCLUDED.permissions
+                            """,
+                            (
+                                role_key,
+                                definition["label_ar"],
+                                definition["description_ar"],
+                                __import__("json").dumps(
+                                    definition["permissions"], ensure_ascii=False
+                                ),
+                            ),
+                        )
                 conn.commit()
             self._schema_ready = True
 
@@ -150,7 +189,8 @@ class PostgresAuthRepository:
                 cur.execute(
                     """
                     SELECT u.user_id, u.email, u.display_name, u.password_hash,
-                           u.is_active, m.membership_id, m.tenant_id, m.roles
+                           u.is_active, m.membership_id, m.tenant_id, m.roles,
+                           m.allowed_views
                     FROM bay_users u
                     LEFT JOIN bay_memberships m
                         ON m.user_id = u.user_id AND m.is_active
@@ -172,6 +212,7 @@ class PostgresAuthRepository:
             "membership_id": row[5] or "",
             "tenant_id": row[6] or DEFAULT_TENANT_ID,
             "roles": list(row[7]) if row[7] else [],
+            "allowed_views": list(row[8]) if row[8] else [],
         }
 
     def find_user_by_id(self, user_id: str) -> Optional[dict[str, Any]]:
@@ -181,7 +222,8 @@ class PostgresAuthRepository:
                 cur.execute(
                     """
                     SELECT u.user_id, u.email, u.display_name, u.password_hash,
-                           u.is_active, m.membership_id, m.tenant_id, m.roles
+                           u.is_active, m.membership_id, m.tenant_id, m.roles,
+                           m.allowed_views
                     FROM bay_users u
                     LEFT JOIN bay_memberships m
                         ON m.user_id = u.user_id AND m.is_active
@@ -203,6 +245,7 @@ class PostgresAuthRepository:
             "membership_id": row[5] or "",
             "tenant_id": row[6] or DEFAULT_TENANT_ID,
             "roles": list(row[7]) if row[7] else [],
+            "allowed_views": list(row[8]) if row[8] else [],
         }
 
     def create_user(
@@ -279,7 +322,7 @@ class PostgresAuthRepository:
                     """
                     SELECT s.session_id, s.user_id, s.tenant_id, s.expires_at,
                            u.email, u.display_name, u.is_active,
-                           m.membership_id, m.roles
+                           m.membership_id, m.roles, m.allowed_views
                     FROM bay_sessions s
                     JOIN bay_users u ON u.user_id = s.user_id
                     LEFT JOIN bay_memberships m
@@ -305,6 +348,7 @@ class PostgresAuthRepository:
             "display_name": row[5] or "",
             "membership_id": row[7] or "",
             "roles": list(row[8]) if row[8] else [],
+            "allowed_views": list(row[9]) if row[9] else [],
         }
 
     def touch_session(self, session_id: str) -> None:
@@ -377,6 +421,7 @@ class InMemoryAuthRepository:
                         "membership_id": membership.get("membership_id", ""),
                         "tenant_id": membership.get("tenant_id", DEFAULT_TENANT_ID),
                         "roles": membership.get("roles", []),
+                        "allowed_views": membership.get("allowed_views", []),
                     }
         return None
 
@@ -391,6 +436,7 @@ class InMemoryAuthRepository:
                 "membership_id": membership.get("membership_id", ""),
                 "tenant_id": membership.get("tenant_id", DEFAULT_TENANT_ID),
                 "roles": membership.get("roles", []),
+                "allowed_views": membership.get("allowed_views", []),
             }
 
     def create_user(
@@ -411,6 +457,7 @@ class InMemoryAuthRepository:
                 "user_id": user_id,
                 "tenant_id": tenant_id,
                 "roles": ["platform_admin"],
+                "allowed_views": [],
             }
         return {
             "user_id": user_id,
