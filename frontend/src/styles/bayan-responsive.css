@@ -60,8 +60,6 @@
   .app-sidebar .history-list{flex-direction:column;}
   .app-sidebar .history-entry{min-height:55px;}
   .app-sidebar .sidebar-campus{display:none;}
-  .app-sidebar .proposed-mark{display:flex;position:static;align-items:center;justify-content:center;
-    margin-top:auto;margin-inline:12px;min-height:42px;height:auto;font-size:14px;flex-shrink:0;}
   .bayan-mobile-close {
     display:grid;place-items:center;position:absolute;left:13px;top:13px;width:44px;height:44px;
     border:1px solid #ffffff77;background:#ffffff13;border-radius:11px;color:#fff;z-index:3;
@@ -80,7 +78,7 @@
     padding:0 74px 0 20px;gap:12px;
   }
   .user-menu{min-height:44px;}
-  .notification-icon{min-width:44px;min-height:44px;display:grid;place-items:center;}
+  
   .chat-body {min-height:calc(100dvh - 62px);}
   .admin-main{padding:15px 16px 24px;}
   .admin-hero{height:auto;min-height:98px;}
@@ -273,15 +271,6 @@ body .app-sidebar .side-nav-item.active {
   font-weight: 700 !important;
 }
 
-body .app-sidebar .proposed-mark {
-  border: 1px solid rgba(210, 158, 44, 0.35) !important;
-  background: rgba(210, 158, 44, 0.08) !important;
-  color: #F1CD7A !important;
-  font-size: 13px !important;
-  font-weight: 700 !important;
-  border-radius: 20px !important;
-}
-
 /* Header & TopBar */
 body .topbar {
   background: rgba(255, 255, 255, 0.92) !important;
@@ -301,19 +290,8 @@ body .topbar .user-menu:hover {
   background: var(--bayan-slate-100) !important;
 }
 
-body .topbar .notification-icon {
-  width: 40px !important;
-  height: 40px !important;
-  display: grid !important;
-  place-items: center !important;
-  border-radius: 10px !important;
-  transition: background 0.18s ease;
-  color: var(--bayan-slate-700) !important;
-}
-body .topbar .notification-icon:hover {
-  background: var(--bayan-slate-100) !important;
-  color: var(--bayan-teal-700) !important;
-}
+body .topbar 
+body .topbar 
 
 /* Global Workspace Surfaces */
 body .workspace {

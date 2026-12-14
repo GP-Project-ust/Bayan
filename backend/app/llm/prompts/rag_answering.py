@@ -79,8 +79,12 @@ def _format_excerpts(excerpts: Sequence[dict[str, Any] | str]) -> str:
 def build_rag_messages(
     question: str,
     excerpts: Sequence[dict[str, Any] | str],
+    custom_instructions: str = "",
 ) -> list[dict[str, str]]:
     """بناء رسائل برومبت الإجابة الموثقة لوكيل RAG.
+
+    ``custom_instructions``: توجيهات مدير المنصة من واجهة هندسة الأوامر —
+    تُلحق برسالة النظام ولا تضعف قواعد منع الهلوسة أبداً.
 
     الإرجاع: قائمة رسائل بتنسيق LangChain [{"role": ..., "content": ...}]
     """
@@ -88,6 +92,12 @@ def build_rag_messages(
         raise ValueError("لا يمكن بناء برومبت RAG دون مقاطع مرجعية مؤهلة")
 
     system_msg = _SYSTEM_TEMPLATE.format(refusal_answer=REFUSAL_ANSWER)
+    guidance = (custom_instructions or "").strip()
+    if guidance:
+        system_msg += (
+            "\n\nتوجيهات خاصة من مدير المنصة (طبّقها ما لم تتعارض مع القواعد الصارمة أعلاه):\n"
+            + guidance
+        )
     user_msg = _USER_TEMPLATE.format(
         question=_sanitize_xml_text(question),
         excerpts_block=_format_excerpts(excerpts),

@@ -83,8 +83,12 @@ def build_sql_messages(
     question: str,
     catalog: list[CatalogEntry],
     max_rows: int = 1000,
+    custom_instructions: str = "",
 ) -> list[dict]:
     """بناء رسائل برومبت توليد SQL للمحاولة الأولى.
+
+    ``custom_instructions``: توجيهات مدير المنصة من واجهة هندسة الأوامر —
+    تُلحق برسالة النظام ولا تلغي القواعد الصارمة أبداً.
 
     الإرجاع: قائمة رسائل بتنسيق LangChain [{"role": ..., "content": ...}]
     """
@@ -93,6 +97,12 @@ def build_sql_messages(
         catalog_schema=schema,
         max_rows=max_rows,
     )
+    guidance = (custom_instructions or "").strip()
+    if guidance:
+        system_msg += (
+            "\n\nتوجيهات خاصة من مدير المنصة (طبّقها ما لم تتعارض مع القواعد الصارمة أعلاه):\n"
+            + guidance
+        )
     user_msg = _USER_TEMPLATE.format(question=question)
     return [
         {"role": "system", "content": system_msg},

@@ -1,15 +1,16 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import type { ChatMessage, MetaPayload, AgentTraceEntry } from "@/types";
 import { streamChat } from "@/lib/chat/sse-client";
+import { clearSession, loadDraft, loadSession, saveDraft, saveSession } from "@/lib/chat/chat-session";
 import {
-  clearSession,
-  loadDraft,
-  loadSession,
-  saveDraft,
-  saveSession,
-} from "@/lib/chat/chat-session";
+  deleteConversation,
+  loadConversation,
+  newConversationId,
+  saveConversation,
+} from "@/lib/chat/chat-history";
 import { ChatLayout } from "@/components/layout";
 import { ChatHeader } from "./ChatHeader";
 import { SessionDetailsDrawer } from "./SessionDetailsDrawer";
@@ -17,7 +18,7 @@ import { UserMessage } from "./UserMessage";
 import { AssistantMessage } from "./AssistantMessage";
 import { ChatInput } from "./ChatInput";
 import { ScrollToLatest } from "./ScrollToLatest";
-import { ListTree, ShieldCheck, Table2 } from "lucide-react";
+import { ShieldCheck, Table2, BookOpenCheck } from "lucide-react";
 
 type Exchange = {
   question?: ChatMessage;
@@ -48,6 +49,14 @@ function groupExchanges(messages: ChatMessage[]): Exchange[] {
   return exchanges;
 }
 
+/** بناء سياق المحادثة السابق (بحد 10 أدوار) لفهم المشرف للإحالات والضمائر. */
+function buildHistoryTurns(messages: ChatMessage[]): { role: "user" | "assistant"; content: string }[] {
+  return messages
+    .filter((message) => message.content.trim().length > 0)
+    .map((message) => ({ role: message.role, content: message.content }))
+    .slice(-10);
+}
+
 export function ChatInterface() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
@@ -59,13 +68,29 @@ export function ChatInterface() {
   const [atBottom, setAtBottom] = useState(true);
   const [hasNewBelow, setHasNewBelow] = useState(false);
 
+  // معرّف المحادثة المحلية (متعددة الجلسات) — ثابت لكل محادثة في المتصفح
+  const localIdRef = useRef<string>(newConversationId());
   const abortControllerRef = useRef<AbortController | null>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
   const startTimeRef = useRef<number>(0);
 
-  // Restore the previous session (transcript, model details, draft) on load.
+  const searchParams = useSearchParams();
+  const requestedConversation = searchParams.get("c");
+
+  // Restore the requested conversation (?c=id) or the previous active session.
   useEffect(() => {
+    if (requestedConversation) {
+      const stored = loadConversation(requestedConversation);
+      if (stored) {
+        localIdRef.current = stored.id;
+        setMessages(stored.messages);
+        setConversationId(stored.conversationId);
+        setMeta(stored.meta);
+        setHydrated(true);
+        return;
+      }
+    }
     const saved = loadSession();
     if (saved) {
       setMessages(saved.messages);
@@ -74,7 +99,7 @@ export function ChatInterface() {
     }
     setInputValue(loadDraft());
     setHydrated(true);
-  }, []);
+  }, [requestedConversation]);
 
   // Mirror the workspace into storage so a reload or a new tab keeps it.
   useEffect(() => {
@@ -84,6 +109,10 @@ export function ChatInterface() {
       return;
     }
     saveSession({ conversationId, meta, messages });
+    // السجل متعدد المحادثات: يُحفظ دائماً عندما توجد رسائل فعلية
+    if (messages.length > 0) {
+      saveConversation(localIdRef.current, { conversationId, meta, messages });
+    }
   }, [hydrated, messages, conversationId, meta]);
 
   useEffect(() => {
@@ -133,6 +162,8 @@ export function ChatInterface() {
     setHasNewBelow(false);
     startTimeRef.current = Date.now();
 
+    const base = baseMessages ?? messages;
+
     const userMessage: ChatMessage = {
       id: `user-${Date.now()}`,
       role: "user",
@@ -150,7 +181,7 @@ export function ChatInterface() {
       agentTrace: [],
     };
 
-    setMessages([...(baseMessages ?? messages), userMessage, initialAssistantMessage]);
+    setMessages([...base, userMessage, initialAssistantMessage]);
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -161,6 +192,8 @@ export function ChatInterface() {
       {
         question: questionText,
         conversation_id: currentConversationId,
+        // سياق المحادثة السابق — ليفهم المشرف الإحالات والضمائر
+        history: buildHistoryTurns(base),
       },
       {
         onMeta: (metaData) => {
@@ -258,7 +291,12 @@ export function ChatInterface() {
     setInputValue("");
     setHasNewBelow(false);
     pinnedRef.current = true;
+    localIdRef.current = newConversationId();
     clearSession();
+    // تنظيف معامل الرابط إن كنا في محادثة مفتوحة (?c=...)
+    if (requestedConversation && typeof window !== "undefined") {
+      window.history.replaceState(null, "", "/chat");
+    }
   };
 
   const lastUserIndex = useMemo(() => {
@@ -294,7 +332,7 @@ export function ChatInterface() {
     <ChatLayout
       variant="main"
       onNewChat={handleNewChat}
-      activeChat={messages.length > 0 ? messages[0].content : undefined}
+      activeChat={localIdRef.current}
     >
       <div className="bayan-chat-page cx-page">
         <ChatHeader
@@ -322,7 +360,7 @@ export function ChatInterface() {
                 <h2>اسأل عن بيانات الجامعة</h2>
                 <p>
                   اكتب سؤالك بالعربية، وسيبنى بيان الاستعلام المناسب على العروض الذكية المعتمدة،
-                  ثم يعرض الإجابة مع النتائج ومسار التنفيذ.
+                  ثم يعرض الإجابة مع النتائج والمصادر.
                 </p>
                 <ul className="cx-caps">
                   <li>
@@ -334,8 +372,8 @@ export function ChatInterface() {
                     جدول نتائج مع استعلام SQL المستخدم
                   </li>
                   <li>
-                    <ListTree size={16} aria-hidden="true" />
-                    أثر تنفيذ لكل وكيل مع الزمن وعدد الصفوف
+                    <BookOpenCheck size={16} aria-hidden="true" />
+                    إجابة موثقة بالمصادر من اللوائح الرسمية
                   </li>
                 </ul>
               </div>

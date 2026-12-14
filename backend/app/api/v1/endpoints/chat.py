@@ -127,6 +127,7 @@ def chat(request: ChatRequest, http_request: Request) -> ChatResponse:
         {
             "question": request.question,
             "conversation_id": conversation_id,
+            "history": [turn.model_dump() for turn in request.history],
             "tenant_id": tenant_id,
             "allowed_views": allowed_views,
             "agent_trace": [],

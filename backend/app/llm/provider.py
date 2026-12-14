@@ -85,6 +85,7 @@ def get_llm(role: str = DEFAULT_ROLE) -> BaseChatModel:
                 return ChatOpenAI(
                     model=settings.llm_model,
                     temperature=ROLE_TEMPERATURES[role],
+                    max_tokens=settings.llm_max_tokens,
                     **({"base_url": base_url} if base_url else {}),
                 )
             from langchain_google_genai import ChatGoogleGenerativeAI

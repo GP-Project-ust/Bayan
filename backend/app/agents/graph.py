@@ -3,6 +3,7 @@
 الهيكل:
     START → supervisor → (توجيه شرطي)
                           ├── refusal       → END
+                          ├── supervisor    → END (إجابة مباشرة عن استشارة عامة)
                           ├── sql_agent     ──► reporter_agent (أو END)
                           ├── rag_agent     ──► sql_agent (هجين) أو reporter_agent (أو END)
                           ├── analyst_agent → END (Sprint 3)
@@ -17,6 +18,7 @@ from app.agents.reporter_agent import reporter_agent_node
 from app.agents.sql_agent import sql_agent_node
 from app.agents.state import AgentState
 from app.agents.supervisor import (
+    DIRECT_ROUTE,
     REFUSAL_ROUTE,
     refusal_node,
     route_from_supervisor,
@@ -63,6 +65,8 @@ def build_graph():
         route_from_supervisor,
         {
             REFUSAL_ROUTE: "refusal",
+            # المشرف أجاب مباشرة عن استشارة عامة — القناة تنتهي هنا
+            DIRECT_ROUTE: END,
             "sql_agent": "sql_agent",
             "rag_agent": "rag_agent",
             "analyst_agent": "analyst_agent",

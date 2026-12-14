@@ -1,13 +1,13 @@
 "use client";
 
-import React, { useState } from "react";
+import { useState } from "react";
 import type { ChatMessage } from "@/types";
 import { ResultsTable } from "./ResultsTable";
 import { CitationsList } from "./CitationsList";
-import { AgentExecutionTrace } from "./AgentExecutionTrace";
 import { StreamingIndicator } from "./StreamingIndicator";
 import { ErrorMessage } from "./ErrorMessage";
 import { SQLCodeBlock } from "./SQLCodeBlock";
+import { AGENT_LABELS, phaseLabelFor } from "./answer-path";
 import { copyText } from "@/lib/chat/clipboard";
 import { formatDuration, formatMessageTime } from "@/lib/chat/format";
 import {
@@ -15,11 +15,10 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
-  Compass,
   Copy,
   RefreshCw,
+  Route,
   Terminal,
-  Users,
 } from "lucide-react";
 
 interface AssistantMessageProps {
@@ -58,11 +57,10 @@ export function AssistantMessage({
   const citations = message.citations || [];
   const hasCitations = citations.length > 0;
   const traces = message.agentTrace || [];
-  const hasTrace = traces.length > 0;
 
+  // استعلام SQL الحقيقي المنفَّذ — شفافية تقنية يتحكم بها المستخدم بنفسه
   const sqlEntry = [...traces].reverse().find((trace) => typeof trace.sql === "string" && trace.sql.trim());
   const sql = sqlEntry?.sql?.trim() || "";
-  const traceCount = traces.length;
 
   const state: AnswerState = message.error
     ? "failed"
@@ -74,6 +72,7 @@ export function AssistantMessage({
 
   const duration = formatDuration(message.durationMs);
   const showActions = state === "done" && (hasContent || hasTable || hasCitations);
+  const lastAgent = message.isStreaming ? traces[traces.length - 1]?.agent : undefined;
 
   const handleCopyAnswer = async () => {
     const ok = await copyText(message.content || "");
@@ -93,7 +92,10 @@ export function AssistantMessage({
       </header>
 
       {message.isStreaming && !hasContent && (
-        <StreamingIndicator startTime={message.timestamp} />
+        <StreamingIndicator
+          startTime={message.timestamp}
+          message={phaseLabelFor(lastAgent)}
+        />
       )}
 
       {state === "stopped" && !hasContent && (
@@ -134,58 +136,41 @@ export function AssistantMessage({
         </div>
       )}
 
-      {(sql || hasTrace) && (
+      {sql && (
         <div className="cx-disclosures">
-          {sql && (
-            <div>
-              <button
-                type="button"
-                className="cx-toggle"
-                onClick={() => setSqlOpen((value) => !value)}
-                aria-expanded={sqlOpen}
-                aria-controls={`cx-sql-${message.id}`}
-              >
-                <Terminal size={15} aria-hidden="true" />
-                <span>استعلام SQL</span>
-                {sqlOpen ? (
-                  <ChevronUp size={16} className="cx-chevron" aria-hidden="true" />
-                ) : (
-                  <ChevronDown size={16} className="cx-chevron" aria-hidden="true" />
-                )}
-              </button>
-              {sqlOpen && (
-                <div id={`cx-sql-${message.id}`} style={{ marginTop: 8 }}>
-                  <SQLCodeBlock sql={sql} />
-                </div>
+          <div>
+            <button
+              type="button"
+              className="cx-toggle"
+              onClick={() => setSqlOpen((value) => !value)}
+              aria-expanded={sqlOpen}
+              aria-controls={`cx-sql-${message.id}`}
+            >
+              <Terminal size={15} aria-hidden="true" />
+              <span>استعلام SQL</span>
+              {sqlOpen ? (
+                <ChevronUp size={16} className="cx-chevron" aria-hidden="true" />
+              ) : (
+                <ChevronDown size={16} className="cx-chevron" aria-hidden="true" />
               )}
-            </div>
-          )}
-
-          {hasTrace && (
-            <AgentExecutionTrace
-              traces={traces}
-              isStreaming={message.isStreaming}
-              defaultExpanded={Boolean(message.isStreaming)}
-            />
-          )}
+            </button>
+            {sqlOpen && (
+              <div id={`cx-sql-${message.id}`} style={{ marginTop: 8 }}>
+                <SQLCodeBlock sql={sql} />
+              </div>
+            )}
+          </div>
         </div>
       )}
 
       {!message.isStreaming && !message.error && (
         <footer className="cx-foot">
-          {message.route && (
-            <span>
-              <Compass size={12} aria-hidden="true" />
-              المسار: <bdi dir="ltr">{message.route}</bdi>
-            </span>
-          )}
           {message.agents && message.agents.length > 0 && (
             <span>
-              <Users size={12} aria-hidden="true" />
-              الوكلاء: <bdi dir="ltr">{message.agents.join(", ")}</bdi>
+              <Route size={12} aria-hidden="true" />
+              اكتمل عبر: {message.agents.map((agent) => AGENT_LABELS[agent] ?? agent).join(" ← ")}
             </span>
           )}
-          {traceCount > 0 && <span>أثر التنفيذ: {traceCount}</span>}
           {duration && (
             <span>
               <Clock size={12} aria-hidden="true" />

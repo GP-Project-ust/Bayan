@@ -28,6 +28,7 @@ from app.llm.prompts.rag_answering import (
 )
 from app.llm.provider import get_llm
 from app.schemas.chat import CitationItem
+from app.services.agent_instructions.service import effective_instructions
 from app.services.ingestion.exceptions import (
     TenantIsolationError,
     TenantScopeError,
@@ -324,7 +325,11 @@ def rag_agent_node(
     policy_context = extract_policy_context(citations, question=question)
 
     try:
-        messages = build_rag_messages(question, citations)
+        try:
+            custom_instructions = effective_instructions(RAG_AGENT_NAME)
+        except Exception:  # noqa: BLE001 — التوجيه الافتراضي يكفي عند أي خلل
+            custom_instructions = ""
+        messages = build_rag_messages(question, citations, custom_instructions=custom_instructions)
         llm = get_llm("rag")
         response = llm.invoke(messages)
         answer_text = str(

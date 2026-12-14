@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
+  Bot,
   CheckCircle2,
   Cpu,
   History,
@@ -21,6 +22,7 @@ import { onboardingApi } from "@/lib/onboarding-api";
 import { SMART_ONBOARDING_SETTINGS_ENTRY } from "@/lib/settings-navigation";
 import type { SystemReadinessResponse } from "@/types/onboarding";
 import { AiProviderTab } from "./AiProviderTab";
+import { AgentInstructionsTab } from "./AgentInstructionsTab";
 import { DocumentsSettingsTab } from "./DocumentsSettingsTab";
 
 const FRONTEND_VERSION = "2.1.0";
@@ -34,7 +36,7 @@ const ONBOARDING_FEATURES = [
 ] as const;
 
 type SettingsVariant = "organization" | "platform";
-type SettingsSection = "general" | "documents" | "ai-provider";
+type SettingsSection = "general" | "documents" | "ai-provider" | "agent-instructions";
 
 /**
  * شاشة الإعدادات الموحدة: بوابة الدخول الرسمية لشاشات التهيئة الذكية.
@@ -158,6 +160,23 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
           >
             <Cpu className="h-4 w-4" aria-hidden="true" />
             <span>مزوّد النموذج</span>
+          </button>
+          <button
+            type="button"
+            id="settings-tab-agent-instructions"
+            role="tab"
+            aria-selected={section === "agent-instructions"}
+            aria-controls="settings-panel-agent-instructions"
+            tabIndex={section === "agent-instructions" ? 0 : -1}
+            onClick={() => chooseSection("agent-instructions")}
+            className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-colors ${
+              section === "agent-instructions"
+                ? "bg-[#EFFBFC] text-[#00636D]"
+                : "text-slate-600 hover:bg-slate-50 hover:text-[#0A2342]"
+            }`}
+          >
+            <Bot className="h-4 w-4" aria-hidden="true" />
+            <span>هندسة أوامر الوكلاء</span>
           </button>
         </div>
 
@@ -316,6 +335,15 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
           hidden={section !== "ai-provider"}
         >
           {section === "ai-provider" && <AiProviderTab />}
+        </section>
+
+        <section
+          id="settings-panel-agent-instructions"
+          role="tabpanel"
+          aria-labelledby="settings-tab-agent-instructions"
+          hidden={section !== "agent-instructions"}
+        >
+          {section === "agent-instructions" && <AgentInstructionsTab />}
         </section>
       </div>
     </AppShell>

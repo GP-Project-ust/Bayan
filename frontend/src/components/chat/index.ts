@@ -1,6 +1,5 @@
 export { ResultsTable } from "./ResultsTable";
 export { SQLCodeBlock } from "./SQLCodeBlock";
-export { AgentExecutionTrace } from "./AgentExecutionTrace";
 export { StreamingIndicator } from "./StreamingIndicator";
 export { ErrorMessage } from "./ErrorMessage";
 export { UserMessage } from "./UserMessage";
@@ -10,3 +9,4 @@ export { ChatHeader } from "./ChatHeader";
 export { SessionDetailsDrawer } from "./SessionDetailsDrawer";
 export { ScrollToLatest } from "./ScrollToLatest";
 export { ChatInterface } from "./ChatInterface";
+export { AGENT_LABELS, agentLabel, phaseLabelFor, pipelineText } from "./answer-path";

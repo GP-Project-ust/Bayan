@@ -9,7 +9,10 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Home, Settings, Clock3, MessageSquare, PlusCircle, GraduationCap, BookOpenCheck, X } from "lucide-react";
+import {
+  Home, BookOpen, Settings, Clock3, MessageSquare, PlusCircle, GraduationCap, BookOpenCheck, X,
+  Sparkles,
+} from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode, type Ref } from "react";
 import { isSettingsTrailRoute } from "@/lib/settings-navigation";
 import { getApiBaseUrl } from "@/lib/chat/sse-client";
@@ -136,21 +139,22 @@ export default function Sidebar({ mode, onNewChat, activeChat, compact=false, me
           <button type="button" className="new-chat-button" onClick={onNewChat}><PlusCircle size={25}/> المحادثة الجديدة</button>
           <nav className="side-navigation">
             <NavigationLink onNavigate={onNavigate} href="/" icon={<Home/>} selected={path === "/"}>الرئيسية</NavigationLink>
-            <NavigationLink onNavigate={onNavigate} href="/conversations" icon={<Clock3/>} selected={path === "/conversations"}>المحادثات السابقة</NavigationLink>
+            <NavigationLink onNavigate={onNavigate} href="/sources" icon={<BookOpen/>} selected={path.startsWith("/sources")}>المصادر والمراجع</NavigationLink>
             <NavigationLink onNavigate={onNavigate} href="/settings" icon={<Settings/>} selected={path === "/settings"}>الإعدادات</NavigationLink>
           </nav>
           <div className="sidebar-rule history-rule" />
+          <Link href="/conversations" className="history-title" onClick={onNavigate} aria-label="فتح سجل المحادثات السابقة"><Clock3 size={24}/> المحادثات السابقة</Link>
           <ServerHistoryList activeChat={activeChat} onNavigate={onNavigate} />
         </>
       ) : (
         <nav className="side-navigation admin-navigation">
           <NavigationLink onNavigate={onNavigate} href="/" icon={<Home/>}>الرئيسية</NavigationLink>
+          <NavigationLink onNavigate={onNavigate} href="/platform/onboarding" icon={<Sparkles/>} selected={path.startsWith("/platform/onboarding")}>مركز التهيئة الذكية</NavigationLink>
           <NavigationLink onNavigate={onNavigate} href="/platform/settings" icon={<Settings/>} selected={isSettingsTrailRoute(path)}>الإعدادات</NavigationLink>
         </nav>
       )}
       {mode === "admin" && <div className="sidebar-rule admin-bottom-rule" />}
       <div className="sidebar-campus" aria-hidden="true" />
-      <div className="proposed-mark">تصميم أولي مقترح</div>
     </aside>
   );
 }

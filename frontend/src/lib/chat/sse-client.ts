@@ -207,6 +207,7 @@ export async function streamChat(
   }
 
   try {
+    // المحادثة محمية (ADR-009): التوكن إلزامي — بلا جلسة يرفض الخادم بـ 401
     const response = await fetch(endpoint, {
       method: "POST",
       headers: {
@@ -217,6 +218,7 @@ export async function streamChat(
       body: JSON.stringify({
         question: trimmed,
         conversation_id: request.conversation_id || null,
+        history: (request.history ?? []).slice(-10),
       }),
       signal: options?.signal,
     });
