@@ -6,6 +6,10 @@ import hashlib
 import re
 from typing import Any, Iterable, Mapping
 
+from app.services.onboarding.discovery.categorical import (
+    CATEGORICAL_INDEXED_VALUES,
+    CATEGORICAL_SEARCHABLE_VALUES,
+)
 from app.services.onboarding.discovery.models import (
     DeclaredRelationshipMetadata,
     DescribedObject,
@@ -234,14 +238,25 @@ class SemanticEntryBuilder:
                 "description_source": col.description_source,
                 "primary_key": col.primary_key,
                 "foreign_key": col.foreign_key,
+                "categorical_values": list(col.categorical_values[:CATEGORICAL_INDEXED_VALUES]),
             }
             for col in obj.columns
         ]
         col_names_text = " ".join(f"{c['name']} {c['label_ar']}" for c in columns_meta)
+        # القيم الفئوية داخل نص المشهد القابل للبحث: «طلاب تعز» يطابق عمود
+        # المدينة بقيمه الفعلية — أول 10 قيم لكل عمود حتى يبقى النص مضغوطاً.
+        categorical_chunks = [
+            " ".join(c["categorical_values"][:10])
+            for c in columns_meta
+            if c["categorical_values"]
+        ]
+        categorical_text = (
+            " | قيم الأعمدة: " + " ".join(categorical_chunks) if categorical_chunks else ""
+        )
         searchable_text = (
             f"{'مشهد' if entry_type == 'view' else 'جدول'}: {obj.schema_qualified_name} "
             f"| {label_ar} | {description_ar} | المفاهيم: {' '.join(concepts)} | "
-            f"الأعمدة: {col_names_text}"
+            f"الأعمدة: {col_names_text}{categorical_text}"
         ).strip()
         metadata_payload: dict[str, Any] = {
             "schema": obj.schema,
@@ -311,10 +326,16 @@ class SemanticEntryBuilder:
             technical_name=col.name,
             label_ar=col.label_ar,
         )
+        categorical_values = tuple(getattr(col, "categorical_values", ()) or ())[
+            :CATEGORICAL_INDEXED_VALUES
+        ]
         searchable_text = (
             f"عمود: {obj.schema_qualified_name}.{col.name} | {col.label_ar} | "
             f"{col.description_ar} | النوع: {col.data_type}"
         ).strip()
+        if categorical_values:
+            values_text = "، ".join(categorical_values[:CATEGORICAL_SEARCHABLE_VALUES])
+            searchable_text = f"{searchable_text} | قيم معروفة: {values_text}"
         metadata_payload: dict[str, Any] = {
             "schema": obj.schema,
             "parent_object": obj.schema_qualified_name,
@@ -327,6 +348,8 @@ class SemanticEntryBuilder:
             "foreign_key": col.foreign_key,
             "nullable": col.nullable,
         }
+        if categorical_values:
+            metadata_payload["categorical_values"] = list(categorical_values)
         validate_safe_semantic_payload(
             searchable_text=searchable_text,
             metadata_payload=metadata_payload,
