@@ -28,6 +28,16 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _valid_session_token(token: str) -> bool:
+    """Reject malformed credentials before hashing or accessing storage."""
+    return (
+        isinstance(token, str)
+        and 0 < len(token) <= 128
+        and token.isascii()
+        and all(c.isalnum() or c in "-_" for c in token)
+    )
+
+
 def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("ascii")).hexdigest()
 
@@ -315,6 +325,8 @@ class PostgresAuthRepository:
         return {"session_id": session_id, "token": token, "expires_at": expires_at}
 
     def find_valid_session(self, token: str) -> Optional[dict[str, Any]]:
+        if not _valid_session_token(token):
+            return None
         self.ensure_schema()
         with self._connect() as conn:
             with conn.cursor() as cur:
@@ -327,7 +339,8 @@ class PostgresAuthRepository:
                     JOIN bay_users u ON u.user_id = s.user_id
                     LEFT JOIN bay_memberships m
                         ON m.user_id = s.user_id AND m.is_active
-                    WHERE s.token_hash = %s
+                    WHERE s.token_hash = %s AND s.revoked_at IS NULL
+                      AND s.expires_at > NOW() AND u.is_active
                     ORDER BY m.created_at
                     LIMIT 1
                     """,
@@ -337,7 +350,7 @@ class PostgresAuthRepository:
         if row is None:
             return None
         expires_at = row[3]
-        if row[6] is not True or (expires_at and _utcnow() > expires_at):
+        if row[6] is not True or expires_at is None or _utcnow() >= expires_at:
             return None
         return {
             "session_id": row[0],
@@ -356,12 +369,17 @@ class PostgresAuthRepository:
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    "UPDATE bay_sessions SET last_seen_at = NOW() WHERE session_id = %s",
+                    """
+                    UPDATE bay_sessions SET last_seen_at = NOW()
+                    WHERE session_id = %s AND revoked_at IS NULL AND expires_at > NOW()
+                    """,
                     (session_id,),
                 )
             conn.commit()
 
     def revoke_session(self, token: str) -> bool:
+        if not _valid_session_token(token):
+            return False
         self.ensure_schema()
         with self._connect() as conn:
             with conn.cursor() as cur:
@@ -489,13 +507,17 @@ class InMemoryAuthRepository:
         return {"session_id": session_id, "token": token, "expires_at": expires_at}
 
     def find_valid_session(self, token: str) -> Optional[dict[str, Any]]:
+        if not _valid_session_token(token):
+            return None
         with self._lock:
             session = self._sessions.get(token)
             if session is None or session["revoked"]:
                 return None
-            if _utcnow() > session["expires_at"]:
+            if _utcnow() >= session["expires_at"]:
                 return None
             user = self._users.get(session["user_id"], {})
+            if user.get("is_active") is not True:
+                return None
             membership = self._memberships.get(session["user_id"], {})
             return {
                 "session_id": session["session_id"],
@@ -512,6 +534,8 @@ class InMemoryAuthRepository:
         return None
 
     def revoke_session(self, token: str) -> bool:
+        if not _valid_session_token(token):
+            return False
         with self._lock:
             session = self._sessions.get(token)
             if session is None or session["revoked"]:
