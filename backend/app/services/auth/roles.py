@@ -117,18 +117,35 @@ def resolve_role_permissions(roles: list[str] | tuple[str, ...] | None) -> froze
 
 
 def resolve_allowed_views(roles, allowed_views) -> Optional[list[str]]:
-    """فتحة RBAC على الكتالوج المجمد: المشاهد المسموحة حصراً أو None (الكل).
+    """Return None only for a single institutional admin; [] means no SQL views.
 
-    القاعدة (توصية التقرير): المالك والمسؤول يريان كل مشاهد المؤسسة؛
-    المحلل والمشاهد يريان مصفوفة (دور × مشاهد) المخزنة مع العضوية —
-    القائمة الفارغة تعني «كل المشاهد» (سلوك ما قبل نظام الأدوار) حتى
-    يضبط المشغّل نطاقاً صريحاً.
+    ADR-009 tenant scope is applied by the caller. None is an entitlement to the
+    eligible catalog of that tenant, NOT unrestricted database access.
+    Technical bootstrap roles, unknown/mixed roles and invalid grants deny all.
     """
-    role_set = {str(r).strip() for r in (roles or [])}
-    if ROLE_OWNER in role_set or ROLE_ADMIN in role_set:
+    if not isinstance(roles, (list, tuple, set, frozenset)) or any(
+        not isinstance(role, str) or role not in ORG_ROLES for role in roles
+    ):
+        return []
+    role_set = frozenset(roles)
+    if len(role_set) != 1:
+        return []
+    if allowed_views is None:
+        allowed_views = ()
+    if not isinstance(allowed_views, (list, tuple)) or len(allowed_views) > 200:
+        return []
+    names: list[str] = []
+    for raw in allowed_views:
+        if not isinstance(raw, str):
+            return []
+        name = raw.strip()
+        if not name or len(name) > 200 or not name.isprintable():
+            return []
+        if name not in names:
+            names.append(name)
+    if role_set.issubset(ORG_ADMIN_ROLES):
         return None
-    views = [str(v).strip() for v in (allowed_views or []) if str(v).strip()]
-    return views or None
+    return names
 
 
 def assignable_org_roles(actor_roles: frozenset[str]) -> frozenset[str]:

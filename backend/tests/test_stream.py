@@ -118,6 +118,17 @@ def _stream_question(client, question: str) -> dict:
 )
 def test_stream_final_carries_table_with_live_db(client):
     """مع القاعدة الحية: الحدث الختامي يحمل جدول النتائج (عقد تحديث ADR-003)."""
+    # The shared legacy fixture is a technical bootstrap admin, not an
+    # institutional data consumer. Grant an explicit viewer scope for this
+    # positive SQL-table test without weakening the default role policy.
+    from app.main import app
+
+    service = app.state.auth_service
+    token = client.headers["Authorization"].removeprefix("Bearer ")
+    principal = service.validate_token(token)
+    service._repository._memberships[principal.user_id].update(
+        roles=["viewer"], allowed_views=["v_program_stats"],
+    )
     final = _stream_question(client, "كم عدد الطلاب في كل برنامج؟")
     table = final["table"]
     assert table is not None

@@ -147,15 +147,16 @@ def test_viewer_role_sees_only_allowed_views():
     # مالك أو مسؤول: كل المشاهد دائماً
     assert resolve_allowed_views(["owner"], ["v_student_profile"]) is None
     assert resolve_allowed_views(["admin"], []) is None
-    # بلا أدوار مؤسسية وبلا نطاق: سلوك ما قبل النظام (الكل)
-    assert resolve_allowed_views(["platform_admin"], []) is None
+    # Technical onboarding roles do not grant access to institutional SQL views.
+    assert resolve_allowed_views(["platform_admin"], []) == []
     # مشاهد بنطاق صريح: المشاهد المسموحة حصراً (تنظيف الفراغات فقط —
     # وإسقاط الأسماء غير المعروفة مسؤولية get_catalog المجمدة كما صُممت)
     assert resolve_allowed_views(
         ["viewer"], ["v_student_profile", " v_fees_summary "]
     ) == ["v_student_profile", "v_fees_summary"]
-    # مشاهد بلا نطاق مضبوط: حتى الآن كل المشاهد (حتى يضبط المشغّل)
-    assert resolve_allowed_views(["viewer"], []) is None
+    # Missing or empty explicit grants deny all views.
+    assert resolve_allowed_views(["viewer"], []) == []
+    assert resolve_allowed_views(["analyst"], None) == []
 
 
 def test_principal_carries_allowed_views_and_org_permissions():

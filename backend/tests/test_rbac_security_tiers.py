@@ -552,8 +552,8 @@ def test_member_repository_conservative_mutation_guards(auth_repo):
         _new_member(members, admin_ctx, role="owner")
     with pytest.raises(AuthorizationError):
         _new_member(members, owner_ctx, role="platform_admin")
-    with pytest.raises(ValueError):
-        _new_member(members, owner_ctx, views=())
+    no_grants = _new_member(members, owner_ctx, views=())
+    assert no_grants.allowed_views == ()
     assert members.get_member(owner_ctx, admin["user_id"]).is_active
 
 
@@ -862,7 +862,7 @@ def test_member_api_rejects_escalation_scope_and_unsafe_inputs(auth_repo, member
     for extra in (
         {"role": "platform_admin"}, {"tenant_id": "tenant-b"}, {"roles": ["owner"]},
         {"permissions": ["members.manage"]}, {"password_hash": "not-a-hash"},
-        {"allowed_views": ["v_other"]}, {"allowed_views": []},
+        {"allowed_views": ["v_other"]},
         {"allowed_views": ["unknown_view"]}, {"password": "private"},
         {"password": {"value": "private"}},
     ):
@@ -988,3 +988,48 @@ def test_explicit_owner_bootstrap_is_tenant_scoped_and_not_repeatable(legacy_aut
     }
     with pytest.raises(OwnerBootstrapError):
         provision_first_owner(repo, tenant_id="tenant-a", user_id=account["user_id"])
+
+
+# AK-02.13: empty/malformed grants never become a wildcard.
+
+@pytest.mark.parametrize(
+    ("roles", "views", "expected"),
+    [
+        (["owner"], [], None),
+        (["admin"], (), None),
+        (["viewer"], [], []),
+        (["analyst"], None, []),
+        (["viewer"], ["v_one", "v_one", " v_two "], ["v_one", "v_two"]),
+        (["analyst"], ["v_one"], ["v_one"]),
+        (["platform_admin"], [], []),
+        (["onboarding_operator"], ["v_one"], []),
+        ([], ["v_one"], []),
+        (["owner", "unknown"], ["v_one"], []),
+        (["owner", "viewer"], [], []),
+        ("owner", [], []),
+        (["viewer"], "v_one", []),
+        (["viewer"], ["v_one", 3], []),
+        (["admin"], {"v_one": True}, []),
+        (["viewer"], ["v_one", ""], []),
+        (["viewer"], ["v_one", "bad\nname"], []),
+    ],
+)
+def test_fail_closed_view_entitlements(roles, views, expected):
+    from app.services.auth.roles import resolve_allowed_views
+
+    assert resolve_allowed_views(roles, views) == expected
+
+
+def test_empty_member_view_grants_are_valid_and_deny_all_sql_views(auth_repo, member_api):
+    from app.agents.sql_catalog import get_catalog
+    from app.services.auth.roles import resolve_allowed_views
+
+    client, service = member_api
+    _, _, token = _manager(auth_repo)
+    payload = _member_payload(allowed_views=[])
+    result = client.post("/api/v1/users", headers=_bearer(token), json=payload)
+    assert result.status_code == 201, result.text
+    principal = service.login(email=payload["email"], password=PASSWORD)["principal"]
+    allowed = resolve_allowed_views(principal.roles, principal.allowed_views)
+    assert allowed == []
+    assert get_catalog(allowed_views=allowed, tenant_id=principal.tenant_id) == []

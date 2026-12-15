@@ -97,13 +97,6 @@ def _validate_password_hash(value: str) -> None:
     raise ValueError("Invalid password hash")
 
 
-def _validate_grant_shape(role: str, views: tuple[str, ...], active: bool) -> None:
-    # The legacy SQL resolver still interprets [] as unrestricted. Until
-    # AK-02.13 is integrated, do not create/enable a restricted role with [].
-    if active and role in {"analyst", "viewer"} and not views:
-        raise ValueError("Explicit nonempty scope required until view-policy integration")
-
-
 _SELECT_MEMBERS = """
 SELECT u.user_id, m.membership_id, m.tenant_id, u.email, u.display_name,
        m.roles, m.allowed_views, u.is_active, m.is_active
@@ -288,7 +281,6 @@ class TenantMemberRepository:
         member_id = "mem_" + uuid.uuid4().hex
         with self._transaction(context, write=True) as (cur, actor):
             AuthorizationEngine().require_role_assignment(actor, role)
-            _validate_grant_shape(role, views, True)
             if self._grant_validator is not None and views:
                 self._grant_validator(actor.tenant_id, views)
             tenant = actor.tenant_id
@@ -351,7 +343,6 @@ class TenantMemberRepository:
             engine.require_role_assignment(actor, new_role)
             new_views = current.allowed_views if views is None else views
             active = current.membership_active if is_active is None else is_active
-            _validate_grant_shape(new_role, new_views, active)
             if ((new_role,), new_views, active) == (
                 current.roles, current.allowed_views, current.membership_active,
             ):
