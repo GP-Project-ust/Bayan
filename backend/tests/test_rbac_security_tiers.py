@@ -403,3 +403,313 @@ def test_persisted_session_with_wrong_tenant_is_rejected(auth_repo):
                 (" tenant-a", _token_hash(token)),
             )
         assert service.validate_token(token) is not None
+
+
+# AK-02.05–07: scoped persistence, schema integrity and cross-tenant regressions.
+
+def _manager(repo, tenant="tenant-a", role="owner"):
+    from app.services.auth.tenant_scope import TenantContext
+
+    user = _account(repo, tenant)
+    _update_membership(repo, user, roles=[role], views=[])
+    service = AuthService(repository=repo)
+    login = service.login(email=user["email"], password=PASSWORD)
+    return user, TenantContext.from_principal(login["principal"]), login["token"]
+
+
+def _new_member(members, context, *, email=None, role="viewer", views=("v_student_profile",)):
+    return members.create_member(
+        context, email=email or f"{uuid4().hex}@example.test", display_name="Member",
+        password_hash=hash_password(PASSWORD), role=role, allowed_views=views,
+    )
+
+
+def test_member_repository_isolates_reads_and_writes(auth_repo):
+    from dataclasses import asdict
+
+    from app.services.auth.member_repository import TenantMemberRepository
+
+    a, ctx_a, _ = _manager(auth_repo)
+    b, ctx_b, _ = _manager(auth_repo, "tenant-b")
+    members = TenantMemberRepository(auth_repo)
+    member_a = _new_member(members, ctx_a)
+    member_b = _new_member(members, ctx_b)
+    assert {m.user_id for m in members.list_members(ctx_a)} == {a["user_id"], member_a.user_id}
+    assert {m.user_id for m in members.list_members(ctx_b)} == {b["user_id"], member_b.user_id}
+    page = members.list_members(ctx_a, limit=1)
+    assert len(page) == 1
+    assert len(members.list_members(ctx_a, limit=1, offset=1)) == 1
+    assert not members.list_members(ctx_a, limit=1, offset=2)
+    assert members.get_member(ctx_a, member_a.user_id) == member_a
+    assert members.get_member(ctx_a, member_b.user_id) is None
+    assert members.get_member(ctx_a, "nonexistent-user") is None
+    assert members.update_member(ctx_a, member_b.user_id, is_active=False) is None
+    assert members.update_member(ctx_a, "nonexistent-user", is_active=False) is None
+    assert members.get_member(ctx_b, member_b.user_id) == member_b
+    changed = members.update_member(
+        ctx_a, member_a.user_id, role="analyst", allowed_views=("v_fees_summary",),
+    )
+    assert changed.roles == ("analyst",)
+    assert changed.tenant_id == "tenant-a"
+    assert changed.allowed_views == ("v_fees_summary",)
+    assert not {"password", "password_hash", "token", "token_hash"}.intersection(asdict(changed))
+    assert members.get_member(ctx_a, member_a.user_id) == changed
+    assert members.get_member(ctx_b, member_b.user_id) == member_b
+
+
+def test_member_repository_rejects_cross_tenant_email_attachment(auth_repo):
+    from app.services.auth.member_repository import MemberConflictError, TenantMemberRepository
+
+    _, ctx_a, _ = _manager(auth_repo)
+    _, ctx_b, _ = _manager(auth_repo, "tenant-b")
+    members = TenantMemberRepository(auth_repo)
+    member_a = _new_member(members, ctx_a, email="shared@example.test")
+    before = auth_repo.count_users()
+    with pytest.raises(MemberConflictError):
+        _new_member(members, ctx_b, email="SHARED@example.test")
+    assert auth_repo.count_users() == before
+    assert members.get_member(ctx_b, member_a.user_id) is None
+    assert members.get_member(ctx_a, member_a.user_id) == member_a
+
+
+def test_member_repository_revalidates_revoked_stale_and_forged_contexts(auth_repo):
+    from dataclasses import replace
+
+    from app.services.auth.member_repository import TenantMemberRepository
+    from app.services.auth.tenant_scope import TenantContext
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    user, ctx, token = _manager(auth_repo)
+    _, other, _ = _manager(auth_repo, "tenant-b")
+    members = TenantMemberRepository(auth_repo)
+    assert len(members.list_members(ctx)) == 1
+    for principal in (
+        replace(ctx.principal, tenant_id=other.tenant_id),
+        replace(ctx.principal, user_id=other.user_id),
+        replace(ctx.principal, membership_id=other.membership_id),
+        replace(ctx.principal, session_id=other.session_id),
+    ):
+        with pytest.raises(AuthorizationError):
+            members.list_members(TenantContext.from_principal(principal))
+    with pytest.raises(AuthorizationError):
+        members.list_members(None)
+    _update_membership(auth_repo, user, roles=["viewer"])
+    with pytest.raises(AuthorizationError):
+        members.list_members(ctx)
+    _update_membership(auth_repo, user, roles=["owner"], views=[])
+    assert AuthService(repository=auth_repo).logout(token)
+    with pytest.raises(AuthorizationError):
+        members.list_members(ctx)
+
+
+def test_member_repository_preserves_other_membership_and_session(auth_repo):
+    from app.services.auth.member_repository import TenantMemberRepository
+
+    _, ctx_a, _ = _manager(auth_repo)
+    _, ctx_b, _ = _manager(auth_repo, "tenant-b")
+    members = TenantMemberRepository(auth_repo)
+    member = _new_member(members, ctx_a)
+    service = AuthService(repository=auth_repo)
+    token_a = service.login(email=member.email, password=PASSWORD)["token"]
+    user = {"user_id": member.user_id, "membership_id": member.membership_id}
+    membership_b = _add_membership(auth_repo, user, "tenant-b", role="viewer")
+    token_b = auth_repo.create_session(
+        user_id=member.user_id, tenant_id="tenant-b", membership_id=membership_b,
+        ttl_minutes=30,
+    )["token"]
+    other = members.get_member(ctx_b, member.user_id)
+    assert other.membership_id == membership_b
+    assert service.validate_token(token_b) is not None
+    assert members.update_member(ctx_a, member.user_id, role="viewer") == member
+    assert service.validate_token(token_a) is not None  # no-op is not a revocation
+    disabled = members.update_member(ctx_a, member.user_id, is_active=False)
+    assert not disabled.is_active
+    assert disabled.account_active
+    assert service.validate_token(token_a) is None
+    assert service.validate_token(token_b).membership_id == membership_b
+    assert members.get_member(ctx_b, member.user_id) == other
+    reenabled = members.update_member(ctx_a, member.user_id, is_active=True)
+    assert reenabled.is_active
+    assert service.validate_token(token_a) is None  # old token never resurrected
+    assert service.validate_token(token_b) is not None
+
+
+def test_member_repository_conservative_mutation_guards(auth_repo):
+    from app.services.auth.member_repository import TenantMemberRepository
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    owner, owner_ctx, _ = _manager(auth_repo)
+    admin, admin_ctx, _ = _manager(auth_repo, role="admin")
+    _, viewer_ctx, _ = _manager(auth_repo, role="viewer")
+    members = TenantMemberRepository(auth_repo)
+    with pytest.raises(AuthorizationError):
+        members.list_members(viewer_ctx)
+    with pytest.raises(AuthorizationError):
+        members.update_member(owner_ctx, owner["user_id"], is_active=False)
+    with pytest.raises(AuthorizationError):
+        members.update_member(admin_ctx, owner["user_id"], role="viewer")
+    with pytest.raises(AuthorizationError):
+        _new_member(members, admin_ctx, role="owner")
+    with pytest.raises(AuthorizationError):
+        _new_member(members, owner_ctx, role="platform_admin")
+    with pytest.raises(ValueError):
+        _new_member(members, owner_ctx, views=())
+    assert members.get_member(owner_ctx, admin["user_id"]).is_active
+
+
+def test_concurrent_member_writes_do_not_remove_all_administrators(auth_repo):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from app.services.auth.member_repository import TenantMemberRepository
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    a, ctx_a, token_a = _manager(auth_repo, role="admin")
+    b, ctx_b, token_b = _manager(auth_repo, role="admin")
+    members = TenantMemberRepository(auth_repo)
+    barrier = Barrier(2)
+
+    def demote(ctx, target):
+        barrier.wait(timeout=5)
+        try:
+            changed = members.update_member(
+                ctx, target, role="viewer", allowed_views=("v_student_profile",),
+            )
+            return changed is not None
+        except AuthorizationError:
+            return False
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(demote, ctx_a, b["user_id"])
+        second = pool.submit(demote, ctx_b, a["user_id"])
+        assert sorted([first.result(timeout=15), second.result(timeout=15)]) == [False, True]
+    service = AuthService(repository=auth_repo)
+    valid = [service.validate_token(token) for token in (token_a, token_b)]
+    remaining = [p for p in valid if p is not None]
+    assert len(remaining) == 1
+    assert remaining[0].roles == frozenset({"admin"})
+
+
+def test_postgres_composite_foreign_key_rejects_cross_tenant_session(pg_dsn):
+    # Isolate this direct constraint test from shared platform tables.
+    import psycopg
+    from psycopg import sql
+    from psycopg.errors import ForeignKeyViolation
+
+    schema = "auth_fk_" + uuid4().hex
+    with psycopg.connect(pg_dsn) as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+    repo = PostgresAuthRepository(
+        database_url=pg_dsn,
+        connect_fn=lambda url: psycopg.connect(url, options=f"-c search_path={schema}"),
+    )
+    try:
+        first = _account(repo)
+        other = _account(repo, "tenant-b")
+        session = repo.create_session(
+            user_id=first["user_id"], tenant_id="tenant-a", ttl_minutes=5,
+        )
+        with pytest.raises(ForeignKeyViolation), repo._connect() as conn:
+            conn.execute(
+                "UPDATE bay_sessions SET tenant_id = %s, membership_id = %s WHERE session_id = %s",
+                ("tenant-b", other["membership_id"], session["session_id"]),
+            )
+        assert repo.find_valid_session(session["token"])["tenant_id"] == "tenant-a"
+        with pytest.raises(ForeignKeyViolation), repo._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO bay_memberships (membership_id, user_id, tenant_id)
+                VALUES ('orphan-member', 'missing-user', 'tenant-a')
+                """
+            )
+    finally:
+        with psycopg.connect(pg_dsn) as conn:
+            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+@pytest.fixture
+def legacy_auth_repo(pg_dsn):
+    import psycopg
+    from psycopg import sql
+
+    from app.services.auth.repository import _CREATE_SQL
+
+    schema = "auth_legacy_" + uuid4().hex
+    with psycopg.connect(pg_dsn) as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+    repo = PostgresAuthRepository(
+        database_url=pg_dsn,
+        connect_fn=lambda url: psycopg.connect(url, options=f"-c search_path={schema}"),
+    )
+    try:
+        # Recreate the phase-one schema before the integrity migration.
+        with repo._connect() as conn:
+            conn.execute(_CREATE_SQL)
+        yield repo
+    finally:
+        with psycopg.connect(pg_dsn) as conn:
+            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+def _legacy_account(repo):
+    from app.services.auth.repository import _token_hash
+
+    with repo._connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO bay_users (user_id, email, display_name, password_hash)
+            VALUES ('legacy-user', 'legacy@example.test', 'Legacy', %s)
+            """,
+            (hash_password(PASSWORD, iterations=1000),),
+        )
+        conn.execute(
+            """
+            INSERT INTO bay_memberships (membership_id, user_id, tenant_id, roles)
+            VALUES ('legacy-member', 'legacy-user', 'tenant-a', '["owner"]'::jsonb)
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO bay_sessions (session_id, user_id, tenant_id, token_hash, expires_at)
+            VALUES ('legacy-session', 'legacy-user', 'tenant-a', %s, NOW() + INTERVAL '1 hour')
+            """,
+            (_token_hash("legacy-token"),),
+        )
+
+
+def test_integrity_migration_preserves_legacy_rows_and_rejects_unbound_sessions(legacy_auth_repo):
+    repo = legacy_auth_repo
+    _legacy_account(repo)
+    repo.ensure_schema()
+    assert repo.count_users() == 1
+    with repo._connect() as conn:
+        assert conn.execute("SELECT count(*) FROM bay_memberships").fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM bay_sessions").fetchone()[0] == 1
+    assert repo.find_valid_session("legacy-token") is None
+    service = AuthService(repository=repo)
+    token = service.login(email="legacy@example.test", password=PASSWORD)["token"]
+    assert service.validate_token(token).membership_id == "legacy-member"
+    # A separate process/repository can initialize the same schema again.
+    another = PostgresAuthRepository(database_url=repo._database_url, connect_fn=repo._connect_fn)
+    another.ensure_schema()
+    assert another.count_users() == 1
+
+
+def test_integrity_migration_refuses_legacy_duplicates_without_deleting(legacy_auth_repo):
+    from app.services.auth.repository import AuthSchemaConflictError
+
+    repo = legacy_auth_repo
+    _legacy_account(repo)
+    with repo._connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO bay_memberships (membership_id, user_id, tenant_id, roles)
+            VALUES ('duplicate-member', 'legacy-user', 'tenant-a', '["viewer"]'::jsonb)
+            """
+        )
+    with pytest.raises(AuthSchemaConflictError):
+        repo.ensure_schema()
+    with repo._connect() as conn:
+        assert conn.execute("SELECT count(*) FROM bay_memberships").fetchone()[0] == 2
+        assert conn.execute("SELECT count(*) FROM bay_users").fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM bay_sessions").fetchone()[0] == 1
