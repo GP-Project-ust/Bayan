@@ -35,7 +35,7 @@ class SecurityPolicyEngine:
     ) -> SecurityDecision:
         """A single declaration cannot authorize unresolved upstream relations."""
         result = self._evaluate_direct(principal, source_id=source_id, policy=policy)
-        if result.allows_raw and policy.dependencies:
+        if result.allows_raw and policy.dependencies != ():
             return _deny(DecisionReason.DEPENDENCY_DENIED, policy.tier)
         return result
 
@@ -101,8 +101,6 @@ class SecurityPolicyEngine:
     def _fields_allowed(entry: SemanticEntry) -> bool:
         """Block secrets throughout lineage and withhold sensitive output views."""
         try:
-            if "dependencies" not in entry.metadata_payload:
-                return False
             fields = classify_entry_fields(entry)
             columns = entry.metadata_payload["columns"]
             for field, column in zip(fields, columns, strict=True):

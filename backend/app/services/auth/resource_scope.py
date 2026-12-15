@@ -147,7 +147,7 @@ def resolve_query_scope(
             access = grant_store.load(context, source_id=source_id)
         catalog, qualified, restricted = authorized_catalog(
             context, source_id=source_id, repository=repository,
-            views=granted, engine=SecurityPolicyEngine(access=access),
+            engine=SecurityPolicyEngine(access=access),
         )
         return AuthorizedQueryScope(context, source_id, catalog, qualified, restricted)
     except AuthorizationError:

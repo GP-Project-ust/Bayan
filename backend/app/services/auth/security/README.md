@@ -25,13 +25,15 @@ scope.require_views(resolved_schema_qualified_names)
 | Blacklist | Always excluded, including through dependencies and aliases. |
 
 The in-memory and pgvector readers inspect active views and tables from one
-tenant/source snapshot. The ordinary views-only lookup omits blocked entries
-and physical tables. A missing dependency, ambiguous view name, cycle,
+tenant/source snapshot. Scope resolution rejects providers that only expose
+`list_active_views`. A filtered listing can hide a blocked view with the
+same name in another schema. A missing dependency, ambiguous view name, cycle,
 invalid identity or unknown classification excludes the affected paths.
 Public tables can establish lineage but never become query targets. Views
-must declare dependencies explicitly (an empty array is valid). Reindex
-legacy entries lacking this metadata. A standalone decision cannot certify
-a dependent view.
+must declare dependencies explicitly. Only an empty array establishes that
+a view has no dependencies. Reindex legacy entries missing this metadata
+before granting Restricted access or authorizing a query. Only catalog
+resolution can authorize a view with dependencies.
 
 The catalog contains technical identifiers and normalized types. Free text,
 samples and synonyms are excluded. Field discovery checks names, labels,

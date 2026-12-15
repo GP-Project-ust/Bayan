@@ -15,6 +15,15 @@ from app.services.onboarding.indexing.models import SemanticEntry
 from .models import ResourcePolicy, SecurityTier
 
 
+def _eligible_for_approval(policy: ResourcePolicy) -> bool:
+    return (
+        policy.resource_type == "view"
+        and policy.tier is SecurityTier.RESTRICTED
+        and policy.dependencies is not None
+        and _valid_identifier(policy.metadata_fingerprint)
+    )
+
+
 @dataclass(frozen=True)
 class RestrictedAccess:
     """One request's approvals, bound to the member, source and view structure."""
@@ -31,9 +40,7 @@ class RestrictedAccess:
             and self.user_id == context.user_id
             and self.membership_id == context.membership_id
             and self.source_id == policy.source_id
-            and policy.resource_type == "view"
-            and policy.tier is SecurityTier.RESTRICTED
-            and _valid_identifier(policy.metadata_fingerprint)
+            and _eligible_for_approval(policy)
             and (policy.schema_name, policy.resource_name, policy.metadata_fingerprint)
             in self.approvals
         )
@@ -74,11 +81,8 @@ class RestrictedGrantStore:
     def grant(self, principal: Principal, *, user_id: str, entry: SemanticEntry) -> None:
         """Approve a server-resolved active Restricted view for an eligible member."""
         policy = ResourcePolicy.from_entry(entry)
-        if (
-            policy.resource_type != "view" or policy.tier is not SecurityTier.RESTRICTED
-            or not _valid_identifier(policy.metadata_fingerprint)
-        ):
-            raise ValueError("Expected a versioned Restricted view")
+        if not _eligible_for_approval(policy):
+            raise ValueError("Expected a versioned Restricted view with declared dependencies")
         self._change(principal, user_id, policy, approve=True)
 
     def revoke(self, principal: Principal, *, user_id: str, policy: ResourcePolicy) -> None:

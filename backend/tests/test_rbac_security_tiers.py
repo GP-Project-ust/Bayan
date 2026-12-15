@@ -1210,39 +1210,38 @@ def test_source_scoped_query_catalog_is_fail_closed(scoped_semantic_repo):
 
 
 def test_query_scope_does_not_fallback_or_trust_foreign_rows():
+    from unittest.mock import patch
+
     from app.services.auth.resource_scope import resolve_query_scope
+    from app.services.auth.security import catalog_guard
     from app.services.onboarding.governance.identity import AuthorizationError
+    from app.services.onboarding.indexing import InMemorySemanticRepository
 
-    class BrokenCatalog:
-        def list_active_views(self, **kwargs):
-            raise RuntimeError("private connection details")
-
+    repo = InMemorySemanticRepository(dimensions=3)
     owner = _resource_principal("owner")
-    with pytest.raises(AuthorizationError) as unavailable:
-        resolve_query_scope(owner, source_id="source-a", repository=BrokenCatalog())
+    failure = RuntimeError("private connection details")
+    with patch.object(catalog_guard, "_relations", side_effect=failure) as read:
+        with pytest.raises(AuthorizationError) as unavailable:
+            resolve_query_scope(owner, source_id="source-a", repository=repo)
+        empty = resolve_query_scope(
+            _resource_principal("viewer"), source_id="source-a", repository=repo,
+        )
+        read.assert_called_once_with(repo, "tenant-a", "source-a")
     assert unavailable.value.code == "catalog_unavailable"
     assert "private connection details" not in str(unavailable.value)
-    empty = resolve_query_scope(
-        _resource_principal("viewer"), source_id="source-a", repository=BrokenCatalog(),
-    )
     assert empty.allowed_views == ()
     with pytest.raises(AuthorizationError):
         empty.require_views([])
-    class WrongScopeCatalog:
-        def __init__(self, entry):
-            self.entry = entry
-
-        def list_active_views(self, **kwargs):
-            return [self.entry]
 
     for wrong in (
         _indexed_view("v_public", tenant="tenant-b"),
         _indexed_view("v_public", source="source-b"),
     ):
-        with pytest.raises(AuthorizationError) as rejected:
-            resolve_query_scope(
-                owner, source_id="source-a", repository=WrongScopeCatalog(wrong.entry),
-            )
+        with (
+            patch.object(catalog_guard, "_relations", return_value=[wrong.entry]),
+            pytest.raises(AuthorizationError) as rejected,
+        ):
+            resolve_query_scope(owner, source_id="source-a", repository=repo)
         assert rejected.value.code == "catalog_scope_invalid"
 
 
@@ -1853,3 +1852,72 @@ def test_phase_two_grant_failure_never_falls_back():
         )
     assert denied.value.code == "catalog_unavailable"
     assert "private details" not in str(denied.value)
+
+
+def test_phase_two_rejects_partial_catalog_even_when_it_returns_a_public_view(
+    scoped_semantic_repo,
+):
+    from app.services.auth.resource_scope import resolve_query_scope
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    repo = scoped_semantic_repo
+    repo.apply_changes(
+        tenant_id="tenant-a", source_id="source-a", retire_ids=[],
+        upserts=[
+            _relation("v_summary"), _relation("v_summary", schema="other", level="blacklist"),
+        ],
+    )
+    owner = _resource_principal("owner")
+    assert resolve_query_scope(owner, source_id="source-a", repository=repo).catalog == ()
+
+    class ViewsOnly:
+        def list_active_views(self, **kwargs):
+            return repo.list_active_views(**kwargs)
+
+    partial = ViewsOnly()
+    visible = partial.list_active_views(tenant_id="tenant-a", source_id="source-a")
+    assert [e.schema_qualified_name for e in visible] == ["public.v_summary"]
+    with pytest.raises(AuthorizationError) as denied:
+        resolve_query_scope(owner, source_id="source-a", repository=partial)
+    assert denied.value.code == "catalog_unavailable"
+
+
+def test_phase_two_missing_dependencies_never_authorize_a_standalone_policy():
+    from dataclasses import replace
+
+    from app.services.auth.security import ResourcePolicy, SecurityPolicyEngine
+
+    engine = SecurityPolicyEngine()
+    owner = _resource_principal("owner")
+    entry = _relation("v_summary").entry
+    legacy = replace(entry, metadata_payload={"columns": entry.metadata_payload["columns"]})
+    for record, expected in ((entry, True), (legacy, False)):
+        policy = ResourcePolicy.from_entry(record)
+        direct = engine.evaluate(owner, source_id="source-a", policy=policy)
+        indexed = engine.evaluate_entry(owner, source_id="source-a", entry=record)
+        assert direct.allows_raw is expected
+        assert indexed.allows_raw is expected
+
+
+def test_phase_two_restricted_approval_requires_declared_dependencies(auth_repo):
+    from dataclasses import replace
+
+    from app.services.auth.member_repository import TenantMemberRepository
+    from app.services.auth.security import ResourcePolicy, RestrictedGrantStore
+    from app.services.auth.tenant_scope import TenantContext
+
+    _, actor, _ = _manager(auth_repo)
+    viewer = _new_member(TenantMemberRepository(auth_repo), actor, views=("v_budget",))
+    entry = _relation("v_budget", level="restricted").entry
+    legacy = replace(entry, metadata_payload={"columns": entry.metadata_payload["columns"]})
+    store = RestrictedGrantStore(auth_repo)
+    with pytest.raises(ValueError):
+        store.grant(actor.principal, user_id=viewer.user_id, entry=legacy)
+
+    service = AuthService(repository=auth_repo)
+    principal = service.login(email=viewer.email, password=PASSWORD)["principal"]
+    context = TenantContext.from_principal(principal)
+    store.grant(actor.principal, user_id=viewer.user_id, entry=entry)
+    access = store.load(context, source_id="source-a")
+    assert access.permits(context, ResourcePolicy.from_entry(entry))
+    assert not access.permits(context, ResourcePolicy.from_entry(legacy))

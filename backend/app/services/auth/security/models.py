@@ -66,7 +66,8 @@ class ResourcePolicy:
     resource_type: str
     tier: SecurityTier
     metadata_fingerprint: str = ""
-    dependencies: tuple[str, ...] = ()
+    # None means discovery did not report lineage. Only () certifies a leaf.
+    dependencies: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if not all(
@@ -77,10 +78,12 @@ class ResourcePolicy:
         # The qualified-name contract is schema.name, not an SQL expression.
         if not self.schema_name.isidentifier() or not self.resource_name.isidentifier():
             raise ValueError("Ambiguous resource identity")
-        if not isinstance(self.dependencies, tuple) or any(
-            not isinstance(name, str) or name.count(".") != 1
-            or not all(part.isidentifier() for part in name.split("."))
-            for name in self.dependencies
+        if self.dependencies is not None and (
+            not isinstance(self.dependencies, tuple) or any(
+                not isinstance(name, str) or name.count(".") != 1
+                or not all(part.isidentifier() for part in name.split("."))
+                for name in self.dependencies
+            )
         ):
             raise ValueError("Invalid dependency identity")
         if self.resource_type not in ("view", "table") or not isinstance(
@@ -107,14 +110,15 @@ class ResourcePolicy:
         ):
             if payload.get(key, expected) != expected:
                 raise ValueError("Inconsistent resource metadata")
-        dependencies = payload.get("dependencies", ())
-        if not isinstance(dependencies, (tuple, list)):
+        dependencies = payload.get("dependencies")
+        if "dependencies" in payload and not isinstance(dependencies, (tuple, list)):
             raise ValueError("Invalid resource dependencies")
         policy = cls(
             tenant_id=entry.tenant_id, source_id=entry.source_id,
             schema_name=entry.schema_name, resource_name=entry.technical_name,
             resource_type=entry.entry_type, tier=SecurityTier.parse(entry.classification),
-            metadata_fingerprint=entry.metadata_fingerprint, dependencies=tuple(dependencies),
+            metadata_fingerprint=entry.metadata_fingerprint,
+            dependencies=tuple(dependencies) if dependencies is not None else None,
         )
         if entry.schema_qualified_name != policy.qualified_name or entry.object_ref not in (
             policy.qualified_name,

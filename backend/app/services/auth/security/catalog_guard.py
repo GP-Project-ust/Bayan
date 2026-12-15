@@ -22,7 +22,7 @@ from .policy import SecurityPolicyEngine
 
 
 def _relations(
-    repository: SemanticIndexRepository, tenant_id: str, source_id: str, views: list[str] | None,
+    repository: SemanticIndexRepository, tenant_id: str, source_id: str,
 ) -> list[SemanticEntry]:
     """Read policy inputs only. list_active_views omits tables and Blacklist collisions."""
     if isinstance(repository, PgVectorSemanticRepository):
@@ -58,10 +58,8 @@ def _relations(
             and record.entry.indexing_state == "indexed"
             and record.entry.entry_type in ("table", "view")
         ]
-    # A views-only provider cannot attest to missing dependencies. They stay denied.
-    return list(repository.list_active_views(
-        tenant_id=tenant_id, source_id=source_id, allowed_views=views,
-    ))
+    # A filtered list cannot establish uniqueness, even for a view with no dependencies.
+    raise AuthorizationError("catalog_unavailable", "تعذر التحقق من كتالوج المؤسسة.")
 
 
 def _project(entry: SemanticEntry) -> CatalogEntry:
@@ -79,9 +77,9 @@ def _project(entry: SemanticEntry) -> CatalogEntry:
 
 def authorized_catalog(
     context: TenantContext, *, source_id: str, repository: SemanticIndexRepository,
-    views: list[str] | None, engine: SecurityPolicyEngine,
+    engine: SecurityPolicyEngine,
 ) -> tuple[tuple[CatalogEntry, ...], tuple[str, ...], tuple[str, ...]]:
-    rows = _relations(repository, context.tenant_id, source_id, views)
+    rows = _relations(repository, context.tenant_id, source_id)
     if any(
         row.tenant_id != context.tenant_id or row.source_id != source_id
         or row.indexing_state != "indexed" or row.entry_type not in ("view", "table")
@@ -100,7 +98,7 @@ def authorized_catalog(
         except (TypeError, ValueError):
             continue
         name = policy.qualified_name
-        if qualified[name.casefold()] != 1:
+        if policy.dependencies is None or qualified[name.casefold()] != 1:
             continue
         if policy.resource_type == "table":
             # Public base tables can substantiate a dependency but never enter the catalog.
