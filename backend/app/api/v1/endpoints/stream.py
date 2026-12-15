@@ -102,7 +102,10 @@ def chat_stream(request: ChatRequest, http_request: Request) -> StreamingRespons
                     "agent_trace": [],
                     "citations": [],
                 },
-                config={"recursion_limit": _RECURSION_LIMIT},
+                config={
+                    "recursion_limit": _RECURSION_LIMIT,
+                    "configurable": {"report_principal": principal},
+                },
             ):
                 for node_name, node_state in (update or {}).items():
                     if not isinstance(node_state, dict):

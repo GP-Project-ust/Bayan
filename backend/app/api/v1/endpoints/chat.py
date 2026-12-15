@@ -158,7 +158,8 @@ def chat(request: ChatRequest, http_request: Request) -> ChatResponse:
             "allowed_views": allowed_views,
             "agent_trace": [],
             "citations": [],
-        }
+        },
+        config={"configurable": {"report_principal": principal}},
     )
 
     results = state.get("query_results") or []

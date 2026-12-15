@@ -4,6 +4,8 @@ import { useState } from "react";
 import type { ChatMessage } from "@/types";
 import { ResultsTable } from "./ResultsTable";
 import { CitationsList } from "./CitationsList";
+import { ChartCard } from "./ChartCard";
+import { ReportDownloadCard } from "./ReportDownloadCard";
 import { StreamingIndicator } from "./StreamingIndicator";
 import { ErrorMessage } from "./ErrorMessage";
 import { SQLCodeBlock } from "./SQLCodeBlock";
@@ -105,6 +107,10 @@ export function AssistantMessage({
       {hasContent && <p className="cx-answer-text">{message.content}</p>}
 
       {hasTable && <ResultsTable table={message.table} />}
+
+      {message.chart && <ChartCard chart={message.chart} />}
+
+      {message.report && <ReportDownloadCard report={message.report} />}
 
       {hasCitations && <CitationsList citations={citations} />}
 
