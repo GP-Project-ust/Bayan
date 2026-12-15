@@ -1227,16 +1227,21 @@ def test_query_scope_does_not_fallback_or_trust_foreign_rows():
     assert empty.allowed_views == ()
     with pytest.raises(AuthorizationError):
         empty.require_views([])
+    class WrongScopeCatalog:
+        def __init__(self, entry):
+            self.entry = entry
+
+        def list_active_views(self, **kwargs):
+            return [self.entry]
+
     for wrong in (
         _indexed_view("v_public", tenant="tenant-b"),
         _indexed_view("v_public", source="source-b"),
     ):
-        class WrongScopeCatalog:
-            def list_active_views(self, **kwargs):
-                return [wrong.entry]
-
         with pytest.raises(AuthorizationError) as rejected:
-            resolve_query_scope(owner, source_id="source-a", repository=WrongScopeCatalog())
+            resolve_query_scope(
+                owner, source_id="source-a", repository=WrongScopeCatalog(wrong.entry),
+            )
         assert rejected.value.code == "catalog_scope_invalid"
 
 
