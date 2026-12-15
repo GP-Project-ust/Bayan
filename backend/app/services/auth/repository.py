@@ -444,6 +444,7 @@ class PostgresAuthRepository:
                           WHERE other.user_id = m.user_id AND other.tenant_id = m.tenant_id
                             AND other.is_active AND other.membership_id <> m.membership_id
                       )
+                    FOR SHARE OF u, m
                     RETURNING membership_id
                     """,
                     (

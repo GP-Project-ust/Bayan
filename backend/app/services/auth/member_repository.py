@@ -210,7 +210,7 @@ class TenantMemberRepository:
             row = cur.fetchone()
             session = None if row is None else dict(zip(
                 ("session_id", "user_id", "tenant_id", "membership_id",
-                 "display_name", "roles", "allowed_views"), row,
+                 "display_name", "roles", "allowed_views"), row, strict=True,
             ))
             yield cur, _live_context(context, session)
 
