@@ -211,3 +211,57 @@ def test_malformed_membership_does_not_grant_roles(auth_repo):
     token = service.login(email=user["email"], password=PASSWORD)["token"]
     _update_membership(auth_repo, user, roles={"owner": True})
     assert service.validate_token(token) is None
+
+
+def test_tenant_context_is_immutable_and_bound_to_verified_identity(auth_repo):
+    from dataclasses import FrozenInstanceError
+
+    from app.services.auth.tenant_scope import TenantContext
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    user = _account(auth_repo)
+    _update_membership(auth_repo, user)
+    service = AuthService(repository=auth_repo)
+    principal = service.login(email=user["email"], password=PASSWORD)["principal"]
+    context = TenantContext.from_principal(principal)
+    assert context.tenant_id == user["tenant_id"]
+    assert context.user_id == user["user_id"]
+    assert context.membership_id == user["membership_id"]
+    assert context.session_id == principal.session_id
+    assert context.roles == frozenset({"viewer"})
+    assert context.allowed_views == ("v_student_profile",)
+    assert context.permissions == principal.permissions
+    context.require_tenant("tenant-a")
+    for other in ("tenant-b", "", " tenant-a", "university-demo"):
+        with pytest.raises(AuthorizationError) as denied:
+            context.require_tenant(other)
+        assert denied.value.code == "tenant_access_denied"
+    with pytest.raises(FrozenInstanceError):
+        context.principal = principal
+
+
+def test_tenant_context_rejects_incomplete_or_untrusted_identity():
+    from dataclasses import replace
+
+    from app.services.auth.service import build_principal
+    from app.services.auth.tenant_scope import TenantContext
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    principal = build_principal({
+        "user_id": "user-a", "tenant_id": "tenant-a", "membership_id": "member-a",
+        "session_id": "session-a", "roles": ["viewer"],
+    })
+    for invalid in (
+        None,
+        {"tenant_id": "tenant-a"},
+        replace(principal, tenant_id=""),
+        replace(principal, user_id=" "),
+        replace(principal, membership_id=""),
+        replace(principal, session_id=""),
+        replace(principal, roles=frozenset()),
+        replace(principal, permissions={"chat.use"}),
+        replace(principal, allowed_views=(" ",)),
+    ):
+        with pytest.raises(AuthorizationError) as denied:
+            TenantContext.from_principal(invalid)
+        assert denied.value.code == "identity_required"
