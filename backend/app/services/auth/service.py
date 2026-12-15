@@ -11,13 +11,16 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from app.services.onboarding.governance.identity import AuthorizationError, Principal
 
 from . import passwords
 from .repository import AuthRepository, PostgresAuthRepository, SessionBindingError
 from .tenant_scope import TenantContext
+
+if TYPE_CHECKING:
+    from .members import MemberService
 
 ONBOARDING_PERMISSIONS = (
     "onboarding.admin",
@@ -96,6 +99,12 @@ class AuthService:
     ):
         self._repository = repository
         self._ttl = max(5, int(session_ttl_minutes))
+
+    def member_service(self) -> MemberService:
+        """Use the same authenticated repository, never a separate global data source."""
+        from .members import MemberService
+
+        return MemberService(self._repository)
 
     # ------------------------------------------------------------------ الدخول
 

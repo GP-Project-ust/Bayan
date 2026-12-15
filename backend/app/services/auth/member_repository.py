@@ -358,7 +358,7 @@ class TenantMemberRepository:
                 return current
             # Validate effective grants on activation or scope/role changes, not
             # on disable (a security operation must work without the catalog).
-            if self._grant_validator is not None and active and new_views:
+            if self._grant_validator is not None and new_views and (active or views is not None):
                 self._grant_validator(actor.tenant_id, new_views)
             # Actor remains an active admin/owner, cannot mutate self, and tenant
             # writes are serialized. This preserves at least one administrator.
