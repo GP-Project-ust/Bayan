@@ -11,7 +11,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 EventType = Literal[
     "member.create", "member.update", "member.list", "grant.approve", "grant.revoke",
     "audit.read", "audit.export", "sql.query", "chat.invoke", "chat.stream",
-    "document.read", "source.check", "catalog.reindex",
+    "document.read", "source.check", "catalog.preview", "catalog.reindex",
 ]
 Decision = Literal["allowed", "denied", "rejected", "failed", "cancelled"]
 Agent = Literal["supervisor", "sql_agent", "rag_agent", "analyst_agent", "reporter_agent"]

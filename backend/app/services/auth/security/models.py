@@ -122,6 +122,8 @@ class ResourcePolicy:
         )
         if entry.schema_qualified_name != policy.qualified_name or entry.object_ref not in (
             policy.qualified_name,
+            # Connector scanner and normalized discovery use different separators.
+            f"{entry.source_id}::{policy.qualified_name}",
             f"{entry.source_id}::{entry.schema_name}::{entry.technical_name}",
         ):
             raise ValueError("Inconsistent catalog resource identity")

@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
     from .members import MemberService
     from .security.grants import RestrictedGrantStore
+    from .security.maintenance import SourceMaintenance
 
 ONBOARDING_PERMISSIONS = (
     "onboarding.admin",
@@ -102,6 +103,13 @@ class AuthService:
     ):
         self._repository = repository
         self._ttl = max(5, int(session_ttl_minutes))
+
+    def source_maintenance(self, *, resolver=None) -> SourceMaintenance:
+        from .security.maintenance import SourceMaintenance
+
+        if resolver is None:
+            return SourceMaintenance(self._repository)
+        return SourceMaintenance(self._repository, resolver)
 
     def audit_service(self) -> AuditService:
         from app.services.audit.service import AuditService

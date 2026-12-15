@@ -2294,6 +2294,18 @@ def test_guarded_rest_and_stream_keep_values_out_of_agents_and_logs(
     assert len(history) == len(joined) == 2
     assert "public.v_contacts" in joined[0]
     assert "decision=allowed" in caplog.text
+    audit = client.get("/api/v1/audit", headers=_bearer(token))
+    assert audit.status_code == 200
+    for event in ("chat.invoke", "chat.stream"):
+        [summary] = [r for r in audit.json() if r["event_type"] == event]
+        assert "sql_agent" in [step["agent"] for step in summary["agent_trace"]]
+        assert summary["rows_count"] == 1
+        [query] = [
+            r for r in audit.json() if r["event_type"] == "sql.query"
+            and r["request_id"] == summary["request_id"]
+        ]
+        assert "SELECT" in query["sql_query"] and query["decision"] == "allowed"
+    assert "fixture-city" not in audit.text and "user@example.test" not in audit.text
 
 
 def test_agent_never_echoes_driver_errors_or_untrusted_sql(monkeypatch):
@@ -2424,3 +2436,150 @@ def test_live_guarded_sql_postgres(pg_dsn, auth_repo, scoped_semantic_repo):
     finally:
         with psycopg.connect(pg_dsn) as conn:
             conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+def _approved_org():
+    return {
+        "id": "tenant-a", "tenant_id": "tenant-a", "status": "active",
+        "data_sources": [{"id": "source-a", "name": "Synthetic", "read_only": True}],
+        "physical_catalog": [{
+            "name": "v_contacts", "schema": "public", "source_id": "source-a",
+            "object_type": "view", "object_ref": "source-a::public.v_contacts",
+            "schema_qualified_name": "public.v_contacts", "dependencies": [],
+            "columns": [
+                {"name": "email", "data_type": "text",
+                 "categorical_values": ["legacy@example.test"]},
+                {"name": "amount", "data_type": "integer"},
+            ],
+        }],
+        "concepts": [{
+            "physical_ref": "source-a::public.v_contacts", "status": "approved",
+            "classification": "masked", "name_ar": "تواصل",
+        }],
+    }
+
+
+def test_scoped_legacy_reindex_preview_repeat_and_reader_probe(scoped_semantic_repo):
+    from types import SimpleNamespace
+
+    from app.services.audit.models import AuditFilters
+    from app.services.auth.security.gateway import QuerySource
+
+    auth = InMemoryAuthRepository()
+    _, actor, _ = _manager(auth)
+    repo = scoped_semantic_repo
+    scope = {"tenant_id": "tenant-a", "source_id": "source-a"}
+    old = _relation("v_legacy")
+    _publish(repo, old)
+    separate = [
+        {"tenant_id": "tenant-b", "source_id": "source-a"},
+        {"tenant_id": "tenant-a", "source_id": "source-b"},
+    ]
+    for ids in separate:
+        row = _relation("v_untouched", tenant=ids["tenant_id"], source=ids["source_id"])
+        repo.apply_changes(**ids, upserts=[row], retire_ids=[])
+    others = [repo.fetch_existing_states(**ids) for ids in separate]
+    seen = []
+
+    class Embedder:
+        config_id = "fixture"
+
+        def embed_texts(self, texts):
+            seen.extend(texts)
+            return [(1.0, 0.0, 0.0)] * len(texts)
+
+    class Probe(_Reader):
+        permitted = True
+
+        def fetchone(self):
+            return (self.permitted,)
+
+        def fetchmany(self, size):
+            pytest.fail("Maintenance must not fetch business rows")
+
+    probe = Probe()
+    probe.description = [SimpleNamespace(name=n) for n in ("email", "amount")]
+
+    def resolver(context):
+        return QuerySource(context.tenant_id, "source-a", repo, lambda: probe)
+
+    service = AuthService(repository=auth)
+    tools = service.source_maintenance(resolver=resolver)
+    workflow = SimpleNamespace(get_organization=lambda key: _approved_org())
+    preview = tools.reindex(actor.principal, workflow, embedder=Embedder())
+    assert preview.retire == 1 and preview.rebuild > 0 and not preview.applied
+    assert not seen and not probe.statements
+    assert repo.fetch_existing_states(**scope)[old.entry.entry_id].indexing_state == "indexed"
+    result = tools.reindex(actor.principal, workflow, embedder=Embedder(), apply=True)
+    assert result.applied and result.rebuild == preview.rebuild and result.retire == 1
+    assert repo.fetch_existing_states(**scope)[old.entry.entry_id].indexing_state == "retired"
+    active = repo.list_active_views(**scope)
+    assert [v.technical_name for v in active] == ["v_contacts"]
+    assert "legacy@example.test" not in repr((seen, active))
+    repeat = tools.reindex(actor.principal, workflow, embedder=Embedder(), apply=True)
+    assert repeat.rebuild == repeat.retire == 0
+    assert [repo.fetch_existing_states(**ids) for ids in separate] == others
+    assert tools.check(actor.principal) == 1
+    assert probe.statements[0] == "SET TRANSACTION READ ONLY"
+    assert "LIMIT 0" in str(probe.statements[-1])
+    probe.permitted = False
+    with pytest.raises(PermissionError):
+        tools.check(actor.principal)
+    rows, _ = service.audit_service().read(actor.principal, AuditFilters())
+    assert {(e.event_type, e.decision) for e in rows} == {
+        ("catalog.preview", "allowed"), ("catalog.reindex", "allowed"),
+        ("source.check", "allowed"), ("source.check", "denied"),
+    }
+
+
+def test_source_maintenance_refuses_untrusted_or_incomplete_inputs():
+    from types import SimpleNamespace
+
+    from app.services.auth.security.gateway import QuerySource
+    from app.services.onboarding.indexing import InMemorySemanticRepository
+
+    auth = InMemoryAuthRepository()
+    _, actor, token = _manager(auth)
+    _, viewer, _ = _manager(auth, role="viewer")
+    service = AuthService(repository=auth)
+    repo = InMemorySemanticRepository(dimensions=3)
+    org = _approved_org()
+    workflow = SimpleNamespace(get_organization=lambda key: org)
+
+    def check_source(tenant="tenant-a", source="source-a"):
+        def resolver(ctx):
+            return QuerySource(tenant, source, repo, lambda: pytest.fail("Unexpected read"))
+
+        return service.source_maintenance(resolver=resolver)
+
+    tools = check_source()
+    for rejected in (check_source(tenant="tenant-b"), check_source(source="static_v1")):
+        with pytest.raises(PermissionError):
+            rejected.reindex(actor.principal, workflow, apply=True)
+    with pytest.raises(PermissionError):
+        tools.reindex(viewer.principal, workflow, apply=True)
+    for change in (
+        {"status": "pending"}, {"tenant_id": "tenant-b"}, {"physical_catalog": []},
+        {"schema_changes": [{"status": "pending"}]}, {"concepts": []},
+    ):
+        org = {**_approved_org(), **change}
+        with pytest.raises(PermissionError):
+            tools.reindex(actor.principal, workflow, apply=True)
+    org = _approved_org()
+    del org["physical_catalog"][0]["dependencies"]
+    with pytest.raises(PermissionError):
+        tools.reindex(actor.principal, workflow, apply=True)
+    org = _approved_org()
+    org["physical_catalog"][0]["object_ref"] = "source-b::public.v_contacts"
+    org["concepts"][0]["physical_ref"] = "source-b::public.v_contacts"
+    with pytest.raises(PermissionError):
+        tools.reindex(actor.principal, workflow, apply=True)
+    org = _approved_org()
+    org["data_sources"][0]["read_only"] = False
+    with pytest.raises(PermissionError):
+        tools.reindex(actor.principal, workflow, apply=True)
+    org = _approved_org()
+    auth.revoke_session(token)
+    with pytest.raises(PermissionError):
+        tools.reindex(actor.principal, workflow, apply=True)
+    assert not repo.snapshot_all()
