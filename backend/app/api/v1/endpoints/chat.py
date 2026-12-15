@@ -31,6 +31,8 @@ from app.schemas.chat import (
     TablePayload,
 )
 from app.services.auth.roles import resolve_allowed_views
+from app.services.auth.security.agent_access import AgentAccess, safe_history
+from app.services.auth.security.masking import redact_text
 from app.services.chat_history.service import (
     ChatHistoryError,
     get_chat_history_service,
@@ -144,16 +146,15 @@ def chat(request: ChatRequest, http_request: Request) -> ChatResponse:
     conversation_id = request.conversation_id or str(uuid.uuid4())
     tenant_id = _resolve_tenant_id(http_request)
     allowed_views = resolve_allowed_views(principal.roles, principal.allowed_views)
-    logger.info(
-        "سؤال وارد [%s] من %s: %s",
-        conversation_id[:8], principal.user_id[:11], request.question,
-    )
+    access = AgentAccess.from_request(http_request, principal)
+    question = redact_text(request.question)
 
-    state = bayan_graph.invoke(
+    state = access.invoke(
+        bayan_graph,
         {
-            "question": request.question,
+            "question": question,
             "conversation_id": conversation_id,
-            "history": [turn.model_dump() for turn in request.history],
+            "history": safe_history(request.history),
             "tenant_id": tenant_id,
             "allowed_views": allowed_views,
             "agent_trace": [],
@@ -171,18 +172,18 @@ def chat(request: ChatRequest, http_request: Request) -> ChatResponse:
     analysis = _normalize_analysis(state.get("analysis"))
     chart = _normalize_chart(state.get("chart"))
     report = _normalize_report(state.get("report"))
-    answer = state.get("answer", "")
+    answer = redact_text(state.get("answer") or "")
     route = state.get("route", "")
 
     _persist_history(
         tenant_id=tenant_id, user_id=principal.user_id,
-        conversation_id=conversation_id, question=request.question,
+        conversation_id=conversation_id, question=question,
         answer=answer, agent_route=route, sql_query=state.get("sql_query", ""),
     )
 
     return ChatResponse(
         conversation_id=conversation_id,
-        question=request.question,
+        question=question,
         answer=answer,
         route=route,
         agent_trace=state.get("agent_trace", []),

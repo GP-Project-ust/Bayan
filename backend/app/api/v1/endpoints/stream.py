@@ -31,6 +31,8 @@ from app.core.events import AgentEndPayload, ErrorPayload, FinalPayload, MetaPay
 from app.core.logging import logger
 from app.schemas.chat import TablePayload
 from app.services.auth.roles import resolve_allowed_views
+from app.services.auth.security.agent_access import AgentAccess, safe_history
+from app.services.auth.security.masking import redact_text
 
 router = APIRouter()
 
@@ -61,10 +63,8 @@ def chat_stream(request: ChatRequest, http_request: Request) -> StreamingRespons
     conversation_id = request.conversation_id or str(uuid.uuid4())
     tenant_id = _resolve_tenant_id(http_request)
     allowed_views = resolve_allowed_views(principal.roles, principal.allowed_views)
-    logger.info(
-        "بث وارد [%s] من %s: %s",
-        conversation_id[:8], principal.user_id[:11], request.question,
-    )
+    access = AgentAccess.from_request(http_request, principal)
+    question = redact_text(request.question)
 
     def event_stream() -> Iterator[str]:
         # 1) الحدث الأول دائماً: meta — هوية الطلب والمزوّد الحالي
@@ -92,11 +92,12 @@ def chat_stream(request: ChatRequest, http_request: Request) -> StreamingRespons
 
         try:
             # 2) بث تحديثات المخطط — كل تحديث = عقدة اكتملت
-            for update in bayan_graph.stream(
+            for update in access.stream(
+                bayan_graph,
                 {
-                    "question": request.question,
+                    "question": question,
                     "conversation_id": conversation_id,
-                    "history": [turn.model_dump() for turn in request.history],
+                    "history": safe_history(request.history),
                     "tenant_id": tenant_id,
                     "allowed_views": allowed_views,
                     "agent_trace": [],
@@ -109,7 +110,7 @@ def chat_stream(request: ChatRequest, http_request: Request) -> StreamingRespons
                         continue
                     agents.append(node_name)
                     route = node_state.get("route", route) or route
-                    answer = node_state.get("answer", "") or answer
+                    answer = redact_text(node_state.get("answer") or answer)
                     sql_query = node_state.get("sql_query", "") or sql_query
                     results = node_state.get("query_results") or results
                     if node_state.get("citations"):
@@ -135,7 +136,7 @@ def chat_stream(request: ChatRequest, http_request: Request) -> StreamingRespons
             report = _normalize_report(raw_report)
             _persist_history(
                 tenant_id=tenant_id, user_id=principal.user_id,
-                conversation_id=conversation_id, question=request.question,
+                conversation_id=conversation_id, question=question,
                 answer=answer, agent_route=route, sql_query=sql_query,
             )
             yield sse_event(
@@ -152,9 +153,11 @@ def chat_stream(request: ChatRequest, http_request: Request) -> StreamingRespons
                     report=report,
                 ),
             )
-        except Exception as exc:  # noqa: BLE001 — أي فشل يصل المستخدم بوضوح
-            logger.exception("فشل بث المحادثة [%s]", conversation_id[:8])
-            yield sse_event("error", ErrorPayload(code="graph_execution", message=str(exc)))
+        except Exception:
+            logger.warning("تعذر إتمام بث المحادثة")
+            yield sse_event(
+                "error", ErrorPayload(code="graph_execution", message="تعذر إتمام المحادثة."),
+            )
 
     return StreamingResponse(
         event_stream(),
