@@ -153,7 +153,8 @@ class QueryGateway:
             return [
                 {"role": "system", "content": (
                     "اكتب استعلام PostgreSQL SELECT واحدًا فقط من المشاهد المحددة. "
-                    "استخدم أسماء الأعمدة صراحة ولا تستخدم استعلامات فرعية أو CTE أو UNION. "
+                    "استخدم أسماء الأعمدة صراحة. يُسمح بـ WITH غير التكرارية وUNION ALL. "
+                    "استخدم UNION للأعمدة العامة فقط. تجنب الاستعلامات المتداخلة. "
                     f"حد الصفوف {max_rows}. لا تضف شرحًا.\n{schema}"
                 )},
                 {"role": "user", "content": redact_text(question)},

@@ -11,7 +11,7 @@ from .catalog_guard import GuardedView
 from .classification import FieldKind, classify_field
 from .masking import OutputField, denied, redact_text
 
-# Unsupported constructs are denied, including nested scopes, set operations,
+# Unsupported constructs are denied, including correlated subqueries,
 # arbitrary functions, casts, table-producing expressions, locks and SELECT INTO.
 _NODES = {
     exp.Select, exp.From, exp.Table, exp.TableAlias, exp.Join, exp.Column, exp.Identifier,
@@ -51,9 +51,97 @@ def _compile(query: str, views: tuple[GuardedView, ...], cap: int) -> Projection
     ):
         raise denied()
     statements = sqlglot.parse(query, read="postgres")
-    if len(statements) != 1 or type(statements[0]) is not exp.Select:
+    if len(statements) != 1 or type(statements[0]) not in (exp.Select, exp.Union):
         raise denied()
     stmt = statements[0]
+    catalog = {v.catalog.view: v for v in views}
+    if len(catalog) != len(views) or sum(isinstance(n, exp.Select) for n in stmt.walk()) > 16:
+        raise denied()
+    relations: dict[str, None] = {}
+    scopes: dict[str, tuple[OutputField, ...]] = {}
+    # Detach WITH so that each SELECT resolves only its own FROM and JOIN sources.
+    key = "with_" if "with_" in stmt.args else "with"
+    definitions = stmt.args.get(key)
+    if definitions is not None:
+        stmt.set(key, None)
+        _only(definitions, {"expressions"})
+        if not 1 <= len(definitions.expressions) <= 8:
+            raise denied()
+        for cte in definitions.expressions:
+            if type(cte) is not exp.CTE:
+                raise denied()
+            _only(cte, {"alias", "this"})
+            alias = cte.args["alias"]
+            name = _identifier(alias.this)
+            if alias.args.get("columns") or name in catalog or name in scopes:
+                raise denied()
+            scopes[name] = _body(cte.this, catalog, scopes, relations)
+    fields = _body(stmt, catalog, scopes, relations)
+    if definitions is not None:
+        stmt.set(key, definitions)
+    # Cap the final result only. Truncating a CTE can change aggregate values.
+    limit = stmt.args.get("limit")
+    size = cap + 1 if limit is None else min(cap + 1, int(limit.expression.this))
+    stmt = stmt.limit(size)
+    statement = stmt.sql(dialect="postgres", comments=False)
+    preview = stmt.transform(
+        lambda n: exp.Placeholder() if isinstance(n, exp.Literal) else n,
+    ).sql(dialect="postgres", comments=False)
+    return Projection(statement, preview, fields, tuple(relations), cap)
+
+
+def _only(node: exp.Expression, allowed: set[str]) -> None:
+    if any(value for key, value in node.args.items() if key not in allowed):
+        raise denied()
+
+
+def _body(stmt, catalog, scopes, relations) -> tuple[OutputField, ...]:
+    if type(stmt) not in (exp.Select, exp.Union):
+        raise denied()
+    limit = stmt.args.get("limit")
+    if limit is not None:
+        _only(limit, {"expression"})
+        if (
+            type(limit.expression) is not exp.Literal or not limit.expression.is_int
+            or int(limit.expression.this) < 0
+        ):
+            raise denied()
+    if type(stmt) is exp.Select:
+        return _select(stmt, catalog, scopes, relations)
+
+    _only(stmt, {"this", "expression", "distinct", "order", "limit"})
+    left = _body(stmt.this, catalog, scopes, relations)
+    right = _body(stmt.expression, catalog, scopes, relations)
+    if len(left) != len(right):
+        raise denied()
+    # PostgreSQL names set columns from the left branch. A mixed column must
+    # never inherit the more permissive label, even in a later CTE.
+    fields = tuple(
+        OutputField(a.name, a.kind if a.kind is b.kind else FieldKind.SENSITIVE)
+        for a, b in zip(left, right, strict=True)
+    )
+    public = {f.name for f in fields if f.kind is _PUBLIC}
+    if stmt.args.get("distinct") is not False and len(public) != len(fields):
+        # Duplicate elimination reveals equality of protected values.
+        raise denied()
+    order = stmt.args.get("order")
+    if order is not None:
+        _only(order, {"expressions"})
+        for term in order.expressions:
+            _only(term, {"this", "desc", "nulls_first"})
+            col = term.this
+            if (
+                type(term) is not exp.Ordered or type(col) is not exp.Column
+                or col.table or col.db or col.catalog or _identifier(col.this) not in public
+            ):
+                raise denied()
+    return fields
+
+
+def _select(stmt, catalog, scopes, relations) -> tuple[OutputField, ...]:
+    _only(stmt, {
+        "expressions", "from", "from_", "joins", "where", "having", "group", "order", "limit",
+    })
     for node in stmt.walk():
         if type(node) not in _NODES or (isinstance(node, exp.Select) and node is not stmt):
             raise denied()
@@ -72,22 +160,25 @@ def _compile(query: str, views: tuple[GuardedView, ...], cap: int) -> Projection
         if isinstance(node, exp.Literal) and node.is_string and redact_text(node.this) != node.this:
             raise denied()
 
-    catalog = {view.catalog.view: view for view in views}
-    bindings: dict[str, GuardedView] = {}
+    bindings: dict[str, tuple[OutputField, ...]] = {}
     for table in stmt.find_all(exp.Table):
         if table.catalog or not isinstance(table.parent, (exp.Join, exp.From)):
             raise denied()
         name = _identifier(table.this)
+        alias = _identifier(table.args["alias"].this) if table.alias else name
+        if alias in bindings:
+            raise denied()
+        if not table.db and name in scopes:
+            bindings[alias] = scopes[name]
+            continue
         view = catalog.get(name)
         if view is None:
             raise denied()
         schema, actual = view.qualified.split(".")
         if actual != name or (table.db and _identifier(table.args["db"]) != schema):
             raise denied()
-        alias = _identifier(table.args["alias"].this) if table.alias else name
-        if alias in bindings:
-            raise denied()
-        bindings[alias] = view
+        bindings[alias] = view.fields
+        relations[view.qualified] = None
         # Never let the connection search path select a different object.
         table.set("db", exp.to_identifier(schema, quoted=True))
         table.set("this", exp.to_identifier(name, quoted=True))
@@ -100,8 +191,8 @@ def _compile(query: str, views: tuple[GuardedView, ...], cap: int) -> Projection
         name = _identifier(column.this)
         prefix = _identifier(column.args["table"]) if column.table else None
         matches = [
-            f.kind for alias, view in bindings.items() if not prefix or alias == prefix
-            for f in view.fields if f.name == name
+            f.kind for alias, columns in bindings.items() if not prefix or alias == prefix
+            for f in columns if f.name == name
         ]
         if len(matches) != 1:
             raise denied()
@@ -114,7 +205,7 @@ def _compile(query: str, views: tuple[GuardedView, ...], cap: int) -> Projection
                 raise denied()
             # Expand against the approved snapshot, so new DB columns stay invisible.
             expressions.extend(
-                exp.column(f.name, quoted=True) for f in next(iter(bindings.values())).fields
+                exp.column(f.name, quoted=True) for f in next(iter(bindings.values()))
             )
         else:
             expressions.append(item)
@@ -171,23 +262,8 @@ def _compile(query: str, views: tuple[GuardedView, ...], cap: int) -> Projection
                 elif resolve(col) is not _PUBLIC:
                     raise denied()
 
-    limit = stmt.args.get("limit")
-    size = cap + 1
-    if limit is not None:
-        if not isinstance(limit.expression, exp.Literal) or not limit.expression.is_int:
-            raise denied()
-        size = min(size, int(limit.expression.this))
-        if size < 0:
-            raise denied()
     stmt.set("expressions", projections)
-    stmt = stmt.limit(size)
-    statement = stmt.sql(dialect="postgres", comments=False)
-    preview = stmt.transform(
-        lambda n: exp.Placeholder() if isinstance(n, exp.Literal) else n,
-    ).sql(dialect="postgres", comments=False)
-    return Projection(statement, preview, tuple(fields), tuple(
-        dict.fromkeys(view.qualified for view in bindings.values())
-    ), cap)
+    return tuple(fields)
 
 
 def plan_projection(query: str, views: tuple[GuardedView, ...], cap: int) -> Projection:

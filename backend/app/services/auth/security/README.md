@@ -81,7 +81,14 @@ The agent accepts one SELECT with direct views, aliases, explicitly resolved
 column references, joins on public keys, filters and supported aggregates.
 Single-view stars expand against the snapshot. Ambiguous names, duplicate
 outputs, unrecognized expressions, protected predicates and sort keys,
-CTEs, subqueries and set operations are rejected. The standalone historical
+recursive or nested WITH clauses and inline subqueries are rejected.
+A top-level WITH may define up to eight ordered, nonrecursive CTEs. Each
+one sees only approved physical views and earlier definitions. The whole
+statement may contain up to sixteen SELECTs. UNION ALL combines sensitivity
+by ordinal, suppressing mixed columns completely. UNION with duplicate
+elimination requires public outputs to avoid leaking protected equality.
+ORDER BY on a union may name public output columns only. Only the outer
+result receives the automatic row cap. The standalone historical
 AST validator and demo reader are compatibility helpers, outside this path.
 
 Direct sensitive columns retain their source rule through aliases. Derived

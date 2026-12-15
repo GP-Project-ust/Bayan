@@ -2021,7 +2021,22 @@ def guarded_views():
     "SELECT total FROM v_counts a JOIN v_counts b ON a.total = b.total",
     "SELECT COUNT(*) FROM v_contacts t(a,b,c,d,e)",
     "SELECT * FROM (SELECT email FROM v_contacts) t",
-    "WITH t AS (SELECT email FROM v_contacts) SELECT * FROM t",
+    "WITH t AS (SELECT email FROM v_contacts) SELECT * FROM t WHERE email IS NULL",
+    "WITH t AS (SELECT email AS x FROM v_contacts) SELECT x FROM t ORDER BY x",
+    "WITH t AS (SELECT total FROM v_block) SELECT total FROM v_counts",
+    "WITH t AS (DELETE FROM v_counts RETURNING total) SELECT * FROM t",
+    "WITH RECURSIVE t AS (SELECT total FROM v_counts) SELECT * FROM t",
+    "WITH t AS (SELECT total FROM t) SELECT * FROM t",
+    "WITH t AS (SELECT total FROM v_counts) SELECT * FROM other.t",
+    "WITH v_counts AS (SELECT amount FROM v_contacts) SELECT * FROM v_counts",
+    "WITH t(a) AS (SELECT amount FROM v_contacts) SELECT * FROM t",
+    "WITH t AS (SELECT amount FROM v_contacts) SELECT * FROM t UNION SELECT * FROM v_block",
+    "SELECT city FROM v_contacts UNION ALL SELECT email FROM v_contacts ORDER BY city",
+    "SELECT city FROM v_contacts UNION ALL SELECT amount, email FROM v_contacts",
+    "SELECT city FROM v_contacts UNION ALL SELECT total FROM v_restricted",
+    "SELECT total FROM v_counts EXCEPT SELECT amount FROM v_contacts",
+    "SELECT total FROM v_counts UNION SELECT amount FROM v_contacts ORDER BY 1",
+    "SELECT total FROM v_counts UNION SELECT amount FROM v_contacts LIMIT -1",
     "SELECT email FROM v_contacts UNION SELECT phone FROM v_contacts",
     "SELECT amount FROM v_contacts FOR UPDATE",
     "SELECT amount FROM v_contacts; SELECT total FROM v_counts",
@@ -2035,6 +2050,33 @@ def test_projection_rejects_unresolved_or_protected_operations(guarded_views, st
 
     with pytest.raises(AuthorizationError):
         plan_projection(statement, guarded_views, 50)
+
+
+def test_compound_projection_preserves_lineage_and_global_limit(guarded_views):
+    from app.services.auth.security import DataMaskingEngine, FieldKind
+    from app.services.auth.security.sql_projection import plan_projection
+
+    plan = plan_projection(
+        "WITH t AS (SELECT email AS x FROM v_contacts WHERE city = 'fixture-city'), "
+        "u AS (SELECT * FROM t) SELECT x AS label FROM u", guarded_views, 5,
+    )
+    assert plan.fields[0].kind is FieldKind.EMAIL
+    assert plan.relations == ("public.v_contacts",)
+    assert "fixture-city" not in plan.preview
+    assert plan.statement.count("LIMIT") == 1 and plan.statement.endswith("LIMIT 6")
+    mixed = plan_projection(
+        "WITH t AS (SELECT city AS x FROM v_contacts UNION ALL SELECT email FROM v_contacts) "
+        "SELECT x AS city FROM t", guarded_views, 5,
+    )
+    assert DataMaskingEngine.release(mixed.fields, ("city",), [("a@example.test",)]) == [
+        {"city": "***"},
+    ]
+    union = plan_projection(
+        "SELECT total FROM v_counts UNION SELECT amount FROM v_contacts ORDER BY total LIMIT 2",
+        guarded_views, 5,
+    )
+    assert union.relations == ("public.v_counts", "public.v_contacts")
+    assert union.statement.endswith("LIMIT 2")
 
 
 def test_projection_tracks_aliases_expressions_and_upstream_masking(guarded_views):
@@ -2362,6 +2404,15 @@ def test_live_guarded_sql_postgres(pg_dsn, auth_repo, scoped_semantic_repo):
             "SELECT lower(email) AS label, student_name AS person FROM v_contacts", 10,
         )
         assert derived.rows == [{"label": "***", "person": "أ*** م***"}] * 2
+        compound = gateway.execute(
+            "WITH t AS (SELECT email FROM v_contacts) SELECT * FROM t "
+            "UNION ALL SELECT email FROM v_contacts", 3,
+        )
+        assert compound.rows == [{"email": "s***@***"}] * 3 and compound.truncated
+        assert gateway.execute(
+            "WITH t AS (SELECT amount FROM v_contacts) SELECT SUM(amount) AS total FROM t "
+            "UNION SELECT amount FROM v_contacts ORDER BY total", 1,
+        ).rows == [{"total": 25}]
         with pytest.raises(ProjectionRejected):
             gateway.execute("SELECT amount FROM public.v_contacts", 10)
         store.revoke(
