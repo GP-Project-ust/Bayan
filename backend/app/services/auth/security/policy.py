@@ -3,7 +3,7 @@
 Both source_id and ResourcePolicy must come from server-selected resources and
 trusted storage. The caller is responsible for authenticating the Principal,
 binding the actual DB connection to that source, and enforcing the decision.
-The Restricted grant store and masking pipeline are not enabled in phase one.
+Only the authorized catalog can validate transitive dependencies.
 """
 
 from __future__ import annotations
@@ -14,6 +14,8 @@ from app.services.auth.tenant_scope import _valid_identifier
 from app.services.onboarding.governance.identity import AuthorizationError, Principal
 from app.services.onboarding.indexing.models import SemanticEntry
 
+from .classification import FieldHandling, classify_entry_fields
+from .grants import RestrictedAccess
 from .models import DecisionReason, PolicyEffect, ResourcePolicy, SecurityDecision, SecurityTier
 
 
@@ -24,10 +26,20 @@ def _deny(reason: DecisionReason, tier: SecurityTier | None = None) -> SecurityD
 class SecurityPolicyEngine:
     """Evaluate a single authoritative SQL resource against the authenticated scope."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, access: RestrictedAccess | None = None) -> None:
         self._authorization = AuthorizationEngine()
+        self._access = access
 
     def evaluate(
+        self, principal: Principal | None, *, source_id: str, policy: ResourcePolicy,
+    ) -> SecurityDecision:
+        """A single declaration cannot authorize unresolved upstream relations."""
+        result = self._evaluate_direct(principal, source_id=source_id, policy=policy)
+        if result.allows_raw and policy.dependencies:
+            return _deny(DecisionReason.DEPENDENCY_DENIED, policy.tier)
+        return result
+
+    def _evaluate_direct(
         self, principal: Principal | None, *, source_id: str, policy: ResourcePolicy,
     ) -> SecurityDecision:
         try:
@@ -67,8 +79,8 @@ class SecurityPolicyEngine:
                 PolicyEffect.MASK_REQUIRED, DecisionReason.MASK_REQUIRED, tier,
             )
         if tier is SecurityTier.RESTRICTED:
-            # A wildcard administrator entitlement or a view-name grant is not
-            # an explicit Restricted grant. AK-03.05 will implement that store.
+            if isinstance(self._access, RestrictedAccess) and self._access.permits(context, policy):
+                return SecurityDecision(PolicyEffect.ALLOW, DecisionReason.RESTRICTED_GRANTED, tier)
             return _deny(DecisionReason.RESTRICTED_GRANT_REQUIRED, tier)
         return _deny(DecisionReason.INVALID_POLICY)
 
@@ -80,10 +92,33 @@ class SecurityPolicyEngine:
             policy = ResourcePolicy.from_entry(entry)
         except (TypeError, ValueError):
             return _deny(DecisionReason.INVALID_POLICY)
-        return self.evaluate(principal, source_id=source_id, policy=policy)
+        result = self.evaluate(principal, source_id=source_id, policy=policy)
+        if result.allows_raw and not self._fields_allowed(entry):
+            return _deny(DecisionReason.FIELD_DENIED, policy.tier)
+        return result
+
+    @staticmethod
+    def _fields_allowed(entry: SemanticEntry) -> bool:
+        """Block secrets throughout lineage and withhold sensitive output views."""
+        try:
+            if "dependencies" not in entry.metadata_payload:
+                return False
+            fields = classify_entry_fields(entry)
+            columns = entry.metadata_payload["columns"]
+            for field, column in zip(fields, columns, strict=True):
+                if not field.column.isidentifier() or field.handling is FieldHandling.BLOCK:
+                    return False
+                if entry.entry_type == "view" and field.handling is FieldHandling.PROTECT:
+                    return False
+                if "classification" in column:
+                    if SecurityTier.parse(column["classification"]) is not SecurityTier.PUBLIC:
+                        return False
+            return True
+        except (ValueError, TypeError):
+            return False
 
     @staticmethod
     def require_raw(decision: SecurityDecision) -> None:
-        """The phase-one raw-data gate never accepts a mask obligation."""
+        """A masking obligation never permits raw release."""
         if not isinstance(decision, SecurityDecision) or not decision.allows_raw:
             raise AuthorizationError("data_access_denied", "الوصول إلى البيانات غير مصرح به.")

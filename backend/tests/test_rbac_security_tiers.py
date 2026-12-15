@@ -1,4 +1,4 @@
-"""AK-02 security regression tests against both auth repository implementations."""
+"""AK-02/03 security regressions against both auth and semantic repositories."""
 
 from __future__ import annotations
 
@@ -1085,6 +1085,7 @@ def _indexed_view(name, *, tenant="tenant-a", source="source-a", schema="public"
             technical_name=name, label_ar=name, description_ar="Public metric",
             description_source="fixture", classification=level, concepts=(name,), synonyms=(),
             searchable_text=name, metadata_payload={
+                "dependencies": [],
                 "columns": [{"name": "total", "data_type": "integer"}],
             },
             metadata_fingerprint="fixture", content_hash="fixture",
@@ -1545,3 +1546,310 @@ def test_security_engine_uses_authenticated_roles_and_actual_index_metadata(
         service.validate_token(token), source_id="source-a", entry=entries["v_totals"],
     )
     assert denied.reason.value == "identity_required"
+
+
+# AK-03.04–06: exact Restricted approvals and dependency-aware catalog filtering.
+
+
+def _relation(name, *, dependencies=(), kind="view", **kwargs):
+    from dataclasses import replace
+
+    record = _indexed_view(name, **kwargs)
+    entry = record.entry
+    payload = {
+        **entry.metadata_payload, "dependencies": list(dependencies),
+        "schema": entry.schema_name, "name": name, "object_type": kind,
+        "schema_qualified_name": entry.schema_qualified_name,
+    }
+    return replace(record, entry=replace(
+        entry, entry_type=kind, metadata_payload=payload,
+        object_ref=f"{entry.source_id}::{entry.schema_name}::{entry.technical_name}",
+    ))
+
+
+def test_phase_two_blocks_unsafe_lineage_and_preserves_independent_views(scoped_semantic_repo):
+    from app.services.auth.resource_scope import resolve_query_scope
+    from app.services.auth.security import SecurityPolicyEngine
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    records = [
+        _relation("base", kind="table"),
+        _relation("v_safe", dependencies=["public.base"]),
+        _relation("v_summary", dependencies=["public.v_safe"]),
+        _relation("secrets", kind="table", level="blacklist"),
+        _relation("v_private", level="BlackList"),
+        _relation("v_alias", dependencies=["public.secrets"]),
+        _relation("v_nested", dependencies=["public.v_alias"]),
+        _relation("v_join", dependencies=["public.v_safe", "public.v_private"]),
+        _relation("v_missing", dependencies=["public.absent"]),
+        _relation("v_invalid", dependencies=["base"]),
+        _relation("v_cycle_a", dependencies=["public.v_cycle_b"]),
+        _relation("v_cycle_b", dependencies=["public.v_cycle_a"]),
+        _relation("v_cycle_alias", dependencies=["public.v_cycle_a"]),
+        _relation("v_twin"), _relation("v_twin", schema="other", level="blacklist"),
+        _relation("v_masked", level="masked"),
+        _relation("v_masked_alias", dependencies=["public.v_masked"]),
+        _relation("v_locked", level="restricted"),
+        _relation("v_locked_alias", dependencies=["public.v_locked"]),
+        _relation("v_unknown", level="legacy"),
+    ]
+    repo = scoped_semantic_repo
+    repo.apply_changes(tenant_id="tenant-a", source_id="source-a", upserts=records, retire_ids=[])
+    principal = _resource_principal("owner")
+    scope = resolve_query_scope(principal, source_id="source-a", repository=repo)
+    assert scope.allowed_views == ("v_safe", "v_summary")
+    assert scope.restricted_views == ()
+    scope.require_views(["public.v_safe", "public.v_summary"])
+    for name in ("public.base", "public.v_nested", "public.v_twin", "public.v_private"):
+        with pytest.raises(AuthorizationError):
+            scope.require_views(["public.v_safe", name])
+    # A standalone decision cannot establish transitive authorization.
+    result = SecurityPolicyEngine().evaluate_entry(
+        principal, source_id="source-a", entry=records[2].entry,
+    )
+    assert result.reason.value == "dependency_denied"
+    limited = _resource_principal("analyst", views=("v_summary",))
+    assert resolve_query_scope(limited, source_id="source-a", repository=repo).catalog == ()
+
+
+def test_phase_two_resolves_discovery_dependencies_when_blacklist_is_not_indexed(
+    scoped_semantic_repo,
+):
+    from app.services.auth.resource_scope import resolve_query_scope
+    from app.services.onboarding.discovery import (
+        build_arabic_discovery_report,
+        normalize_discovered_objects,
+    )
+    from app.services.onboarding.indexing import IndexedRecord, SemanticEntryBuilder
+
+    raw = [
+        {"name": "sales", "object_type": "table"},
+        {"name": "excluded", "object_type": "table"},
+        {"name": "v_daily", "object_type": "view", "dependencies": ["public.sales"]},
+        {"name": "v_other", "object_type": "view", "dependencies": ["public.excluded"]},
+    ]
+    for row in raw:
+        row["columns"] = [{"name": "amount", "data_type": "numeric"}]
+    normalized = normalize_discovered_objects(
+        raw, source_id="source-a", source_name="Demo", catalog_alias="demo",
+    )
+    entries = SemanticEntryBuilder().build_from_report(
+        build_arabic_discovery_report(normalized, source_summary={}),
+        tenant_id="tenant-a", source_id="source-a", embedding_config_id="mock",
+        approved_semantics={"public.excluded": {"classification": "blacklist"}},
+    )
+    assert not any(entry.schema_qualified_name == "public.excluded" for entry in entries)
+    scoped_semantic_repo.apply_changes(
+        tenant_id="tenant-a", source_id="source-a", retire_ids=[],
+        upserts=[IndexedRecord(entry=entry, embedding=(1.0, 0.0, 0.0)) for entry in entries],
+    )
+    scope = resolve_query_scope(
+        _resource_principal("owner"), source_id="source-a", repository=scoped_semantic_repo,
+    )
+    assert scope.qualified_views == ("public.v_daily",)
+
+
+def test_phase_two_projection_excludes_samples_free_text_and_unsafe_columns(scoped_semantic_repo):
+    from dataclasses import replace
+
+    from app.services.auth.resource_scope import resolve_query_scope
+
+    def with_metadata(name, payload):
+        record = _indexed_view(name)
+        return replace(record, entry=replace(
+            record.entry, label_ar="hidden", description_ar="hidden", concepts=("hidden",),
+            synonyms=("hidden",), metadata_payload=payload,
+        ))
+
+    column = {
+        "name": "metric", "data_type": "integer", "categorical_values": ["hidden"],
+        "description_ar": "hidden", "label_ar": "hidden", "ar_type": "hidden",
+    }
+    records = [
+        with_metadata("v_safe", {"columns": [column], "dependencies": []}),
+        with_metadata("v_legacy", {"columns": [column]}),
+        with_metadata("v_malformed", {"columns": [column], "dependencies": None}),
+        with_metadata("v_conflict", {"columns": [column], "dependencies": [], "name": "other"}),
+    ]
+    for index, unsafe in enumerate((
+        {"name": "password"}, {"name": "email"}, {"name": "x", "classification": "Blacklist"},
+        {"name": "x", "categorical_values": ["private@example.test"]},
+        {"name": "x", "classification": "Restricted"}, {"name": "amount + 1"},
+    )):
+        records.append(with_metadata(
+            f"v_unsafe_{index}", {"columns": [column, unsafe], "dependencies": []},
+        ))
+    repo = scoped_semantic_repo
+    repo.apply_changes(tenant_id="tenant-a", source_id="source-a", upserts=records, retire_ids=[])
+    scope = resolve_query_scope(_resource_principal("admin"), source_id="source-a", repository=repo)
+    assert scope.allowed_views == ("v_safe",)
+    assert scope.catalog[0].columns[0].type == "رقم"
+    assert scope.catalog[0].source == "semantic_v2"
+    assert "hidden" not in repr(scope.catalog)
+    assert "private@example.test" not in repr(scope.catalog)
+    assert records[0].entry.metadata_payload["columns"][0]["categorical_values"] == ["hidden"]
+
+
+@pytest.mark.parametrize("role", ["owner", "admin", "analyst", "viewer"])
+def test_phase_two_restricted_requires_an_exact_approval_for_every_role(auth_repo, role):
+    from dataclasses import replace
+
+    from app.services.auth.security import (
+        ResourcePolicy,
+        RestrictedGrantStore,
+        SecurityPolicyEngine,
+    )
+    from app.services.auth.tenant_scope import TenantContext
+
+    _, actor, _ = _manager(auth_repo)
+    user = _account(auth_repo)
+    _update_membership(auth_repo, user, roles=[role], views=["v_budget", "v_other"])
+    service = AuthService(repository=auth_repo)
+    principal = service.login(email=user["email"], password=PASSWORD)["principal"]
+    context = TenantContext.from_principal(principal)
+    store = RestrictedGrantStore(auth_repo)
+    entry = _relation("v_budget", level="restricted").entry
+
+    def evaluate(engine, resource=entry, subject=principal):
+        return engine.evaluate_entry(subject, source_id=resource.source_id, entry=resource)
+
+    def current_engine():
+        return SecurityPolicyEngine(access=store.load(context, source_id="source-a"))
+
+    assert not evaluate(current_engine()).allows_raw
+    for _ in range(2):
+        store.grant(actor.principal, user_id=user["user_id"], entry=entry)
+    engine = current_engine()
+    assert evaluate(engine).reason.value == "restricted_granted"
+    engine.require_raw(evaluate(engine))
+    assert not evaluate(SecurityPolicyEngine()).allows_raw
+    for changed in (
+        replace(entry, metadata_fingerprint="changed"),
+        replace(entry, classification="blacklist"),
+        replace(entry, classification="masked"),
+        _relation("v_budget", level="restricted", schema="other").entry,
+        _relation("v_budget", level="restricted", source="source-b").entry,
+        _relation("v_other", level="restricted").entry,
+    ):
+        assert not evaluate(engine, changed).allows_raw
+    for other in (
+        replace(principal, membership_id="another"),
+        replace(principal, user_id="another"),
+        replace(principal, tenant_id="tenant-b"),
+    ):
+        assert not evaluate(engine, subject=other).allows_raw
+    if role in ("viewer", "analyst"):
+        assert not evaluate(engine, subject=replace(principal, allowed_views=())).allows_raw
+    for _ in range(2):
+        store.revoke(
+            actor.principal, user_id=user["user_id"], policy=ResourcePolicy.from_entry(entry),
+        )
+    assert not evaluate(current_engine()).allows_raw
+
+
+def test_phase_two_enforces_live_member_grants_in_catalog(auth_repo, scoped_semantic_repo):
+    from dataclasses import replace
+
+    from app.services.auth.member_repository import TenantMemberRepository
+    from app.services.auth.resource_scope import resolve_query_scope
+    from app.services.auth.security import RestrictedGrantStore
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    _, actor, _ = _manager(auth_repo)
+    members = TenantMemberRepository(auth_repo)
+    viewer = _new_member(members, actor, views=("v_budget", "v_rollup", "v_general"))
+    service = AuthService(repository=auth_repo)
+    principal = service.login(email=viewer.email, password=PASSWORD)["principal"]
+    store = RestrictedGrantStore(auth_repo)
+    budget = _relation("v_budget", level="restricted")
+    repo = scoped_semantic_repo
+    repo.apply_changes(
+        tenant_id="tenant-a", source_id="source-a", retire_ids=[],
+        upserts=[budget, _relation("v_rollup", dependencies=["public.v_budget"]),
+                 _relation("v_general")],
+    )
+
+    def resolve(subject):
+        return resolve_query_scope(
+            subject, source_id="source-a", repository=repo, grant_store=store,
+        )
+
+    assert resolve(principal).allowed_views == ("v_general",)
+    store.grant(actor.principal, user_id=viewer.user_id, entry=budget.entry)
+    assert resolve_query_scope(
+        principal, source_id="source-a", repository=repo,
+    ).allowed_views == ("v_general",)
+    scope = resolve(principal)
+    assert scope.allowed_views == ("v_budget", "v_general", "v_rollup")
+    assert scope.restricted_views == ("public.v_budget", "public.v_rollup")
+    scope.require_views(["public.v_rollup", "public.v_budget"])
+    for changed in (
+        replace(budget.entry, classification="blacklist"),
+        replace(budget.entry, metadata_fingerprint="new-structure"),
+    ):
+        repo.apply_changes(
+            tenant_id="tenant-a", source_id="source-a", retire_ids=[],
+            upserts=[replace(budget, entry=changed)],
+        )
+        assert resolve(principal).allowed_views == ("v_general",)
+    repo.apply_changes(tenant_id="tenant-a", source_id="source-a", upserts=[budget], retire_ids=[])
+    members.update_member(actor, viewer.user_id, is_active=False)
+    with pytest.raises(AuthorizationError):
+        resolve(principal)
+    members.update_member(actor, viewer.user_id, is_active=True)
+    fresh = service.login(email=viewer.email, password=PASSWORD)["principal"]
+    assert resolve(fresh).allowed_views == ("v_general",)
+
+
+def test_phase_two_grant_management_denies_self_foreign_ineligible_and_stale_actor(auth_repo):
+    from app.services.auth.member_repository import TenantMemberRepository
+    from app.services.auth.security import RestrictedGrantStore
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    admin, actor, token = _manager(auth_repo, role="admin")
+    owner, _, _ = _manager(auth_repo)
+    foreign, _, _ = _manager(auth_repo, tenant="tenant-b")
+    members = TenantMemberRepository(auth_repo)
+    viewer = _new_member(members, actor, views=("v_budget",))
+    service = AuthService(repository=auth_repo)
+    principal = service.login(email=viewer.email, password=PASSWORD)["principal"]
+    store = RestrictedGrantStore(auth_repo)
+    entry = _relation("v_budget", level="restricted").entry
+    for user in (admin, owner, foreign):
+        with pytest.raises(AuthorizationError):
+            store.grant(actor.principal, user_id=user["user_id"], entry=entry)
+    with pytest.raises(AuthorizationError):
+        store.grant(principal, user_id=admin["user_id"], entry=entry)
+    for wrong in (
+        _relation("v_other", level="restricted"),
+        _relation("v_budget", level="restricted", tenant="tenant-b"),
+    ):
+        with pytest.raises(AuthorizationError):
+            store.grant(actor.principal, user_id=viewer.user_id, entry=wrong.entry)
+    for level in ("blacklist", "masked", "public"):
+        with pytest.raises(ValueError):
+            store.grant(
+                actor.principal, user_id=viewer.user_id,
+                entry=_relation("v_budget", level=level).entry,
+            )
+    assert service.logout(token)
+    with pytest.raises(AuthorizationError):
+        store.grant(actor.principal, user_id=viewer.user_id, entry=entry)
+
+
+def test_phase_two_grant_failure_never_falls_back():
+    from app.services.auth.resource_scope import resolve_query_scope
+    from app.services.onboarding.governance.identity import AuthorizationError
+    from app.services.onboarding.indexing import InMemorySemanticRepository
+
+    class UnavailableGrants:
+        def load(self, *args, **kwargs):
+            raise RuntimeError("private details")
+
+    with pytest.raises(AuthorizationError) as denied:
+        resolve_query_scope(
+            _resource_principal("owner"), source_id="source-a",
+            repository=InMemorySemanticRepository(), grant_store=UnavailableGrants(),
+        )
+    assert denied.value.code == "catalog_unavailable"
+    assert "private details" not in str(denied.value)

@@ -8,6 +8,7 @@ from .classification import (
     classify_entry_fields,
     classify_field,
 )
+from .grants import RestrictedAccess, RestrictedGrantStore
 from .models import DecisionReason, PolicyEffect, ResourcePolicy, SecurityDecision, SecurityTier
 from .policy import SecurityPolicyEngine
 
@@ -19,6 +20,8 @@ __all__ = [
     "FieldKind",
     "PolicyEffect",
     "ResourcePolicy",
+    "RestrictedAccess",
+    "RestrictedGrantStore",
     "SecurityDecision",
     "SecurityPolicyEngine",
     "SecurityTier",

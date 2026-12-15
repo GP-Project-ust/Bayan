@@ -139,6 +139,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_bay_memberships_tenant_user
     ON bay_memberships (tenant_id, user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_bay_memberships_binding
     ON bay_memberships (membership_id, user_id, tenant_id);
+CREATE TABLE IF NOT EXISTS bay_restricted_view_grants (
+    tenant_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    membership_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    schema_name TEXT NOT NULL,
+    view_name TEXT NOT NULL,
+    metadata_fingerprint TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, membership_id, source_id, schema_name, view_name),
+    FOREIGN KEY (membership_id, user_id, tenant_id)
+        REFERENCES bay_memberships (membership_id, user_id, tenant_id) ON DELETE CASCADE
+);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_bay_users_email_lower ON bay_users (lower(email));
 CREATE INDEX IF NOT EXISTS idx_bay_memberships_tenant_active
     ON bay_memberships (tenant_id, is_active, user_id);
@@ -563,6 +575,8 @@ class InMemoryAuthRepository:
         self._lock = threading.RLock()
         self._users: dict[str, dict[str, Any]] = {}
         self._memberships: dict[str, dict[str, Any]] = {}
+        # (tenant, user, membership) -> (source, schema, view) -> approved structure.
+        self._restricted_grants: dict[tuple[str, str, str], dict[tuple[str, str, str], str]] = {}
         self._sessions: dict[str, dict[str, Any]] = {}
 
     def ensure_schema(self) -> None:

@@ -16,10 +16,12 @@
 - `ResourceAuthorization` provides explicit chat/document/report/conversation
   permission and tenant checks. For private conversations/reports it also
   requires matching ownership.
-- `resolve_query_scope(principal, source_id=..., repository=...)` intersects
-  grants with the authoritative tenant/source catalog. No demo fallback.
-  Public views only until AK-03 applies masking and Restricted policy.
-  Ambiguous, foreign, retired and non-public objects are not exposed.
+- `resolve_query_scope(principal, source_id=..., repository=..., grant_store=...)`
+  checks the live tenant/source catalog and its dependencies. Pass a
+  `RestrictedGrantStore` backed by the current auth repository to enable
+  explicit Restricted approvals. See [the policy contract](security/README.md).
+  Stop on an empty scope or an authorization error. Use `scope.catalog`
+  directly and call `scope.require_views` with every resolved relation.
 
 ## Integration obligations (not implemented by this branch)
 

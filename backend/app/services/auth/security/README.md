@@ -1,33 +1,65 @@
-# AK-03 phase one — security foundations (FR-29)
+# AK-03.01–06 — security policy and authorized catalogs (FR-29)
 
-Implemented in auth/security without modifying shared agent contracts.
+Use an authenticated Principal and a source selected by the server for that
+tenant. Rebuild the scope on every request. Never deserialize approvals,
+policies, or identities from a client or a model.
 
-- SecurityTier parses the four explicit catalog declarations. Missing,
-  unknown and malformed classifications are rejected.
-- ResourcePolicy identifies an active view/table by tenant, source, schema
-  and name. SecurityDecision has explicit ALLOW, DENY and MASK_REQUIRED
-  outcomes. It cannot be used as a boolean.
-- SecurityPolicyEngine uses the AK-02 AuthorizationEngine/TenantContext.
-  It requires an institutional role, chat permission, matching tenant and
-  source, and a matching view entitlement. Physical tables are denied.
-  Blacklist always denies. Restricted denies until the explicit grant
-  mechanism (AK-03.05). Masked produces an obligation, not raw-data access.
-- The existing internal resolve_query_scope helper uses this engine and
-  still exposes only declared Public views. The frozen SQL catalog and
-  existing REST/SSE execution path are not replaced by this phase.
-- classify_field/classify_entry_fields inspect existing semantic metadata:
-  technical names, Arabic labels/descriptions, semantic type, key flags,
-  data type and bounded, high-confidence patterns in categorical samples.
-  Findings contain only column identity, kind and evidence code, never
-  sample values. Secret -> BLOCK; recognized sensitive field -> PROTECT;
-  unclassified -> REVIEW. Unknown is not certified safe.
-- Classification is intentionally conservative, not proof of anonymity.
-  A Public declaration may still contain sensitive fields. Phase one does
-  not sanitize metadata, query output, aliases, expressions or LLM inputs.
-  AK-03.06–11 must enforce field handling and provenance before release.
+```python
+from app.services.auth.resource_scope import resolve_query_scope
+from app.services.auth.security import RestrictedGrantStore
 
-Trust boundary: use only a server-authenticated Principal and resource/source
-identifiers from trusted storage. The decision does not authenticate tokens,
-certify source connection binding, or itself execute/mask SQL. The complete
-Blacklist pipeline, explicit Restricted grants, masking, categorical sample
-remediation and runtime enforcement remain separate acceptance gates.
+grants = RestrictedGrantStore(auth_repository)
+scope = resolve_query_scope(
+    principal, source_id=source_id, repository=semantic_repository, grant_store=grants,
+)
+# Stop on an empty catalog. Use scope.catalog directly for authorized metadata.
+# After resolving every relation in the SQL AST against the same source:
+scope.require_views(resolved_schema_qualified_names)
+```
+
+| Tier | Eligibility for the raw query scope |
+| --- | --- |
+| Public | Requires chat permission, role/view entitlement and valid lineage. |
+| Masked | Withheld pending server-side masking. |
+| Restricted | Additionally requires an exact, current approval, including for owners. |
+| Blacklist | Always excluded, including through dependencies and aliases. |
+
+The in-memory and pgvector readers inspect active views and tables from one
+tenant/source snapshot. The ordinary views-only lookup omits blocked entries
+and physical tables. A missing dependency, ambiguous view name, cycle,
+invalid identity or unknown classification excludes the affected paths.
+Public tables can establish lineage but never become query targets. Views
+must declare dependencies explicitly (an empty array is valid). Reindex
+legacy entries lacking this metadata. A standalone decision cannot certify
+a dependent view.
+
+The catalog contains technical identifiers and normalized types. Free text,
+samples and synonyms are excluded. Field discovery checks names, labels,
+types, key flags and categorical patterns. Secrets block the relation.
+Views with recognized sensitive fields are withheld until masking is wired.
+A REVIEW finding relies on the declared resource tier and warrants human
+review. The classifier cannot prove the absence of personal data.
+
+## Restricted approvals
+
+Use `grants.grant(manager, user_id=..., entry=...)` with the authoritative
+active Restricted entry. Use `grants.revoke(manager, user_id=..., policy=...)`
+with its exact ResourcePolicy, even after retirement. These are server-side
+methods. They share the live member management checks, self-edit protection,
+and tenant write lock. Repeated writes are idempotent.
+
+The auth schema creates `bay_restricted_view_grants` with a composite membership
+foreign key. An approval matches tenant, user, membership, source, schema,
+view and structural fingerprint. Changed roles, allowed views or member
+activation clear the membership's approvals along with session invalidation.
+Omitting the store excludes Restricted. Storage errors abort scope resolution.
+`scope.restricted_views` also flags authorized descendants of Restricted views.
+
+## Integration boundary
+
+The SQL executor must bind its read-only connection and search path to the
+same source, reject unresolved relations and check the complete AST. Never
+rebuild a catalog from short names or fall back to the demo catalog.
+AK-03.07–12 cover masking, index and prompt handling, and enforcement across
+SQL, REST/SSE and downstream consumers. This guard relies on current discovery
+metadata and cannot detect unreported changes in a live source.

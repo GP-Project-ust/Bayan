@@ -8,7 +8,6 @@ and writes at storage; these helpers do not authenticate or execute SQL.
 
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -27,6 +26,7 @@ from app.services.onboarding.governance.identity import AuthorizationError, Prin
 
 if TYPE_CHECKING:
     from app.agents.sql_catalog import CatalogEntry
+    from app.services.auth.security.grants import RestrictedGrantStore
     from app.services.onboarding.indexing.repository import SemanticIndexRepository
 
 
@@ -96,6 +96,7 @@ class AuthorizedQueryScope:
     source_id: str
     catalog: tuple[CatalogEntry, ...]
     qualified_views: tuple[str, ...]
+    restricted_views: tuple[str, ...] = ()
 
     @property
     def tenant_id(self) -> str:
@@ -124,16 +125,15 @@ class AuthorizedQueryScope:
 
 def resolve_query_scope(
     principal: Principal | None, *, source_id: str, repository: SemanticIndexRepository,
+    grant_store: RestrictedGrantStore | None = None,
 ) -> AuthorizedQueryScope:
-    """Intersect entitlement with an authoritative, source-specific live catalog.
+    """Authorize one request against live source metadata and explicit approvals.
 
-    No fallback to the static demo catalog. Until the data-tier engine (AK-03)
-    is integrated, expose only explicitly public views, never masked/restricted
-    data or blacklisted objects. The SQL executor must still enforce this
-    scope, validate AST relations, and use the source's read-only connection.
+    Missing grants deny Restricted. Masked remains withheld until a masking gate
+    exists. Callers must bind SQL to this same source and validate AST relations.
     """
     from app.services.auth.security import SecurityPolicyEngine
-    from app.services.onboarding.catalog import semantic_entry_to_catalog_entry
+    from app.services.auth.security.catalog_guard import authorized_catalog
 
     context = ResourceAuthorization().require_chat(principal)
     if not _valid_identifier(source_id):
@@ -142,39 +142,17 @@ def resolve_query_scope(
     if granted == []:
         return AuthorizedQueryScope(context, source_id, (), ())
     try:
-        # Ask the trusted repository for all classifications in the granted
-        # subset so an ambiguous relation name cannot be selected by filtering.
-        rows = repository.list_active_views(
-            tenant_id=context.tenant_id, source_id=source_id, allowed_views=granted,
+        access = None
+        if grant_store is not None:
+            access = grant_store.load(context, source_id=source_id)
+        catalog, qualified, restricted = authorized_catalog(
+            context, source_id=source_id, repository=repository,
+            views=granted, engine=SecurityPolicyEngine(access=access),
         )
-        if any(
-            row.tenant_id != context.tenant_id or row.source_id != source_id
-            or row.entry_type != "view" or row.indexing_state != "indexed"
-            for row in rows
-        ):
-            raise _denied("catalog_scope_invalid")
-        names = Counter(row.technical_name for row in rows)
-        engine = SecurityPolicyEngine()
-        chosen = sorted(
-            (
-                row for row in rows
-                if engine.evaluate_entry(
-                    context.principal, source_id=source_id, entry=row,
-                ).allows_raw
-                and names[row.technical_name] == 1
-                and _valid_identifier(row.schema_name)
-                and _valid_identifier(row.technical_name)
-                and row.schema_qualified_name == f"{row.schema_name}.{row.technical_name}"
-            ),
-            key=lambda row: row.technical_name,
-        )
-        catalog = tuple(semantic_entry_to_catalog_entry(row) for row in chosen)
-        return AuthorizedQueryScope(
-            context, source_id, catalog, tuple(row.schema_qualified_name for row in chosen),
-        )
+        return AuthorizedQueryScope(context, source_id, catalog, qualified, restricted)
     except AuthorizationError:
         raise
-    except Exception as exc:
+    except Exception:
         raise AuthorizationError(
             "catalog_unavailable", "تعذر التحقق من كتالوج المؤسسة.",
-        ) from exc
+        ) from None

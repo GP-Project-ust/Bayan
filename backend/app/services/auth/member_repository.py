@@ -21,7 +21,7 @@ from app.services.auth.repository import (
     PostgresAuthRepository,
     SessionBindingError,
 )
-from app.services.auth.roles import ORG_ADMIN_ROLES
+from app.services.auth.roles import ORG_ADMIN_ROLES, PERMISSION_MEMBERS_MANAGE
 from app.services.auth.service import build_principal
 from app.services.auth.tenant_scope import TenantContext
 from app.services.onboarding.governance.identity import AuthorizationError
@@ -116,14 +116,14 @@ def _from_row(row) -> MemberRecord:
     )
 
 
-def _live_context(context: TenantContext, session: dict | None) -> TenantContext:
+def _live_context(context: TenantContext, session: dict | None, permission: str) -> TenantContext:
     if session is None:
         raise AuthorizationError("identity_required", "الجلسة غير صالحة.")
     try:
         principal = build_principal(session)
     except SessionBindingError as exc:
         raise AuthorizationError("identity_required", "هوية الجلسة غير صالحة.") from exc
-    live = AuthorizationEngine().require_member_access(principal, context.tenant_id)
+    live = AuthorizationEngine().require(principal, context.tenant_id, permission)
     if (
         live.user_id != context.user_id
         or live.membership_id != context.membership_id
@@ -133,7 +133,9 @@ def _live_context(context: TenantContext, session: dict | None) -> TenantContext
         or live.permissions != context.permissions
     ):
         raise AuthorizationError("permission_denied", "تغير نطاق صلاحيات الجلسة.")
-    if len(live.roles) != 1 or not live.roles.issubset(ORG_ADMIN_ROLES):
+    if permission == PERMISSION_MEMBERS_MANAGE and (
+        len(live.roles) != 1 or not live.roles.issubset(ORG_ADMIN_ROLES)
+    ):
         raise AuthorizationError("permission_denied", "إدارة الأعضاء تتطلب دوراً إدارياً.")
     return live
 
@@ -155,10 +157,14 @@ class TenantMemberRepository:
         self._grant_validator = grant_validator
 
     @contextmanager
-    def _transaction(self, context: TenantContext, *, write=False):
+    def _transaction(
+        self, context: TenantContext, *, write=False, permission=PERMISSION_MEMBERS_MANAGE,
+    ):
         if not isinstance(context, TenantContext):
             raise AuthorizationError("identity_required", "هوية موثقة مطلوبة.")
-        AuthorizationEngine().require_member_access(context.principal, context.tenant_id)
+        if write and permission != PERMISSION_MEMBERS_MANAGE:
+            raise AuthorizationError("permission_denied", "إدارة الأعضاء تتطلب دوراً إدارياً.")
+        AuthorizationEngine().require(context.principal, context.tenant_id, permission)
         auth = self._auth
         if isinstance(auth, InMemoryAuthRepository):
             with auth._lock:
@@ -167,7 +173,7 @@ class TenantMemberRepository:
                     if session.get("session_id") == context.session_id
                 ]
                 session = auth.find_valid_session(matches[0]) if len(matches) == 1 else None
-                yield None, _live_context(context, session)
+                yield None, _live_context(context, session, permission)
             return
         auth.ensure_schema()
         with auth._connect() as conn, conn.cursor() as cur:
@@ -202,7 +208,7 @@ class TenantMemberRepository:
                 ("session_id", "user_id", "tenant_id", "membership_id",
                  "display_name", "roles", "allowed_views"), row, strict=True,
             ))
-            yield cur, _live_context(context, session)
+            yield cur, _live_context(context, session, permission)
 
     def _memory_records(self, tenant_id: str) -> list[MemberRecord]:
         auth = self._auth
@@ -353,8 +359,11 @@ class TenantMemberRepository:
                 self._grant_validator(actor.tenant_id, new_views)
             # Actor remains an active admin/owner, cannot mutate self, and tenant
             # writes are serialized. This preserves at least one administrator.
+            # Never revive old Restricted approvals after reactivation or a role/scope edit.
+            binding = (actor.tenant_id, user_id, current.membership_id)
             if cur is None:
                 auth = self._auth
+                auth._restricted_grants.pop(binding, None)
                 for member in auth._memberships.values():
                     if (
                         member["tenant_id"] == actor.tenant_id
@@ -385,6 +394,13 @@ class TenantMemberRepository:
                 )
                 if cur.rowcount != 1:
                     raise MemberIntegrityError("Membership update conflict")
+                cur.execute(
+                    """
+                    DELETE FROM bay_restricted_view_grants
+                    WHERE tenant_id = %s AND user_id = %s AND membership_id = %s
+                    """,
+                    binding,
+                )
                 cur.execute(
                     """
                     UPDATE bay_sessions SET revoked_at = NOW()
