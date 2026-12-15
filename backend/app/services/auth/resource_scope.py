@@ -132,6 +132,7 @@ def resolve_query_scope(
     data or blacklisted objects. The SQL executor must still enforce this
     scope, validate AST relations, and use the source's read-only connection.
     """
+    from app.services.auth.security import SecurityPolicyEngine
     from app.services.onboarding.catalog import semantic_entry_to_catalog_entry
 
     context = ResourceAuthorization().require_chat(principal)
@@ -153,11 +154,13 @@ def resolve_query_scope(
         ):
             raise _denied("catalog_scope_invalid")
         names = Counter(row.technical_name for row in rows)
+        engine = SecurityPolicyEngine()
         chosen = sorted(
             (
                 row for row in rows
-                if row.classification == "public"
-                and (granted is None or row.technical_name in granted)
+                if engine.evaluate_entry(
+                    context.principal, source_id=source_id, entry=row,
+                ).allows_raw
                 and names[row.technical_name] == 1
                 and _valid_identifier(row.schema_name)
                 and _valid_identifier(row.technical_name)
