@@ -52,8 +52,15 @@ class SessionBindingError(ValueError):
     """No unambiguous active membership for the requested session."""
 
 
+class AuthSchemaConflictError(RuntimeError):
+    """Legacy duplicates require explicit remediation, never automatic deletion."""
+
+
 def _valid_identity_id(value: Any) -> bool:
-    return isinstance(value, str) and bool(value) and value == value.strip()
+    return (
+        isinstance(value, str) and bool(value) and value == value.strip()
+        and value.isprintable()
+    )
 
 
 class AuthRepository(Protocol):
@@ -124,6 +131,79 @@ ALTER TABLE bay_sessions ADD COLUMN IF NOT EXISTS membership_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_bay_sessions_token ON bay_sessions (token_hash);
 """
 
+# New writes are constrained; NOT VALID foreign keys/checks preserve legacy rows.
+# Unique indexes cannot be installed over duplicates: fail the migration
+# atomically and require an explicit, backed-up administrator remediation.
+_AUTH_INTEGRITY_SQL = """
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bay_memberships_tenant_user
+    ON bay_memberships (tenant_id, user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bay_memberships_binding
+    ON bay_memberships (membership_id, user_id, tenant_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bay_users_email_lower ON bay_users (lower(email));
+CREATE INDEX IF NOT EXISTS idx_bay_memberships_tenant_active
+    ON bay_memberships (tenant_id, is_active, user_id);
+CREATE INDEX IF NOT EXISTS idx_bay_sessions_member_active
+    ON bay_sessions (tenant_id, user_id, membership_id) WHERE revoked_at IS NULL;
+
+DO $auth_integrity$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'bay_memberships'::regclass AND conname = 'fk_bay_member_user'
+    ) THEN
+        ALTER TABLE bay_memberships ADD CONSTRAINT fk_bay_member_user
+            FOREIGN KEY (user_id) REFERENCES bay_users (user_id) NOT VALID;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'bay_memberships'::regclass AND conname = 'ck_bay_member_shape'
+    ) THEN
+        ALTER TABLE bay_memberships ADD CONSTRAINT ck_bay_member_shape CHECK (
+            tenant_id <> '' AND tenant_id = btrim(tenant_id)
+            AND tenant_id !~ '[[:cntrl:]]'
+            AND membership_id <> '' AND membership_id = btrim(membership_id)
+            AND membership_id !~ '[[:cntrl:]]'
+            AND jsonb_typeof(roles) = 'array'
+            AND jsonb_typeof(allowed_views) = 'array'
+        ) NOT VALID;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'bay_sessions'::regclass AND conname = 'fk_bay_session_user'
+    ) THEN
+        ALTER TABLE bay_sessions ADD CONSTRAINT fk_bay_session_user
+            FOREIGN KEY (user_id) REFERENCES bay_users (user_id) NOT VALID;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'bay_sessions'::regclass AND conname = 'fk_bay_session_binding'
+    ) THEN
+        -- NULL membership_id is reserved for legacy unbound sessions.
+        -- The auth service rejects all such sessions; non-NULL binds exactly.
+        ALTER TABLE bay_sessions ADD CONSTRAINT fk_bay_session_binding
+            FOREIGN KEY (membership_id, user_id, tenant_id)
+            REFERENCES bay_memberships (membership_id, user_id, tenant_id) NOT VALID;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'bay_sessions'::regclass AND conname = 'ck_bay_session_scope'
+    ) THEN
+        ALTER TABLE bay_sessions ADD CONSTRAINT ck_bay_session_scope CHECK (
+            tenant_id <> '' AND tenant_id = btrim(tenant_id)
+            AND tenant_id !~ '[[:cntrl:]]'
+            AND (
+                membership_id IS NULL OR (
+                    membership_id <> '' AND membership_id = btrim(membership_id)
+                    AND membership_id !~ '[[:cntrl:]]'
+                )
+            )
+        ) NOT VALID;
+    END IF;
+END;
+$auth_integrity$;
+"""
+
+
 # جدول الأدوار المؤسسية — يُزرع مرة واحدة (idempotent) من تعريفات roles.py
 _ROLES_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS bay_roles (
@@ -171,7 +251,23 @@ class PostgresAuthRepository:
 
             with self._connect() as conn:
                 with conn.cursor() as cur:
+                    # Multiple application workers may initialize the same schema.
+                    cur.execute(
+                        "SELECT pg_advisory_xact_lock("
+                        "hashtextextended('bayan:auth-schema:' || current_schema(), 0))"
+                    )
                     cur.execute(_CREATE_SQL)
+                    try:
+                        cur.execute(_AUTH_INTEGRITY_SQL)
+                    except Exception as exc:
+                        from psycopg.errors import UniqueViolation
+
+                        if isinstance(exc, UniqueViolation):
+                            raise AuthSchemaConflictError(
+                                "Auth schema has duplicate memberships or email identities; "
+                                "review and remediate the existing records before migration."
+                            ) from exc
+                        raise
                     cur.execute(_ROLES_TABLE_SQL)
                     # زرع الأدوار النظامية (idempotent) — التعريف البرمجي مصدر الحقيقة
                     for role_key, definition in ROLE_DEFINITIONS.items():
@@ -274,6 +370,8 @@ class PostgresAuthRepository:
     def create_user(
         self, *, email: str, password_hash: str, display_name: str, tenant_id: str
     ) -> dict[str, Any]:
+        if not _valid_identity_id(tenant_id):
+            raise SessionBindingError("Invalid tenant identity")
         self.ensure_schema()
         user_id = f"usr_{uuid.uuid4().hex}"
         membership_id = f"mem_{uuid.uuid4().hex}"
@@ -507,9 +605,13 @@ class InMemoryAuthRepository:
     def create_user(
         self, *, email: str, password_hash: str, display_name: str, tenant_id: str
     ) -> dict[str, Any]:
+        if not _valid_identity_id(tenant_id):
+            raise SessionBindingError("Invalid tenant identity")
         user_id = f"usr_{uuid.uuid4().hex}"
         membership_id = f"mem_{uuid.uuid4().hex}"
         with self._lock:
+            if any(u["email"].lower() == email.lower() for u in self._users.values()):
+                raise ValueError("Account already exists")
             self._users[user_id] = {
                 "user_id": user_id,
                 "email": email,

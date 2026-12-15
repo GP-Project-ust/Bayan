@@ -184,8 +184,16 @@ def test_duplicate_membership_in_same_tenant_rejected(auth_repo):
     user = _account(auth_repo)
     service = AuthService(repository=auth_repo)
     token = service.login(email=user["email"], password=PASSWORD)["token"]
-    _add_membership(auth_repo, user, user["tenant_id"])
-    assert service.validate_token(token) is None
+    if isinstance(auth_repo, InMemoryAuthRepository):
+        # Corrupt in-memory state to exercise defense against legacy duplicates.
+        _add_membership(auth_repo, user, user["tenant_id"])
+        assert service.validate_token(token) is None
+    else:
+        from psycopg.errors import UniqueViolation
+
+        with pytest.raises(UniqueViolation):
+            _add_membership(auth_repo, user, user["tenant_id"])
+        assert service.validate_token(token) is not None
 
 
 def test_old_unbound_session_requires_login(auth_repo):
@@ -209,8 +217,15 @@ def test_malformed_membership_does_not_grant_roles(auth_repo):
     user = _account(auth_repo)
     service = AuthService(repository=auth_repo)
     token = service.login(email=user["email"], password=PASSWORD)["token"]
-    _update_membership(auth_repo, user, roles={"owner": True})
-    assert service.validate_token(token) is None
+    if isinstance(auth_repo, InMemoryAuthRepository):
+        _update_membership(auth_repo, user, roles={"owner": True})
+        assert service.validate_token(token) is None
+    else:
+        from psycopg.errors import CheckViolation
+
+        with pytest.raises(CheckViolation):
+            _update_membership(auth_repo, user, roles={"owner": True})
+        assert service.validate_token(token) is not None
 
 
 def test_tenant_context_is_immutable_and_bound_to_verified_identity(auth_repo):
@@ -359,8 +374,10 @@ def test_authorization_uses_current_membership_not_previous_role(auth_repo):
 def test_session_issuance_rejects_noncanonical_tenant(auth_repo, tenant):
     from app.services.auth.repository import SessionBindingError
 
-    # Model a pre-existing malformed membership, not a valid login identity.
-    user = _account(auth_repo, tenant=tenant)
+    # New malformed memberships are refused, and invalid session scopes remain denied.
+    with pytest.raises(SessionBindingError):
+        _account(auth_repo, tenant=tenant)
+    user = _account(auth_repo)
     with pytest.raises(SessionBindingError):
         auth_repo.create_session(
             user_id=user["user_id"], tenant_id=tenant, ttl_minutes=5,
@@ -374,12 +391,15 @@ def test_persisted_session_with_wrong_tenant_is_rejected(auth_repo):
     token = service.login(email=user["email"], password=PASSWORD)["token"]
     if isinstance(auth_repo, InMemoryAuthRepository):
         auth_repo._sessions[token]["tenant_id"] = " tenant-a"
+        assert service.validate_token(token) is None
     else:
+        from psycopg.errors import IntegrityError
+
         from app.services.auth.repository import _token_hash
 
-        with auth_repo._connect() as conn:
+        with pytest.raises(IntegrityError), auth_repo._connect() as conn:
             conn.execute(
                 "UPDATE bay_sessions SET tenant_id = %s WHERE token_hash = %s",
                 (" tenant-a", _token_hash(token)),
             )
-    assert service.validate_token(token) is None
+        assert service.validate_token(token) is not None

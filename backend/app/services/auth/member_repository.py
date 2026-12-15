@@ -232,13 +232,16 @@ class TenantMemberRepository:
             )))
         return sorted(records, key=lambda member: member.user_id)
 
-    def _get(self, cur, tenant_id: str, user_id: str) -> MemberRecord | None:
+    def _get(
+        self, cur, tenant_id: str, user_id: str, *, write=False,
+    ) -> MemberRecord | None:
         if cur is None:
             return next(
                 (m for m in self._memory_records(tenant_id) if m.user_id == user_id), None,
             )
         cur.execute(
-            _SELECT_MEMBERS + " AND m.user_id = %s LIMIT 2",
+            _SELECT_MEMBERS + " AND m.user_id = %s LIMIT 2"
+            + (" FOR UPDATE OF m FOR SHARE OF u" if write else ""),
             (tenant_id, user_id),
         )
         rows = cur.fetchall()
@@ -338,7 +341,7 @@ class TenantMemberRepository:
             raise ValueError("Invalid member update")
         views = None if allowed_views is None else _views(allowed_views)
         with self._transaction(context, write=True) as (cur, actor):
-            current = self._get(cur, actor.tenant_id, user_id)
+            current = self._get(cur, actor.tenant_id, user_id, write=True)
             if current is None:
                 return None
             # Conservative guards until the dedicated assignment/lifecycle service:
