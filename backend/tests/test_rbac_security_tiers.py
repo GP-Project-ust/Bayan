@@ -353,3 +353,33 @@ def test_authorization_uses_current_membership_not_previous_role(auth_repo):
     with pytest.raises(AuthorizationError) as denied:
         engine.require_member_access(service.validate_token(token), "tenant-a")
     assert denied.value.code == "permission_denied"
+
+
+@pytest.mark.parametrize("tenant", [" tenant-a", "tenant-a ", "", " "])
+def test_session_issuance_rejects_noncanonical_tenant(auth_repo, tenant):
+    from app.services.auth.repository import SessionBindingError
+
+    # Model a pre-existing malformed membership, not a valid login identity.
+    user = _account(auth_repo, tenant=tenant)
+    with pytest.raises(SessionBindingError):
+        auth_repo.create_session(
+            user_id=user["user_id"], tenant_id=tenant, ttl_minutes=5,
+            membership_id=user["membership_id"],
+        )
+
+
+def test_persisted_session_with_wrong_tenant_is_rejected(auth_repo):
+    user = _account(auth_repo)
+    service = AuthService(repository=auth_repo)
+    token = service.login(email=user["email"], password=PASSWORD)["token"]
+    if isinstance(auth_repo, InMemoryAuthRepository):
+        auth_repo._sessions[token]["tenant_id"] = " tenant-a"
+    else:
+        from app.services.auth.repository import _token_hash
+
+        with auth_repo._connect() as conn:
+            conn.execute(
+                "UPDATE bay_sessions SET tenant_id = %s WHERE token_hash = %s",
+                (" tenant-a", _token_hash(token)),
+            )
+    assert service.validate_token(token) is None
