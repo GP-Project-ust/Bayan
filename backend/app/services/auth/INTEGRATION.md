@@ -1,4 +1,4 @@
-# AK-02 integration handoff — Issue #64
+# AK-02 and AK-03 integration handoff — Issue #64
 
 ## Implemented within the auth/users ownership boundary
 
@@ -23,32 +23,21 @@
   Stop on an empty scope or an authorization error. Use `scope.catalog`
   directly and call `scope.require_views` with every resolved relation.
 
-## Integration obligations (not implemented by this branch)
+## Agent integration and remaining deployment work
 
-The frozen ADR-004/011 files are unchanged. New resource helpers are internal,
-not automatically enforced by every endpoint or agent.
+The branch connects REST and SSE to the guarded SQL agent and checks public
+RAG access using the server identity. The agent receives a restricted
+catalog before generation and publishes masked results ahead of analysis,
+report synthesis, history or streaming. Protected ADR-004/011 files remain
+unchanged. See [source configuration and limitations](security/README.md).
 
-| Consumer | Integration requirement | Owner |
-|---|---|---|
-| chat.py / stream.py | Authenticate and call require_chat; derive tenant exclusively from Principal; pass exact grant scope; reject unauthorized use before graph and before streaming | Integration lead |
-| sql_agent.py / execution | Resolve the active source from verified tenant, construct authorized scope, stop on empty, use its catalog (never static fallback), validate all resolved AST relation names, bind the read-only connection/search path to the same source | Integration lead + AK-03 |
-| rag_agent / documents | Scope retrieval by authenticated tenant, check documents.read/upload, keep classification filters; no cross-tenant fallback | Integration lead |
-| conversations | Keep storage predicates tenant + user; apply current resource permissions | Integration lead |
-| reports | Before export/download verify conversations.export and authoritative artifact tenant + owner; scope storage lookup as well | Reports owner |
-| audit | Record refusals and administrative actions without secrets, scoped by verified tenant | AK-04 |
-
-The existing REST/SSE endpoints already call resolve_allowed_views and forward
-the resulting scope. That is not a substitute for the integration obligations
-above: the existing SQL executor still uses a configured demo DSN, and the
-frozen catalog can fall back to static views. No claim of complete tenant SQL
-isolation is made until the lead's per-tenant connector and policy integration
-are tested together. AK-03 must add server-side masking before model access.
-
-Resource helpers must receive an authenticated server Principal and resource
-identifiers from trusted storage, never a body/header/LLM-generated identity.
-An AuthorizedQueryScope is request-local, not a reusable capability or a
-connection credential. Session/role changes must be rechecked on later requests.
-Do not bypass or monkeypatch the protected routing/state contracts in production.
+| Consumer | Remaining integration work |
+|---|---|
+| Tenant connector | Configure an institutional reader or bind the verified per-tenant registry. Validate actual Odoo views and discovery metadata. |
+| Semantic catalog | Reindex existing sources and review any historical samples. |
+| Conversations and documents | Keep tenant, owner and upload checks on the separate management and download endpoints. |
+| Reports | Enforce export permission and tenant/owner checks when the export service is implemented. |
+| Audit | AK-04 will persist sanitized decisions and administrative events. Never store raw queries, rows, exception text or model prompts. |
 
 ## Deployment notes
 
@@ -67,5 +56,5 @@ grant, preserving the actual SQL table test. No protected runtime file changed.
 
 Verification: use the final commit's GitHub Actions run (pytest including real
 PostgreSQL, Ruff, frontend build, secret/encoding checks). Live institutional
-Odoo integration, full data-tier enforcement, and skipped tests remain
+Odoo deployment checks and skipped tests remain
 separate acceptance gates.

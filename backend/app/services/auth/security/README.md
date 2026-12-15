@@ -1,4 +1,4 @@
-# AK-03.01–06 — security policy and authorized catalogs (FR-29)
+# AK-03.01–12 — security policy and authorized catalogs (FR-29)
 
 Use an authenticated Principal and a source selected by the server for that
 tenant. Rebuild the scope on every request. Never deserialize approvals,
@@ -20,7 +20,7 @@ scope.require_views(resolved_schema_qualified_names)
 | Tier | Eligibility for the raw query scope |
 | --- | --- |
 | Public | Requires chat permission, role/view entitlement and valid lineage. |
-| Masked | Withheld pending server-side masking. |
+| Masked | Excluded from raw access. Use QueryGateway for masked release. |
 | Restricted | Additionally requires an exact, current approval, including for owners. |
 | Blacklist | Always excluded, including through dependencies and aliases. |
 
@@ -38,7 +38,7 @@ resolution can authorize a view with dependencies.
 The catalog contains technical identifiers and normalized types. Free text,
 samples and synonyms are excluded. Field discovery checks names, labels,
 types, key flags and categorical patterns. Secrets block the relation.
-Views with recognized sensitive fields are withheld until masking is wired.
+Views with sensitive fields require the masked gateway.
 A REVIEW finding relies on the declared resource tier and warrants human
 review. The classifier cannot prove the absence of personal data.
 
@@ -57,11 +57,67 @@ activation clear the membership's approvals along with session invalidation.
 Omitting the store excludes Restricted. Storage errors abort scope resolution.
 `scope.restricted_views` also flags authorized descendants of Restricted views.
 
-## Integration boundary
+## Masked execution and publication
 
-The SQL executor must bind its read-only connection and search path to the
-same source, reject unresolved relations and check the complete AST. Never
-rebuild a catalog from short names or fall back to the demo catalog.
-AK-03.07–12 cover masking, index and prompt handling, and enforcement across
-SQL, REST/SSE and downstream consumers. This guard relies on current discovery
-metadata and cannot detect unreported changes in a live source.
+The serving path is REST or SSE → `AgentAccess` → SQL agent → `QueryGateway`.
+A private Python context carries the authenticated principal, live grant store
+and connector during graph execution. Each SSE step enters the same private
+context. Neither the connection nor credentials enter graph state. An
+unbound SQL node returns a refusal. Only sanitized rows reach summaries,
+the analyst, the reporter and the response table.
+
+The gateway obtains the approved catalog before prompting, before the read
+and before release. Each snapshot reloads session and grant state. A source
+change, changed catalog, missing approval or revoked session stops delivery.
+Use one gateway per request. The catalog in a prompt contains identifiers
+and normalized types only. The server renders PostgreSQL from a checked
+SQLGlot tree with explicit schemas, an enforced row bound and a read-only
+transaction. Use a dedicated least-privilege reader with access only to
+approved views. Access logs contain server IDs, decision and row count.
+The response and chat history contain a SQL preview with literals replaced.
+No raw database errors or rejected proposals are sent to the repair model.
+
+The agent accepts one SELECT with direct views, aliases, explicitly resolved
+column references, joins on public keys, filters and supported aggregates.
+Single-view stars expand against the snapshot. Ambiguous names, duplicate
+outputs, unrecognized expressions, protected predicates and sort keys,
+CTEs, subqueries and set operations are rejected. The standalone historical
+AST validator and demo reader are compatibility helpers, outside this path.
+
+Direct sensitive columns retain their source rule through aliases. Derived
+sensitive values and fields with no more specific rule on Masked views
+are fully suppressed. With only relation-level lineage, descendants of a
+protected relation are masked conservatively. Restricted still requires an
+exact approval. Blacklist and secrets remain excluded. Cursor order, names
+and row width must match the release plan. Nested result payloads cannot
+pass as public scalar values.
+
+The semantic builder removes protected samples before embedding or hashing.
+It retains a limited set of public categorical hints, including city and
+program name. Blocked relations, their known dependants and corresponding
+relationships are excluded. Reindex existing sources after deployment.
+Review historical metadata, retired rows, cached vectors and logs separately.
+This change does not delete stored data. Pattern filtering for unstructured
+text is best effort. Names without labels and unreported schema changes
+still require review. Only public documents should enter the RAG path.
+
+## Configure the source
+
+- Demo only: set `CATALOG_SOURCE=static_v1` and explicitly match
+  `CATALOG_TENANT_ID` to the demo institution. This uses the configured
+  demo reader. No other tenant inherits it.
+- For one institution with a pgvector catalog use `auto` or `semantic_v2`
+  with server environment variables `BAYAN_QUERY_TENANT_ID`,
+  `BAYAN_QUERY_SOURCE_ID` and `BAYAN_QUERY_READER_DSN`. Supply the reader
+  through the deployment secret store. The platform database stays separate.
+- For multiple institutions the integration lead supplies a server resolver
+  via `app.state.bayan_query_source`. It accepts a verified `TenantContext`
+  and returns `QuerySource(tenant_id, source_id, repository, connect)` from
+  the active connector registry. Return a fresh PostgreSQL connection from
+  `connect()`. Bind both catalog and reader to the same source. Raise on
+  any missing, disabled or ambiguous mapping. Never accept a client DSN.
+  The built-in resolver never falls back to the demo from semantic mode.
+
+Test with `python -m pytest tests/test_rbac_security_tiers.py` from backend
+using a disposable pgvector database. The live test creates an isolated
+view and checks projection, truncation, schema binding and revocation.

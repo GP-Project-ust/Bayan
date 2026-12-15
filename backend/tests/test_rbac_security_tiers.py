@@ -1921,3 +1921,455 @@ def test_phase_two_restricted_approval_requires_declared_dependencies(auth_repo)
     access = store.load(context, source_id="source-a")
     assert access.permits(context, ResourcePolicy.from_entry(entry))
     assert not access.permits(context, ResourcePolicy.from_entry(legacy))
+
+
+# AK-03.07–12: protect values before publication, prompting, state and streaming.
+
+
+@pytest.mark.parametrize(("kind", "raw", "safe"), [
+    ("phone", "+967 777 123 456", "*******56"),
+    ("phone", "٧٧٧١٢٣٤٥٦", "*******٥٦"),
+    ("phone", "123", "***"),
+    ("email", "user@example.test", "u***@***"),
+    ("email", "broken", "***"),
+    ("personal_identifier", "EMP-2026-1234", "********1234"),
+    ("personal_identifier", 371, "***"),
+    ("person_name", "أحمد محمد", "أ*** م***"),
+    ("person_name", "A", "***"),
+    ("sensitive", 100, "***"),
+    ("sensitive", None, None),
+    ("unclassified", 45, 45),
+    ("unclassified", "التواصل عبر user@example.test", "التواصل عبر ***"),
+])
+def test_release_masks_before_serialization(kind, raw, safe):
+    from app.services.auth.security import DataMaskingEngine, FieldKind
+
+    assert DataMaskingEngine.mask(raw, FieldKind(kind)) == safe
+
+
+def test_release_fails_closed_on_mismatched_results_and_structured_values():
+    from app.services.auth.security import DataMaskingEngine, FieldKind, OutputField
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    fields = (OutputField("name", FieldKind.PERSON_NAME),)
+    for names, rows in [
+        (("other",), []), (("name",), [(1, 2)]), (("name",), [{"name": "raw"}]),
+    ]:
+        with pytest.raises(AuthorizationError):
+            DataMaskingEngine.release(fields, names, rows)
+    for value, kind in [
+        ({"secret": "private"}, FieldKind.UNCLASSIFIED),
+        ("private", FieldKind.SECRET), ("private", None),
+    ]:
+        with pytest.raises(AuthorizationError):
+            DataMaskingEngine.mask(value, kind)
+
+
+def _contacts(schema="public", level="public"):
+    from dataclasses import replace
+
+    record = _relation("v_contacts", schema=schema, level=level)
+    metadata = dict(record.entry.metadata_payload, columns=[
+        {"name": "email", "data_type": "text"},
+        {"name": "phone", "data_type": "text"},
+        {"name": "student_name", "data_type": "text"},
+        {"name": "amount", "data_type": "integer"},
+        {"name": "city", "data_type": "text", "categorical_values": ["hidden-sample"]},
+    ])
+    return replace(record, entry=replace(record.entry, metadata_payload=metadata))
+
+
+def _publish(repo, *records):
+    repo.apply_changes(
+        tenant_id="tenant-a", source_id="source-a", upserts=records, retire_ids=[],
+    )
+
+
+@pytest.fixture
+def guarded_views():
+    from app.services.auth.security import SecurityPolicyEngine
+    from app.services.auth.security.catalog_guard import guarded_catalog
+    from app.services.auth.tenant_scope import TenantContext
+    from app.services.onboarding.indexing import InMemorySemanticRepository
+
+    repo = InMemorySemanticRepository(dimensions=3)
+    _publish(
+        repo, _contacts(), _relation("v_counts"), _relation("v_block", level="blacklist"),
+        _relation("v_restricted", level="restricted"), _relation("v_masked", level="masked"),
+        _relation("v_rollup", dependencies=["public.v_masked"]),
+        _relation("v_indirect", dependencies=["public.v_contacts"]),
+        _relation("v_other", dependencies=["public.v_block"]),
+    )
+    return guarded_catalog(
+        TenantContext.from_principal(_resource_principal("owner")),
+        repository=repo, source_id="source-a", engine=SecurityPolicyEngine(), masking=True,
+    )
+
+
+@pytest.mark.parametrize("statement", [
+    "SELECT email FROM other.v_contacts",
+    "SELECT email FROM v_block",
+    "SELECT total FROM v_other",
+    "SELECT total FROM v_restricted",
+    "SELECT unknown FROM v_contacts",
+    "SELECT email AS x, phone AS x FROM v_contacts",
+    "SELECT email FROM v_contacts WHERE phone = '42'",
+    "SELECT COUNT(*) FROM v_contacts GROUP BY email",
+    "SELECT phone AS x FROM v_contacts ORDER BY x",
+    "SELECT phone AS x FROM v_contacts ORDER BY 1",
+    "SELECT amount FROM v_contacts JOIN v_counts ON email = total",
+    "SELECT total FROM v_counts a JOIN v_counts b ON a.total = b.total",
+    "SELECT COUNT(*) FROM v_contacts t(a,b,c,d,e)",
+    "SELECT * FROM (SELECT email FROM v_contacts) t",
+    "WITH t AS (SELECT email FROM v_contacts) SELECT * FROM t",
+    "SELECT email FROM v_contacts UNION SELECT phone FROM v_contacts",
+    "SELECT amount FROM v_contacts FOR UPDATE",
+    "SELECT amount FROM v_contacts; SELECT total FROM v_counts",
+    "SELECT amount INTO temp FROM v_contacts",
+    "SELECT custom_function(amount) FROM v_contacts",
+    "SELECT city FROM v_contacts LIMIT -1",
+])
+def test_projection_rejects_unresolved_or_protected_operations(guarded_views, statement):
+    from app.services.auth.security.sql_projection import plan_projection
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    with pytest.raises(AuthorizationError):
+        plan_projection(statement, guarded_views, 50)
+
+
+def test_projection_tracks_aliases_expressions_and_upstream_masking(guarded_views):
+    from app.services.auth.security import DataMaskingEngine, FieldKind
+    from app.services.auth.security.sql_projection import plan_projection
+
+    plan = plan_projection(
+        "SELECT c.email AS total, LOWER(c.email) AS label, c.phone AS metric, "
+        "c.amount + 2 AS price, c.student_name AS client FROM v_contacts c "
+        "WHERE c.city = 'synthetic-place' LIMIT 9000", guarded_views, 15,
+    )
+    assert plan.relations == ("public.v_contacts",)
+    assert '"public"."v_contacts"' in plan.statement and "LIMIT 16" in plan.statement
+    assert "synthetic-place" not in repr(plan) and "synthetic-place" not in plan.preview
+    raw = [("sample@example.test", "sample@example.test", "777123456", 12, "أحمد محمد")]
+    safe = DataMaskingEngine.release(
+        plan.fields, ("total", "label", "metric", "price", "client"), raw,
+    )
+    assert safe == [{
+        "total": "s***@***", "label": "***", "metric": "*******56",
+        "price": 12, "client": "أ*** م***",
+    }]
+    assert raw[0][0] == "sample@example.test"
+    for name in ("v_masked", "v_rollup", "v_indirect"):
+        plan = plan_projection(f"SELECT * FROM {name}", guarded_views, 10)
+        assert plan.fields[0].kind is FieldKind.SENSITIVE
+        assert "*" not in plan.statement
+    plan = plan_projection(
+        "SELECT c.email AS label, v.total FROM v_contacts c "
+        "JOIN v_counts v ON v.total = c.amount", guarded_views, 12,
+    )
+    assert [f.kind.value for f in plan.fields] == ["email", "unclassified"]
+
+
+def test_index_privacy_filters_before_embedding_and_hashes_safe_metadata(scoped_semantic_repo):
+    from app.services.auth.security import FieldKind, classify_entry_fields
+    from app.services.onboarding.discovery import (
+        build_arabic_discovery_report,
+        normalize_discovered_objects,
+    )
+    from app.services.onboarding.indexing import SemanticIndexer
+
+    seen = []
+
+    class Recorder:
+        config_id = "test"
+
+        def embed_texts(self, texts):
+            seen.extend(texts)
+            return [(1.0, 0.0, 0.0)] * len(texts)
+
+    def report(email):
+        raw = [
+            {"object_type": "view", "name": "v_contacts", "columns": [
+                {"name": "contact", "data_type": "text", "categorical_values": [email]},
+                {"name": "full_name", "data_type": "text", "categorical_values": ["اسم خاص"]},
+                {"name": "city", "data_type": "text", "categorical_values": ["تعز"]},
+            ]},
+            {"object_type": "view", "name": "v_keys",
+             "columns": [{"name": "password", "data_type": "text"}]},
+            {"object_type": "view", "name": "v_hidden", "dependencies": ["public.v_keys"],
+             "columns": [{"name": "total", "data_type": "integer"}]},
+        ]
+        objects = normalize_discovered_objects(
+            raw, source_id="source-a", source_name="Test", catalog_alias="test",
+        )
+        return build_arabic_discovery_report(objects, source_summary={})
+
+    repo = scoped_semantic_repo
+    indexer = SemanticIndexer(repository=repo, embedder=Recorder())
+
+    def publish(email):
+        return indexer.index_report(
+            report(email), tenant_id="tenant-a", source_id="source-a",
+            approved_semantics={"public.v_contacts": {
+                "description_ar": "للتواصل contact@example.test",
+                "synonyms": ["+967777123456"],
+            }},
+        )
+
+    assert publish("first@example.test").inserted > 0
+    assert publish("next@example.test").embedded_count == 0
+    views = repo.list_active_views(tenant_id="tenant-a", source_id="source-a")
+    assert [v.technical_name for v in views] == ["v_contacts"]
+    assert {f.column: f.kind for f in classify_entry_fields(views[0])}["contact"] is FieldKind.EMAIL
+    for value in ("@example.test", "اسم خاص", "777123456", "v_keys", "v_hidden"):
+        assert value not in repr((views, seen))
+    assert "تعز" in repr(seen)
+
+
+class _Reader:
+    """Disposable cursor contract used to inspect the real agent and HTTP boundaries."""
+
+    def __init__(self, on_read=None):
+        from types import SimpleNamespace
+
+        self.description = [SimpleNamespace(name=n) for n in ("metric", "extra", "amount")]
+        self.statements = []
+        self.on_read = on_read
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+    def cursor(self):
+        return self
+
+    def execute(self, sql, params=()):
+        self.statements.append(sql)
+
+    def fetchone(self):
+        return ("v",)
+
+    def fetchmany(self, size):
+        if self.on_read:
+            self.on_read()
+        return [("sample@example.test", "777123456", 25)]
+
+
+_CHECKED_SQL = (
+    "SELECT email AS metric, phone AS extra, amount FROM v_contacts "
+    "WHERE city = 'fixture-city'"
+)
+
+
+def test_access_rechecked_before_release_and_no_fallback(auth_repo, monkeypatch):
+    from app.services.auth.security import RestrictedGrantStore
+    from app.services.auth.security.gateway import QueryGateway, QuerySource
+    from app.services.onboarding.governance.identity import AuthorizationError
+    from app.services.onboarding.indexing import InMemorySemanticRepository
+
+    _, actor, token = _manager(auth_repo)
+    repo = InMemorySemanticRepository(dimensions=3)
+    _publish(repo, _contacts())
+    store = RestrictedGrantStore(auth_repo)
+    reader = _Reader(on_read=lambda: auth_repo.revoke_session(token))
+
+    def source(tenant):
+        return QuerySource(tenant, "source-a", repo, lambda: reader)
+
+    for key in ("BAYAN_QUERY_TENANT_ID", "BAYAN_QUERY_SOURCE_ID", "BAYAN_QUERY_READER_DSN"):
+        monkeypatch.delenv(key, raising=False)
+    with pytest.raises(AuthorizationError):
+        QueryGateway(actor.principal, store).execute(_CHECKED_SQL, 10)
+    with pytest.raises(AuthorizationError):
+        QueryGateway(actor.principal, store, lambda ctx: source("tenant-b")).execute(
+            _CHECKED_SQL, 10,
+        )
+    assert not reader.statements
+    gateway = QueryGateway(actor.principal, store, lambda ctx: source(ctx.tenant_id))
+    with pytest.raises(AuthorizationError):
+        gateway.execute(_CHECKED_SQL, 10)
+    assert reader.statements[0] == "SET TRANSACTION READ ONLY"
+    assert '"public"."v_contacts"' in reader.statements[-1]
+    with pytest.raises(AuthorizationError):
+        gateway.prompt("question", 10)
+
+
+def test_guarded_rest_and_stream_keep_values_out_of_agents_and_logs(
+    auth_repo, member_api, monkeypatch, caplog,
+):
+    import logging
+
+    from app.agents import sql_agent
+    from app.api.v1.endpoints import chat, stream
+    from app.services.auth.security.agent_access import query_gateway
+    from app.services.auth.security.gateway import QuerySource
+    from app.services.onboarding.governance.identity import AuthorizationError
+    from app.services.onboarding.indexing import InMemorySemanticRepository
+
+    client, _ = member_api
+    _, _, token = _manager(auth_repo)
+    repo = InMemorySemanticRepository(dimensions=3)
+    _publish(repo, _contacts(), _relation("v_denied", level="blacklist"))
+    reader = _Reader()
+    joined = []
+    history = []
+
+    class Model:
+        def invoke(self, messages):
+            joined.append(str(messages))
+            return _CHECKED_SQL
+
+    def source(context):
+        return QuerySource(context.tenant_id, "source-a", repo, lambda: reader)
+
+    client.app.state.bayan_query_source = source
+    monkeypatch.setattr(sql_agent, "get_llm", lambda role: Model())
+    monkeypatch.setattr(sql_agent, "effective_instructions", lambda role: "")
+    for module in (chat, stream):
+        monkeypatch.setattr(module, "_persist_history", lambda **kw: history.append(kw))
+    caplog.set_level(logging.INFO)
+    payload = {
+        "question": "قارن عدد الطلاب user@example.test",
+        "history": [{"role": "user", "content": "رقم الهاتف 777123456"}],
+        "tenant_id": "tenant-b", "source_id": "source-b",
+    }
+    for path in ("/api/v1/chat", "/api/v1/chat/stream"):
+        resp = client.post(path, json=payload, headers=_bearer(token))
+        assert resp.status_code == 200
+        assert "s***@***" in resp.text and "*******56" in resp.text
+        assert "analyst_agent" in resp.text and "reporter_agent" in resp.text
+        if path.endswith("stream"):
+            assert "event: final" in resp.text
+        else:
+            assert resp.json()["table"]["rows"] == [["s***@***", "*******56", 25]]
+        for value in (
+            "@example.test", "777123456", "fixture-city", "hidden-sample", "v_denied",
+        ):
+            assert value not in repr((joined, history, resp.text, caplog.text))
+        with pytest.raises(AuthorizationError):
+            query_gateway("tenant-a")
+    assert len(history) == len(joined) == 2
+    assert "public.v_contacts" in joined[0]
+    assert "decision=allowed" in caplog.text
+
+
+def test_agent_never_echoes_driver_errors_or_untrusted_sql(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.agents import sql_agent
+    from app.services.auth.security import RestrictedGrantStore
+    from app.services.auth.security.agent_access import AgentAccess
+    from app.services.auth.security.gateway import QuerySource
+    from app.services.onboarding.indexing import InMemorySemanticRepository
+
+    repo = InMemoryAuthRepository()
+    _, actor, _ = _manager(repo)
+    index = InMemorySemanticRepository(dimensions=3)
+    _publish(index, _contacts())
+    messages = []
+
+    def fail():
+        raise RuntimeError("private driver detail sample@example.test")
+
+    def generate(prompt):
+        messages.append(str(prompt))
+        if len(messages) == 1:
+            return "SELECT unknown FROM v_denied /* private note */"
+        return _CHECKED_SQL
+
+    access = AgentAccess(
+        actor.principal, RestrictedGrantStore(repo),
+        lambda ctx: QuerySource(ctx.tenant_id, "source-a", index, fail),
+    )
+    monkeypatch.setattr(sql_agent, "get_llm", lambda role: SimpleNamespace(invoke=generate))
+    monkeypatch.setattr(sql_agent, "effective_instructions", lambda role: "")
+    state = {"question": "كم عدد الطلاب؟", "tenant_id": "tenant-a"}
+    assert sql_agent.sql_agent_node(state)["query_results"] == [] and not messages
+    result = access.invoke(SimpleNamespace(invoke=sql_agent.sql_agent_node), state)
+    assert len(messages) == 2 and not result["query_results"] and not result["sql_query"]
+    for value in ("private", "sample@example.test", "fixture-city", "v_denied"):
+        assert value not in repr((messages, result))
+
+
+def test_rag_redacts_before_model_citations_and_policy_context(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.agents import rag_agent
+    from app.services.ingestion.models import SearchHit
+
+    prompts = []
+    hits = [
+        SearchHit(point_id=str(i), score=0.9, payload={
+            "tenant_id": tenant, "security_level": level, "document_id": f"d{i}",
+            "content": text, "title": "اللائحة user@example.test",
+        })
+        for i, (tenant, level, text) in enumerate([
+            ("tenant-a", "عام", "شرط القبول 36 ساعة. للاستفسار 777123456"),
+            ("tenant-b", "عام", "foreign-value"), ("tenant-a", "سري", "other-value"),
+        ])
+    ]
+    monkeypatch.setattr(rag_agent, "_retrieve_policy_hits", lambda *a, **kw: (hits, None))
+    monkeypatch.setattr(rag_agent, "effective_instructions", lambda role: "")
+
+    def invoke(messages):
+        prompts.append(str(messages))
+        return "الإجابة user@example.test"
+
+    monkeypatch.setattr(rag_agent, "get_llm", lambda role: SimpleNamespace(invoke=invoke))
+    result = rag_agent.rag_agent_node({
+        "tenant_id": "tenant-a", "question": "ما شرط القبول؟ user@example.test",
+    })
+    assert len(result["citations"]) == len(prompts) == 1
+    assert "36" in result["citations"][0]["excerpt"]
+    for value in ("@example.test", "777123456", "other-value", "foreign-value"):
+        assert value not in repr((prompts, result))
+
+
+def test_live_guarded_sql_postgres(pg_dsn, auth_repo, scoped_semantic_repo):
+    """Real view, cursor labels, pgvector catalog, revocation and bounded fetch."""
+    import psycopg
+    from psycopg import sql
+
+    from app.services.auth.security import ResourcePolicy, RestrictedGrantStore
+    from app.services.auth.security.gateway import ProjectionRejected, QueryGateway, QuerySource
+
+    schema = "release_" + uuid4().hex[:12]
+    repo = scoped_semantic_repo
+    user, owner, _ = _manager(auth_repo)
+    _, manager, _ = _manager(auth_repo)
+    store = RestrictedGrantStore(auth_repo)
+    entry = _contacts(schema=schema, level="restricted")
+    _publish(repo, entry)
+    gateway = QueryGateway(
+        owner.principal, store,
+        lambda ctx: QuerySource(ctx.tenant_id, "source-a", repo, lambda: psycopg.connect(pg_dsn)),
+    )
+    with psycopg.connect(pg_dsn) as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        conn.execute(sql.SQL("""
+            CREATE VIEW {}.v_contacts AS
+            SELECT 'sample@example.test'::text AS email, '777123456'::text AS phone,
+                   'أحمد محمد'::text AS student_name, 25 AS amount, 'fixture-city'::text AS city
+            FROM generate_series(1, 2)
+        """).format(sql.Identifier(schema)))
+    try:
+        store.grant(manager.principal, user_id=user["user_id"], entry=entry.entry)
+        result = gateway.execute(_CHECKED_SQL, 1)
+        assert result.truncated
+        assert result.rows == [{"metric": "s***@***", "extra": "*******56", "amount": 25}]
+        derived = gateway.execute(
+            "SELECT lower(email) AS label, student_name AS person FROM v_contacts", 10,
+        )
+        assert derived.rows == [{"label": "***", "person": "أ*** م***"}] * 2
+        with pytest.raises(ProjectionRejected):
+            gateway.execute("SELECT amount FROM public.v_contacts", 10)
+        store.revoke(
+            manager.principal, user_id=user["user_id"],
+            policy=ResourcePolicy.from_entry(entry.entry),
+        )
+        with pytest.raises(PermissionError):
+            gateway.execute(_CHECKED_SQL, 1)
+    finally:
+        with psycopg.connect(pg_dsn) as conn:
+            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
