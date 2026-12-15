@@ -1,8 +1,8 @@
 """Internal tenant-scoped member persistence for AK-02.
 
 Only authenticated, server-created TenantContext objects may enter this layer.
-No API is mounted here. A future member service must validate catalog grants and
-request schemas before calling writes. Legacy bootstrap methods are separate.
+The member service supplies a tenant-specific grant validator for public API
+writes. Legacy bootstrap methods are separate.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import binascii
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -20,12 +21,11 @@ from app.services.auth.repository import (
     PostgresAuthRepository,
     SessionBindingError,
 )
-from app.services.auth.roles import ORG_ROLES
+from app.services.auth.roles import ORG_ADMIN_ROLES
 from app.services.auth.service import build_principal
 from app.services.auth.tenant_scope import TenantContext
 from app.services.onboarding.governance.identity import AuthorizationError
 
-_ADMIN_ROLES = frozenset({"owner", "admin"})
 _MAX_VIEWS = 200
 
 
@@ -97,13 +97,6 @@ def _validate_password_hash(value: str) -> None:
     raise ValueError("Invalid password hash")
 
 
-def _require_assignable(actor: TenantContext, role: str) -> None:
-    if not isinstance(role, str) or role not in ORG_ROLES:
-        raise AuthorizationError("permission_denied", "الدور المطلوب غير معتمد.")
-    if role == "owner" and "owner" not in actor.roles:
-        raise AuthorizationError("permission_denied", "تعيين المالك يتطلب صلاحية المالك.")
-
-
 def _validate_grant_shape(role: str, views: tuple[str, ...], active: bool) -> None:
     # The legacy SQL resolver still interprets [] as unrestricted. Until
     # AK-02.13 is integrated, do not create/enable a restricted role with [].
@@ -147,7 +140,7 @@ def _live_context(context: TenantContext, session: dict | None) -> TenantContext
         or live.permissions != context.permissions
     ):
         raise AuthorizationError("permission_denied", "تغير نطاق صلاحيات الجلسة.")
-    if len(live.roles) != 1 or not live.roles.issubset(_ADMIN_ROLES):
+    if len(live.roles) != 1 or not live.roles.issubset(ORG_ADMIN_ROLES):
         raise AuthorizationError("permission_denied", "إدارة الأعضاء تتطلب دوراً إدارياً.")
     return live
 
@@ -159,10 +152,14 @@ class TenantMemberRepository:
     exists here. The caller must supply a verified request context.
     """
 
-    def __init__(self, auth: PostgresAuthRepository | InMemoryAuthRepository):
+    def __init__(
+        self, auth: PostgresAuthRepository | InMemoryAuthRepository,
+        *, grant_validator: Callable[[str, tuple[str, ...]], None] | None = None,
+    ):
         if not isinstance(auth, (PostgresAuthRepository, InMemoryAuthRepository)):
             raise TypeError("Unsupported auth repository")
         self._auth = auth
+        self._grant_validator = grant_validator
 
     @contextmanager
     def _transaction(self, context: TenantContext, *, write=False):
@@ -290,8 +287,10 @@ class TenantMemberRepository:
         user_id = "usr_" + uuid.uuid4().hex
         member_id = "mem_" + uuid.uuid4().hex
         with self._transaction(context, write=True) as (cur, actor):
-            _require_assignable(actor, role)
+            AuthorizationEngine().require_role_assignment(actor, role)
             _validate_grant_shape(role, views, True)
+            if self._grant_validator is not None and views:
+                self._grant_validator(actor.tenant_id, views)
             tenant = actor.tenant_id
             record = MemberRecord(
                 user_id, member_id, tenant, email, display_name, (role,), views, True, True,
@@ -344,16 +343,12 @@ class TenantMemberRepository:
             current = self._get(cur, actor.tenant_id, user_id, write=True)
             if current is None:
                 return None
-            # Conservative guards until the dedicated assignment/lifecycle service:
-            # no self-mutation, no technical roles, no owner changes by an admin.
-            if (
-                current.user_id == actor.user_id
-                or len(current.roles) != 1 or current.roles[0] not in ORG_ROLES
-                or ("owner" in current.roles and "owner" not in actor.roles)
-            ):
-                raise AuthorizationError("permission_denied", "تعديل هذه العضوية غير مسموح.")
+            engine = AuthorizationEngine()
+            engine.require_member_mutation(
+                actor, user_id=current.user_id, roles=current.roles,
+            )
             new_role = current.roles[0] if role is None else role
-            _require_assignable(actor, new_role)
+            engine.require_role_assignment(actor, new_role)
             new_views = current.allowed_views if views is None else views
             active = current.membership_active if is_active is None else is_active
             _validate_grant_shape(new_role, new_views, active)
@@ -361,6 +356,10 @@ class TenantMemberRepository:
                 current.roles, current.allowed_views, current.membership_active,
             ):
                 return current
+            # Validate effective grants on activation or scope/role changes, not
+            # on disable (a security operation must work without the catalog).
+            if self._grant_validator is not None and active and new_views:
+                self._grant_validator(actor.tenant_id, new_views)
             # Actor remains an active admin/owner, cannot mutate self, and tenant
             # writes are serialized. This preserves at least one administrator.
             if cur is None:

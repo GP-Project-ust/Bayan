@@ -7,7 +7,13 @@ tenant predicates in repository queries or data-tier checks in the SQL path.
 
 from __future__ import annotations
 
-from app.services.auth.roles import PERMISSION_MEMBERS_MANAGE, ROLE_DEFINITIONS
+from app.services.auth.roles import (
+    ORG_ADMIN_ROLES,
+    ORG_ROLES,
+    PERMISSION_MEMBERS_MANAGE,
+    ROLE_DEFINITIONS,
+    assignable_org_roles,
+)
 from app.services.auth.service import ROLE_PERMISSIONS, resolve_permissions
 from app.services.auth.tenant_scope import TenantContext
 from app.services.onboarding.governance.identity import (
@@ -49,3 +55,21 @@ class AuthorizationEngine:
     ) -> TenantContext:
         """Precondition for managing a member, not permission to assign any role."""
         return self.require(principal, member_tenant_id, PERMISSION_MEMBERS_MANAGE)
+
+
+    def require_role_assignment(self, context: TenantContext, role: str) -> None:
+        actor = self.require_member_access(context.principal, context.tenant_id)
+        if not isinstance(role, str) or role not in assignable_org_roles(actor.roles):
+            raise AuthorizationError("permission_denied", "تعيين هذا الدور غير مسموح.")
+
+    def require_member_mutation(
+        self, context: TenantContext, *, user_id: str, roles: tuple[str, ...],
+    ) -> None:
+        """Reject self-edits, technical identities and admin edits of owners."""
+        actor = self.require_member_access(context.principal, context.tenant_id)
+        if (
+            len(actor.roles) != 1 or not actor.roles.issubset(ORG_ADMIN_ROLES)
+            or user_id == actor.user_id or len(roles) != 1 or roles[0] not in ORG_ROLES
+            or ("owner" in roles and "owner" not in actor.roles)
+        ):
+            raise AuthorizationError("permission_denied", "تعديل هذه العضوية غير مسموح.")

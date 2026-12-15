@@ -25,6 +25,7 @@ ROLE_ANALYST = "analyst"
 ROLE_VIEWER = "viewer"
 
 ORG_ROLES = (ROLE_OWNER, ROLE_ADMIN, ROLE_ANALYST, ROLE_VIEWER)
+ORG_ADMIN_ROLES = frozenset({ROLE_OWNER, ROLE_ADMIN})
 
 # الصلاحيات الدلالية الجديدة فوق صلاحيات التهيئة القائمة (onboarding.*)
 PERMISSION_CHAT_USE = "chat.use"
@@ -128,3 +129,12 @@ def resolve_allowed_views(roles, allowed_views) -> Optional[list[str]]:
         return None
     views = [str(v).strip() for v in (allowed_views or []) if str(v).strip()]
     return views or None
+
+
+def assignable_org_roles(actor_roles: frozenset[str]) -> frozenset[str]:
+    """Only institutional managers may assign roles; technical roles stay separate."""
+    if actor_roles == frozenset({ROLE_OWNER}):
+        return frozenset(ORG_ROLES)
+    if actor_roles == frozenset({ROLE_ADMIN}):
+        return frozenset({ROLE_ADMIN, ROLE_ANALYST, ROLE_VIEWER})
+    return frozenset()
