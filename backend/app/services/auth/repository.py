@@ -16,6 +16,7 @@ import hashlib
 import secrets
 import threading
 import uuid
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional, Protocol
 from urllib.parse import urlparse
@@ -47,6 +48,14 @@ def generate_session_token() -> str:
     return secrets.token_urlsafe(TOKEN_BYTES)
 
 
+class SessionBindingError(ValueError):
+    """No unambiguous active membership for the requested session."""
+
+
+def _valid_identity_id(value: Any) -> bool:
+    return isinstance(value, str) and bool(value) and value == value.strip()
+
+
 class AuthRepository(Protocol):
     """منفذ تخزين المصادقة — يسمح بإبدال Postgres بذاكرة في الاختبارات."""
 
@@ -65,7 +74,8 @@ class AuthRepository(Protocol):
     def update_password(self, user_id: str, password_hash: str) -> None: ...
 
     def create_session(
-        self, *, user_id: str, tenant_id: str, ttl_minutes: int
+        self, *, user_id: str, tenant_id: str, ttl_minutes: int,
+        membership_id: str | None = None,
     ) -> dict[str, Any]: ...
 
     def find_valid_session(self, token: str) -> Optional[dict[str, Any]]: ...
@@ -109,6 +119,8 @@ CREATE TABLE IF NOT EXISTS bay_sessions (
     last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     revoked_at TIMESTAMPTZ
 );
+-- Additive migration: old unbound sessions are intentionally not trusted.
+ALTER TABLE bay_sessions ADD COLUMN IF NOT EXISTS membership_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_bay_sessions_token ON bay_sessions (token_hash);
 """
 
@@ -202,27 +214,28 @@ class PostgresAuthRepository:
                            u.is_active, m.membership_id, m.tenant_id, m.roles,
                            m.allowed_views
                     FROM bay_users u
-                    LEFT JOIN bay_memberships m
+                    JOIN bay_memberships m
                         ON m.user_id = u.user_id AND m.is_active
                     WHERE lower(u.email) = lower(%s)
-                    ORDER BY m.created_at
-                    LIMIT 1
+                    LIMIT 2
                     """,
                     (email,),
                 )
-                row = cur.fetchone()
-        if row is None:
+                rows = cur.fetchall()
+        # Login has no tenant selector yet. Never guess between memberships.
+        if len(rows) != 1:
             return None
+        row = rows[0]
         return {
             "user_id": row[0],
             "email": row[1],
             "display_name": row[2],
             "password_hash": row[3],
             "is_active": row[4],
-            "membership_id": row[5] or "",
-            "tenant_id": row[6] or DEFAULT_TENANT_ID,
-            "roles": list(row[7]) if row[7] else [],
-            "allowed_views": list(row[8]) if row[8] else [],
+            "membership_id": row[5],
+            "tenant_id": row[6],
+            "roles": row[7],
+            "allowed_views": row[8],
         }
 
     def find_user_by_id(self, user_id: str) -> Optional[dict[str, Any]]:
@@ -235,27 +248,27 @@ class PostgresAuthRepository:
                            u.is_active, m.membership_id, m.tenant_id, m.roles,
                            m.allowed_views
                     FROM bay_users u
-                    LEFT JOIN bay_memberships m
+                    JOIN bay_memberships m
                         ON m.user_id = u.user_id AND m.is_active
                     WHERE u.user_id = %s
-                    ORDER BY m.created_at
-                    LIMIT 1
+                    LIMIT 2
                     """,
                     (user_id,),
                 )
-                row = cur.fetchone()
-        if row is None:
+                rows = cur.fetchall()
+        if len(rows) != 1:
             return None
+        row = rows[0]
         return {
             "user_id": row[0],
             "email": row[1],
             "display_name": row[2],
             "password_hash": row[3],
             "is_active": row[4],
-            "membership_id": row[5] or "",
-            "tenant_id": row[6] or DEFAULT_TENANT_ID,
-            "roles": list(row[7]) if row[7] else [],
-            "allowed_views": list(row[8]) if row[8] else [],
+            "membership_id": row[5],
+            "tenant_id": row[6],
+            "roles": row[7],
+            "allowed_views": row[8],
         }
 
     def create_user(
@@ -305,8 +318,13 @@ class PostgresAuthRepository:
             conn.commit()
 
     def create_session(
-        self, *, user_id: str, tenant_id: str, ttl_minutes: int
+        self, *, user_id: str, tenant_id: str, ttl_minutes: int,
+        membership_id: str | None = None,
     ) -> dict[str, Any]:
+        if not _valid_identity_id(user_id) or not _valid_identity_id(tenant_id):
+            raise SessionBindingError("Invalid session scope")
+        if membership_id is not None and not _valid_identity_id(membership_id):
+            raise SessionBindingError("Invalid membership")
         self.ensure_schema()
         session_id = f"ses_{uuid.uuid4().hex}"
         token = generate_session_token()
@@ -316,13 +334,33 @@ class PostgresAuthRepository:
                 cur.execute(
                     """
                     INSERT INTO bay_sessions
-                        (session_id, user_id, token_hash, tenant_id, expires_at)
-                    VALUES (%s, %s, %s, %s, %s)
+                        (session_id, user_id, token_hash, tenant_id, expires_at, membership_id)
+                    SELECT %s, u.user_id, %s, m.tenant_id, %s, m.membership_id
+                    FROM bay_users u
+                    JOIN bay_memberships m ON m.user_id = u.user_id
+                    WHERE u.user_id = %s AND u.is_active AND m.is_active
+                      AND m.tenant_id = %s AND btrim(m.membership_id) <> ''
+                      AND (%s::text IS NULL OR m.membership_id = %s)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM bay_memberships other
+                          WHERE other.user_id = m.user_id AND other.tenant_id = m.tenant_id
+                            AND other.is_active AND other.membership_id <> m.membership_id
+                      )
+                    RETURNING membership_id
                     """,
-                    (session_id, user_id, _token_hash(token), tenant_id, expires_at),
+                    (
+                        session_id, _token_hash(token), expires_at, user_id, tenant_id,
+                        membership_id, membership_id,
+                    ),
                 )
+                rows = cur.fetchall()
+                if len(rows) != 1:
+                    raise SessionBindingError("No unique active membership")
             conn.commit()
-        return {"session_id": session_id, "token": token, "expires_at": expires_at}
+        return {
+            "session_id": session_id, "token": token, "expires_at": expires_at,
+            "membership_id": rows[0][0],
+        }
 
     def find_valid_session(self, token: str) -> Optional[dict[str, Any]]:
         if not _valid_session_token(token):
@@ -337,12 +375,18 @@ class PostgresAuthRepository:
                            m.membership_id, m.roles, m.allowed_views
                     FROM bay_sessions s
                     JOIN bay_users u ON u.user_id = s.user_id
-                    LEFT JOIN bay_memberships m
-                        ON m.user_id = s.user_id AND m.is_active
+                    JOIN bay_memberships m
+                        ON m.membership_id = s.membership_id
+                        AND m.user_id = s.user_id AND m.tenant_id = s.tenant_id
+                        AND m.is_active
                     WHERE s.token_hash = %s AND s.revoked_at IS NULL
                       AND s.expires_at > NOW() AND u.is_active
-                    ORDER BY m.created_at
-                    LIMIT 1
+                      AND btrim(s.tenant_id) <> '' AND btrim(s.membership_id) <> ''
+                      AND NOT EXISTS (
+                          SELECT 1 FROM bay_memberships other
+                          WHERE other.user_id = m.user_id AND other.tenant_id = m.tenant_id
+                            AND other.is_active AND other.membership_id <> m.membership_id
+                      )
                     """,
                     (_token_hash(token),),
                 )
@@ -355,13 +399,13 @@ class PostgresAuthRepository:
         return {
             "session_id": row[0],
             "user_id": row[1],
-            "tenant_id": row[2] or DEFAULT_TENANT_ID,
+            "tenant_id": row[2],
             "expires_at": expires_at,
             "email": row[4],
             "display_name": row[5] or "",
-            "membership_id": row[7] or "",
-            "roles": list(row[8]) if row[8] else [],
-            "allowed_views": list(row[9]) if row[9] else [],
+            "membership_id": row[7],
+            "roles": row[8],
+            "allowed_views": row[9],
         }
 
     def touch_session(self, session_id: str) -> None:
@@ -429,33 +473,36 @@ class InMemoryAuthRepository:
         with self._lock:
             return len(self._users)
 
+    def _active_memberships(self, user_id: str, tenant_id: str | None = None):
+        return [
+            membership for membership in self._memberships.values()
+            if membership.get("user_id") == user_id
+            and membership.get("is_active") is True
+            and (tenant_id is None or membership.get("tenant_id") == tenant_id)
+        ]
+
+    def _user_with_membership(self, user: dict[str, Any]) -> Optional[dict[str, Any]]:
+        memberships = self._active_memberships(user["user_id"])
+        if len(memberships) != 1:
+            return None
+        membership = memberships[0]
+        return {
+            **user,
+            "membership_id": membership.get("membership_id"),
+            "tenant_id": membership.get("tenant_id"),
+            "roles": deepcopy(membership.get("roles")),
+            "allowed_views": deepcopy(membership.get("allowed_views")),
+        }
+
     def find_user_by_email(self, email: str) -> Optional[dict[str, Any]]:
         with self._lock:
-            for user in self._users.values():
-                if user["email"].lower() == email.lower():
-                    membership = self._memberships.get(user["user_id"], {})
-                    return {
-                        **user,
-                        "membership_id": membership.get("membership_id", ""),
-                        "tenant_id": membership.get("tenant_id", DEFAULT_TENANT_ID),
-                        "roles": membership.get("roles", []),
-                        "allowed_views": membership.get("allowed_views", []),
-                    }
-        return None
+            users = [u for u in self._users.values() if u["email"].lower() == email.lower()]
+            return self._user_with_membership(users[0]) if len(users) == 1 else None
 
     def find_user_by_id(self, user_id: str) -> Optional[dict[str, Any]]:
         with self._lock:
             user = self._users.get(user_id)
-            if user is None:
-                return None
-            membership = self._memberships.get(user_id, {})
-            return {
-                **user,
-                "membership_id": membership.get("membership_id", ""),
-                "tenant_id": membership.get("tenant_id", DEFAULT_TENANT_ID),
-                "roles": membership.get("roles", []),
-                "allowed_views": membership.get("allowed_views", []),
-            }
+            return self._user_with_membership(user) if user is not None else None
 
     def create_user(
         self, *, email: str, password_hash: str, display_name: str, tenant_id: str
@@ -476,6 +523,7 @@ class InMemoryAuthRepository:
                 "tenant_id": tenant_id,
                 "roles": ["platform_admin"],
                 "allowed_views": [],
+                "is_active": True,
             }
         return {
             "user_id": user_id,
@@ -491,20 +539,36 @@ class InMemoryAuthRepository:
             self._users[user_id]["password_hash"] = password_hash
 
     def create_session(
-        self, *, user_id: str, tenant_id: str, ttl_minutes: int
+        self, *, user_id: str, tenant_id: str, ttl_minutes: int,
+        membership_id: str | None = None,
     ) -> dict[str, Any]:
         session_id = f"ses_{uuid.uuid4().hex}"
         token = generate_session_token()
         expires_at = _utcnow() + timedelta(minutes=max(1, int(ttl_minutes)))
+        if not _valid_identity_id(user_id) or not _valid_identity_id(tenant_id):
+            raise SessionBindingError("Invalid session scope")
         with self._lock:
+            user = self._users.get(user_id, {})
+            memberships = self._active_memberships(user_id, tenant_id)
+            if user.get("is_active") is not True or len(memberships) != 1:
+                raise SessionBindingError("No unique active membership")
+            bound_id = memberships[0].get("membership_id")
+            if not _valid_identity_id(bound_id) or (
+                membership_id is not None and membership_id != bound_id
+            ):
+                raise SessionBindingError("Invalid membership")
             self._sessions[token] = {
                 "session_id": session_id,
                 "user_id": user_id,
                 "tenant_id": tenant_id,
+                "membership_id": bound_id,
                 "expires_at": expires_at,
                 "revoked": False,
             }
-        return {"session_id": session_id, "token": token, "expires_at": expires_at}
+        return {
+            "session_id": session_id, "token": token, "expires_at": expires_at,
+            "membership_id": bound_id,
+        }
 
     def find_valid_session(self, token: str) -> Optional[dict[str, Any]]:
         if not _valid_session_token(token):
@@ -518,7 +582,16 @@ class InMemoryAuthRepository:
             user = self._users.get(session["user_id"], {})
             if user.get("is_active") is not True:
                 return None
-            membership = self._memberships.get(session["user_id"], {})
+            if not _valid_identity_id(session.get("tenant_id")):
+                return None
+            memberships = self._active_memberships(session["user_id"], session["tenant_id"])
+            if len(memberships) != 1:
+                return None
+            membership = memberships[0]
+            if not _valid_identity_id(session.get("membership_id")) or (
+                membership.get("membership_id") != session["membership_id"]
+            ):
+                return None
             return {
                 "session_id": session["session_id"],
                 "user_id": session["user_id"],
@@ -526,8 +599,9 @@ class InMemoryAuthRepository:
                 "expires_at": session["expires_at"],
                 "email": user.get("email", ""),
                 "display_name": user.get("display_name", ""),
-                "membership_id": membership.get("membership_id", ""),
-                "roles": membership.get("roles", []),
+                "membership_id": membership["membership_id"],
+                "roles": deepcopy(membership.get("roles")),
+                "allowed_views": deepcopy(membership.get("allowed_views")),
             }
 
     def touch_session(self, session_id: str) -> None:

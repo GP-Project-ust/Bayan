@@ -16,7 +16,7 @@ from typing import Any, Optional
 from app.services.onboarding.governance.identity import Principal
 
 from . import passwords
-from .repository import AuthRepository, PostgresAuthRepository
+from .repository import AuthRepository, PostgresAuthRepository, SessionBindingError
 
 ONBOARDING_PERMISSIONS = (
     "onboarding.admin",
@@ -49,18 +49,33 @@ def resolve_permissions(roles: list[str]) -> frozenset[str]:
 
 
 def build_principal(session: dict[str, Any]) -> Principal:
-    """هوية Principal حقيقية من سجل جلسة محقّق — عقد governance حرفياً."""
+    """Build identity only from a validated, unambiguous session record."""
+    from app.services.auth.roles import ROLE_DEFINITIONS
+
+    for key in ("user_id", "tenant_id", "membership_id", "session_id"):
+        value = session.get(key)
+        if not isinstance(value, str) or not value or value != value.strip():
+            raise SessionBindingError("Incomplete session identity")
+    roles = session.get("roles")
+    views = session.get("allowed_views", [])
+    known_roles = set(ROLE_DEFINITIONS) | set(ROLE_PERMISSIONS)
+    if not isinstance(roles, (list, tuple)) or not roles or any(
+        not isinstance(role, str) or role not in known_roles for role in roles
+    ):
+        raise SessionBindingError("Invalid membership roles")
+    if not isinstance(views, (list, tuple)) or any(
+        not isinstance(view, str) or not view.strip() for view in views
+    ):
+        raise SessionBindingError("Invalid membership views")
     return Principal(
-        user_id=str(session["user_id"]),
-        tenant_id=str(session["tenant_id"]),
-        roles=frozenset(str(r) for r in session.get("roles") or []),
-        permissions=resolve_permissions(list(session.get("roles") or [])),
-        membership_id=str(session.get("membership_id") or ""),
-        session_id=str(session["session_id"]),
+        user_id=session["user_id"],
+        tenant_id=session["tenant_id"],
+        roles=frozenset(roles),
+        permissions=resolve_permissions(list(roles)),
+        membership_id=session["membership_id"],
+        session_id=session["session_id"],
         display_name=str(session.get("display_name") or ""),
-        allowed_views=tuple(
-            str(v) for v in (session.get("allowed_views") or []) if str(v).strip()
-        ),
+        allowed_views=tuple(view.strip() for view in views),
     )
 
 
@@ -84,27 +99,40 @@ class AuthService:
             raise AuthenticationError()
         user = self._repository.find_user_by_email(email.strip())
         stored_hash = str(user.get("password_hash") or "") if user else ""
-        if not user or not user.get("is_active") or not stored_hash:
+        if (
+            not user or user.get("is_active") is not True or not stored_hash
+            or not user.get("membership_id") or not user.get("tenant_id")
+        ):
             # تجزئة زائفة تحافظ على ثبات زمن الرد حين لا يوجد المستخدم
             passwords.verify_password(password, "pbkdf2_sha256$1$AAAA$AAAA")
             raise AuthenticationError()
         if not passwords.verify_password(password, stored_hash):
             raise AuthenticationError()
-        session = self._repository.create_session(
-            user_id=user["user_id"],
-            tenant_id=user["tenant_id"],
-            ttl_minutes=self._ttl,
-        )
-        principal = build_principal(
-            {
-                **session,
-                "user_id": user["user_id"],
-                "tenant_id": user["tenant_id"],
-                "roles": user.get("roles") or [],
-                "membership_id": user.get("membership_id") or "",
-                "display_name": user.get("display_name") or "",
-            }
-        )
+        try:
+            session = self._repository.create_session(
+                user_id=user["user_id"],
+                tenant_id=user["tenant_id"],
+                ttl_minutes=self._ttl,
+                membership_id=user["membership_id"],
+            )
+        except SessionBindingError as exc:
+            raise AuthenticationError() from exc
+        # Do not return stale roles or a token for an invalidated membership.
+        verified = self._repository.find_valid_session(session["token"])
+        try:
+            if verified is None:
+                raise SessionBindingError("Session no longer valid")
+            principal = build_principal(verified)
+            if (
+                principal.user_id != user["user_id"]
+                or principal.tenant_id != user["tenant_id"]
+                or principal.membership_id != user["membership_id"]
+                or principal.session_id != session["session_id"]
+            ):
+                raise SessionBindingError("Session scope changed")
+        except SessionBindingError as exc:
+            self._repository.revoke_session(session["token"])
+            raise AuthenticationError() from exc
         return {
             "token": session["token"],
             "token_type": "bearer",
@@ -115,7 +143,7 @@ class AuthService:
                 "email": user["email"],
                 "display_name": user.get("display_name") or "",
                 "tenant_id": user["tenant_id"],
-                "roles": list(user.get("roles") or []),
+                "roles": sorted(principal.roles),
             },
         }
 
@@ -127,11 +155,12 @@ class AuthService:
         session = self._repository.find_valid_session(clean)
         if session is None:
             return None
-        if not session.get("membership_id"):
-            # عضوية ناقصة = هوية ناقصة — الفشل المغلق يرفضها (عقد 401 الحالي)
+        try:
+            principal = build_principal(session)
+        except SessionBindingError:
             return None
-        self._repository.touch_session(session["session_id"])
-        return build_principal(session)
+        self._repository.touch_session(principal.session_id)
+        return principal
 
     # ------------------------------------------------------------- إدارة الجلسة
 
