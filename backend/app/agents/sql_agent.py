@@ -260,8 +260,12 @@ def sql_agent_node(state: AgentState) -> dict:
     settings = get_settings()
     max_rows = getattr(settings, "sql_max_rows", 1000)
 
-    # 1. قراءة الكتالوج المجمد
-    catalog = get_catalog()
+    # 1. قراءة الكتالوج — كتالوج المستأجر نفسه (auto: v2 إن فُعّلت تهيئته)
+    #    مع قصر المشاهد على المسموح لصاحب الجلسة (فتحة الأدوار — ADR-009)
+    catalog = get_catalog(
+        allowed_views=state.get("allowed_views"),
+        tenant_id=state.get("tenant_id") or None,
+    )
     allowed_views = [entry.view for entry in catalog]
 
     # 2. تحديد المشاهد المرشحة بمطابقة المفاهيم

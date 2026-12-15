@@ -39,8 +39,10 @@ class AuthenticationError(Exception):
 
 
 def resolve_permissions(roles: list[str]) -> frozenset[str]:
-    """صلاحيات الأدوار الفعالة — اتحاد صلاحيات كل دور معترف به."""
-    granted: set[str] = set()
+    """صلاحيات الأدوار الفعالة — اتحاد صلاحيات التهيئة والأدوار المؤسسية."""
+    from app.services.auth.roles import resolve_role_permissions  # كسر دورة استيراد
+
+    granted: set[str] = set(resolve_role_permissions(roles))
     for role in roles or []:
         granted.update(ROLE_PERMISSIONS.get(str(role), frozenset()))
     return frozenset(granted)
@@ -56,6 +58,9 @@ def build_principal(session: dict[str, Any]) -> Principal:
         membership_id=str(session.get("membership_id") or ""),
         session_id=str(session["session_id"]),
         display_name=str(session.get("display_name") or ""),
+        allowed_views=tuple(
+            str(v) for v in (session.get("allowed_views") or []) if str(v).strip()
+        ),
     )
 
 
