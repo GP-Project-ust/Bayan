@@ -713,3 +713,278 @@ def test_integrity_migration_refuses_legacy_duplicates_without_deleting(legacy_a
         assert conn.execute("SELECT count(*) FROM bay_memberships").fetchone()[0] == 2
         assert conn.execute("SELECT count(*) FROM bay_users").fetchone()[0] == 1
         assert conn.execute("SELECT count(*) FROM bay_sessions").fetchone()[0] == 1
+
+
+# AK-02.08–12: role policy, real HTTP endpoints and membership lifecycle.
+
+@pytest.mark.parametrize(
+    ("actor_role", "assignable"),
+    [
+        ("owner", {"owner", "admin", "analyst", "viewer"}),
+        ("admin", {"admin", "analyst", "viewer"}),
+        ("analyst", set()),
+        ("viewer", set()),
+        ("platform_admin", set()),
+        ("onboarding_operator", set()),
+    ],
+)
+def test_org_role_assignment_matrix(actor_role, assignable):
+    from app.services.auth.roles import assignable_org_roles
+
+    assert assignable_org_roles(frozenset({actor_role})) == assignable
+    assert not assignable_org_roles(frozenset({"owner", "platform_admin"}))
+
+
+@pytest.fixture
+def member_api(auth_repo, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+    from app.services.auth import members
+
+    catalogs = {
+        "tenant-a": {"v_student_profile", "v_fees_summary"},
+        "tenant-b": {"v_other"},
+    }
+
+    def validate(tenant, views):
+        if not set(views).issubset(catalogs.get(tenant, set())):
+            raise ValueError("Out-of-scope view")
+
+    monkeypatch.setattr(members, "validate_catalog_grants", validate)
+    app = create_app()
+    app.state.auth_service = AuthService(repository=auth_repo)
+    with TestClient(app) as client:
+        yield client, app.state.auth_service
+
+
+def _bearer(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _member_payload(**overrides):
+    return {
+        "email": f"{uuid4().hex}@example.test",
+        "display_name": "Institution member",
+        "password": PASSWORD,
+        "role": "viewer",
+        "allowed_views": ["v_student_profile"],
+        **overrides,
+    }
+
+
+def test_member_api_lifecycle_and_tenant_isolation(auth_repo, member_api):
+    client, service = member_api
+    _, _, token_a = _manager(auth_repo)
+    _, _, token_b = _manager(auth_repo, "tenant-b")
+    a, b = _bearer(token_a), _bearer(token_b)
+    base = "/api/v1/users"
+    assert client.get(base).status_code == 401
+    payload = _member_payload()
+    response = client.post(base, headers=a, json=payload)
+    assert response.status_code == 201, response.text
+    member = response.json()
+    assert member["tenant_id"] == "tenant-a"
+    assert member["role"] == "viewer" and member["is_active"] is True
+    assert member["allowed_views"] == ["v_student_profile"]
+    assert not {"password", "password_hash", "token", "token_hash"}.intersection(member)
+    assert PASSWORD not in response.text
+    target = base + "/" + member["user_id"]
+
+    assert client.get(base, headers=a).status_code == 200
+    assert len(client.get(base, headers=a, params={"limit": 1}).json()) == 1
+    assert member["user_id"] in {m["user_id"] for m in client.get(base, headers=a).json()}
+    assert member["user_id"] not in {m["user_id"] for m in client.get(base, headers=b).json()}
+    foreign = client.patch(target, headers=b, json={"is_active": False})
+    absent = client.patch(base + "/not-found", headers=b, json={"is_active": False})
+    assert foreign.status_code == absent.status_code == 404
+    assert foreign.json() == absent.json()
+
+    # Exercise the public login endpoint and the real password hash.
+    login = client.post("/api/v1/auth/login", json={
+        "email": payload["email"], "password": PASSWORD,
+    })
+    assert login.status_code == 200, login.text
+    old_token = login.json()["token"]
+    viewer = _bearer(old_token)
+    assert client.get(base, headers=viewer).status_code == 403
+    assert client.post(base, headers=viewer, json=_member_payload()).status_code == 403
+    assert client.patch(target, headers=viewer, json={"role": "owner"}).status_code == 403
+    assert client.patch(target, headers=a, json={"role": "viewer"}).status_code == 200
+    assert service.validate_token(old_token) is not None
+
+    changed = client.patch(target, headers=a, json={
+        "role": "analyst", "allowed_views": ["v_fees_summary"],
+    })
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["role"] == "analyst"
+    assert client.get("/api/v1/auth/me", headers=viewer).status_code == 401
+    fresh = service.login(email=payload["email"], password=PASSWORD)["token"]
+    principal = service.validate_token(fresh)
+    assert principal.roles == frozenset({"analyst"})
+    assert principal.allowed_views == ("v_fees_summary",)
+
+    disabled = client.patch(target, headers=a, json={"is_active": False})
+    assert disabled.status_code == 200 and disabled.json()["is_active"] is False
+    assert disabled.json()["account_active"] is True
+    assert service.validate_token(fresh) is None
+    assert client.post("/api/v1/auth/login", json={
+        "email": payload["email"], "password": PASSWORD,
+    }).status_code == 401
+    enabled = client.patch(target, headers=a, json={"is_active": True})
+    assert enabled.status_code == 200 and enabled.json()["is_active"] is True
+    assert service.validate_token(old_token) is None
+    assert service.validate_token(fresh) is None
+    assert service.login(email=payload["email"], password=PASSWORD)["principal"].roles == {
+        "analyst",
+    }
+    assert client.get(base, headers=b).status_code == 200
+
+
+def test_member_api_rejects_escalation_scope_and_unsafe_inputs(auth_repo, member_api):
+    client, _ = member_api
+    owner, _, owner_token = _manager(auth_repo)
+    admin, _, admin_token = _manager(auth_repo, role="admin")
+    a, b = _bearer(owner_token), _bearer(admin_token)
+    base = "/api/v1/users"
+    before = auth_repo.count_users()
+    assert client.get(base, headers={**a, "X-Bayan-Tenant-ID": "tenant-b"}).status_code == 403
+    assert client.post(base, headers=b, json=_member_payload(role="owner")).status_code == 403
+    assert client.patch(
+        base + "/" + owner["user_id"], headers=b, json={"role": "viewer"},
+    ).status_code == 403
+    assert client.patch(
+        base + "/" + owner["user_id"], headers=a, json={"is_active": False},
+    ).status_code == 403
+    assert client.patch(
+        base + "/" + admin["user_id"], headers=b, json={"role": "owner"},
+    ).status_code == 403
+    for extra in (
+        {"role": "platform_admin"}, {"tenant_id": "tenant-b"}, {"roles": ["owner"]},
+        {"permissions": ["members.manage"]}, {"password_hash": "not-a-hash"},
+        {"allowed_views": ["v_other"]}, {"allowed_views": []},
+        {"allowed_views": ["unknown_view"]}, {"password": "private"},
+        {"password": {"value": "private"}},
+    ):
+        payload = _member_payload(**extra)
+        result = client.post(base, headers=a, json=payload)
+        assert result.status_code == 422, (extra, result.text)
+        assert PASSWORD not in result.text and "private" not in result.text
+    assert auth_repo.count_users() == before
+    target = base + "/" + admin["user_id"]
+    for payload in (
+        {}, {"role": None}, {"is_active": "false"}, {"allowed_views": None},
+        {"tenant_id": "tenant-b"}, {"user_id": "someone"}, {"role": "platform_admin"},
+    ):
+        assert client.patch(target, headers=a, json=payload).status_code == 422
+    assert client.get(base, headers=a, params={"limit": 201}).status_code == 422
+    assert client.get(base, headers=a, params={"offset": -1}).status_code == 422
+
+
+def test_member_api_duplicate_email_and_unavailable_catalog(auth_repo, member_api, monkeypatch):
+    from app.services.auth import members
+
+    client, _ = member_api
+    _, _, token = _manager(auth_repo)
+    _, _, token_b = _manager(auth_repo, "tenant-b")
+    a, b = _bearer(token), _bearer(token_b)
+    base = "/api/v1/users"
+    payload = _member_payload()
+    result = client.post(base, headers=a, json=payload)
+    assert result.status_code == 201
+    user_id = result.json()["user_id"]
+    before = auth_repo.count_users()
+    duplicate = client.post(
+        base, headers=b, json=_member_payload(
+            email=payload["email"].upper(), allowed_views=["v_other"],
+        ),
+    )
+    assert duplicate.status_code == 409
+    assert user_id not in duplicate.text and payload["email"] not in duplicate.text
+    assert auth_repo.count_users() == before
+
+    def unavailable(tenant, views):
+        raise members.CatalogScopeUnavailable("private diagnostic")
+
+    monkeypatch.setattr(members, "validate_catalog_grants", unavailable)
+    rejected = client.post(base, headers=a, json=_member_payload())
+    assert rejected.status_code == 503
+    assert "private diagnostic" not in rejected.text
+    assert auth_repo.count_users() == before
+    target = base + "/" + user_id
+    # Emergency disable does not need a working grant catalog.
+    assert client.patch(target, headers=a, json={"is_active": False}).status_code == 200
+    assert client.patch(target, headers=a, json={"is_active": True}).status_code == 503
+
+
+def test_member_grant_validation_never_falls_back_to_another_catalog(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.core.config import get_settings
+    from app.services.auth.members import CatalogScopeUnavailable, validate_catalog_grants
+    from app.services.onboarding import indexing
+
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "catalog_source", "static_v1")
+    monkeypatch.setattr(cfg, "catalog_tenant_id", "university-demo")
+    validate_catalog_grants("university-demo", ("v_student_profile",))
+    with pytest.raises(CatalogScopeUnavailable):
+        validate_catalog_grants("tenant-a", ("v_student_profile",))
+
+    monkeypatch.setattr(cfg, "catalog_source", "auto")
+    seen = []
+
+    def entry(name, tenant="tenant-a", classification="public"):
+        return SimpleNamespace(
+            technical_name=name, tenant_id=tenant, entry_type="view",
+            indexing_state="indexed", classification=classification,
+        )
+
+    entries = [
+        entry("allowed"), entry("secret", classification="blacklist"),
+        entry("foreign", tenant="tenant-b"), entry("duplicate"), entry("duplicate"),
+    ]
+
+    class FakeCatalog:
+        def list_active_views(self, **kwargs):
+            seen.append(kwargs)
+            return entries
+
+    monkeypatch.setattr(indexing, "PgVectorSemanticRepository", FakeCatalog)
+    validate_catalog_grants("tenant-a", ("allowed",))
+    assert seen[0]["tenant_id"] == "tenant-a"
+    for name in ("foreign", "secret", "duplicate", "unknown", "v_student_profile"):
+        with pytest.raises(ValueError):
+            validate_catalog_grants("tenant-a", (name,))
+
+    class BrokenCatalog:
+        def list_active_views(self, **kwargs):
+            raise RuntimeError("unavailable")
+
+    monkeypatch.setattr(indexing, "PgVectorSemanticRepository", BrokenCatalog)
+    with pytest.raises(CatalogScopeUnavailable):
+        validate_catalog_grants("tenant-a", ("v_student_profile",))
+
+
+def test_explicit_owner_bootstrap_is_tenant_scoped_and_not_repeatable(legacy_auth_repo):
+    from app.services.auth.bootstrap_owner import OwnerBootstrapError, provision_first_owner
+
+    repo = legacy_auth_repo
+    account = _account(repo, "tenant-a")
+    other = _account(repo, "tenant-b")
+    service = AuthService(repository=repo)
+    original = service.login(email=account["email"], password=PASSWORD)["token"]
+    other_token = service.login(email=other["email"], password=PASSWORD)["token"]
+    assert service.validate_token(original).roles == frozenset({"platform_admin"})
+    with pytest.raises(OwnerBootstrapError):
+        provision_first_owner(repo, tenant_id="tenant-b", user_id=account["user_id"])
+    assert provision_first_owner(
+        repo, tenant_id="tenant-a", user_id=account["user_id"],
+    ) == account["membership_id"]
+    assert service.validate_token(original) is None
+    assert service.validate_token(other_token).roles == frozenset({"platform_admin"})
+    assert service.login(email=account["email"], password=PASSWORD)["principal"].roles == {
+        "owner",
+    }
+    with pytest.raises(OwnerBootstrapError):
+        provision_first_owner(repo, tenant_id="tenant-a", user_id=account["user_id"])
