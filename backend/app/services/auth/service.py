@@ -13,10 +13,11 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from app.services.onboarding.governance.identity import Principal
+from app.services.onboarding.governance.identity import AuthorizationError, Principal
 
 from . import passwords
 from .repository import AuthRepository, PostgresAuthRepository, SessionBindingError
+from .tenant_scope import TenantContext
 
 ONBOARDING_PERMISSIONS = (
     "onboarding.admin",
@@ -67,7 +68,7 @@ def build_principal(session: dict[str, Any]) -> Principal:
         not isinstance(view, str) or not view.strip() for view in views
     ):
         raise SessionBindingError("Invalid membership views")
-    return Principal(
+    principal = Principal(
         user_id=session["user_id"],
         tenant_id=session["tenant_id"],
         roles=frozenset(roles),
@@ -77,6 +78,11 @@ def build_principal(session: dict[str, Any]) -> Principal:
         display_name=str(session.get("display_name") or ""),
         allowed_views=tuple(view.strip() for view in views),
     )
+    try:
+        TenantContext.from_principal(principal)
+    except AuthorizationError as exc:
+        raise SessionBindingError("Invalid identity scope") from exc
+    return principal
 
 
 class AuthService:
@@ -149,7 +155,9 @@ class AuthService:
 
     def validate_token(self, token: str) -> Optional[Principal]:
         """هوية الجلسة أو None — المرجع الموحد للـ middleware والنقاط المحمية."""
-        clean = (token or "").strip()
+        if not isinstance(token, str):
+            return None
+        clean = token.strip()
         if not clean:
             return None
         session = self._repository.find_valid_session(clean)
@@ -166,7 +174,9 @@ class AuthService:
 
     def logout(self, token: str) -> bool:
         """إبطال الجلسة فوراً — إمكانية الإبطال هي ميزة الجلسات على JWT."""
-        return self._repository.revoke_session((token or "").strip())
+        if not isinstance(token, str):
+            return False
+        return self._repository.revoke_session(token.strip())
 
     def change_password(
         self, *, principal: Principal, current_password: str, new_password: str

@@ -265,3 +265,91 @@ def test_tenant_context_rejects_incomplete_or_untrusted_identity():
         with pytest.raises(AuthorizationError) as denied:
             TenantContext.from_principal(invalid)
         assert denied.value.code == "identity_required"
+
+
+@pytest.mark.parametrize(
+    ("role", "permission", "permitted"),
+    [
+        ("owner", "members.manage", True),
+        ("admin", "members.manage", True),
+        ("analyst", "members.manage", False),
+        ("viewer", "members.manage", False),
+        ("analyst", "conversations.export", True),
+        ("viewer", "conversations.export", False),
+        ("viewer", "chat.use", True),
+        ("owner", "org.delete", True),
+        ("admin", "org.delete", False),
+        ("platform_admin", "members.manage", False),
+        ("platform_admin", "onboarding.admin", True),
+        ("onboarding_operator", "onboarding.catalog.read", True),
+        ("onboarding_operator", "onboarding.admin", False),
+        ("owner", "not.a.permission", False),
+        ("owner", "", False),
+    ],
+)
+def test_authorization_requires_explicit_role_permission(role, permission, permitted):
+    from app.services.auth.authorization import AuthorizationEngine
+    from app.services.auth.service import build_principal
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    principal = build_principal({
+        "user_id": "user-a", "tenant_id": "tenant-a", "membership_id": "member-a",
+        "session_id": "session-a", "roles": [role],
+    })
+    engine = AuthorizationEngine()
+    if permitted:
+        assert engine.require(principal, "tenant-a", permission).tenant_id == "tenant-a"
+    else:
+        with pytest.raises(AuthorizationError) as denied:
+            engine.require(principal, "tenant-a", permission)
+        assert denied.value.code == "permission_denied"
+
+    # Even the owner or a technical administrator cannot cross the tenant boundary.
+    with pytest.raises(AuthorizationError) as denied:
+        engine.require(principal, "tenant-b", permission)
+    assert denied.value.code == "tenant_access_denied"
+
+
+def test_authorization_rejects_missing_identity_and_forged_permissions():
+    from dataclasses import replace
+
+    from app.services.auth.authorization import AuthorizationEngine
+    from app.services.auth.service import build_principal
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    principal = build_principal({
+        "user_id": "user-a", "tenant_id": "tenant-a", "membership_id": "member-a",
+        "session_id": "session-a", "roles": ["viewer"],
+    })
+    engine = AuthorizationEngine()
+    with pytest.raises(AuthorizationError) as denied:
+        engine.require(None, "tenant-a", "chat.use")
+    assert denied.value.code == "identity_required"
+    forged = replace(principal, permissions=frozenset({"members.manage"}))
+    with pytest.raises(AuthorizationError) as denied:
+        engine.require_member_access(forged, "tenant-a")
+    assert denied.value.code == "permission_denied"
+    unknown_role = replace(principal, roles=frozenset({"viewer", "unknown"}))
+    with pytest.raises(AuthorizationError):
+        engine.require(unknown_role, "tenant-a", "chat.use")
+    without_permission = replace(principal, permissions=frozenset())
+    with pytest.raises(AuthorizationError):
+        engine.require(without_permission, "tenant-a", "chat.use")
+
+
+def test_authorization_uses_current_membership_not_previous_role(auth_repo):
+    from app.services.auth.authorization import AuthorizationEngine
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    user = _account(auth_repo)
+    _update_membership(auth_repo, user, roles=["admin"])
+    service = AuthService(repository=auth_repo)
+    token = service.login(email=user["email"], password=PASSWORD)["token"]
+    engine = AuthorizationEngine()
+    assert engine.require_member_access(
+        service.validate_token(token), "tenant-a"
+    ).tenant_id == "tenant-a"
+    _update_membership(auth_repo, user, roles=["viewer"])
+    with pytest.raises(AuthorizationError) as denied:
+        engine.require_member_access(service.validate_token(token), "tenant-a")
+    assert denied.value.code == "permission_denied"
