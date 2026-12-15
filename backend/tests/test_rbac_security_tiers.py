@@ -1289,3 +1289,259 @@ def test_rest_and_sse_forward_server_identity_and_exact_view_grants(
         assert sse.status_code == 200 and "event: final" in sse.text
         assert captured[-2]["tenant_id"] == captured[-1]["tenant_id"] == user["tenant_id"]
         assert captured[-2]["allowed_views"] == captured[-1]["allowed_views"] == grants
+
+
+# AK-03.01–03: strict tier declarations, RBAC decisions and field discovery.
+
+@pytest.mark.parametrize("value", ["public", "Masked", "RESTRICTED", "blacklist"])
+def test_security_tier_accepts_explicit_declaration(value):
+    from app.services.auth.security import SecurityTier
+
+    assert SecurityTier.parse(value).value == value.lower()
+
+
+@pytest.mark.parametrize("value", [None, "", "unknown", " public", "Public ", {}, 1, True])
+def test_security_tier_never_defaults_to_public(value):
+    from app.services.auth.security import SecurityTier
+
+    with pytest.raises(ValueError):
+        SecurityTier.parse(value)
+
+
+def test_security_policy_and_decision_models_are_immutable():
+    from dataclasses import FrozenInstanceError, replace
+
+    from app.services.auth.security import (
+        DecisionReason,
+        PolicyEffect,
+        ResourcePolicy,
+        SecurityDecision,
+        SecurityTier,
+    )
+
+    entry = _indexed_view("v_public").entry
+    policy = ResourcePolicy.from_entry(entry)
+    assert policy.qualified_name == "public.v_public"
+    assert policy.tier is SecurityTier.PUBLIC
+    with pytest.raises(FrozenInstanceError):
+        policy.tenant_id = "tenant-b"
+    for wrong in (
+        replace(entry, tenant_id=""),
+        replace(entry, source_id=" source-a"),
+        replace(entry, schema_qualified_name="other.v_public"),
+        replace(entry, classification="unknown"),
+        replace(entry, indexing_state="retired"),
+        replace(entry, entry_type="column"),
+        replace(entry, schema_name="public.extra"),
+    ):
+        with pytest.raises(ValueError):
+            ResourcePolicy.from_entry(wrong)
+
+    decision = SecurityDecision(PolicyEffect.ALLOW, DecisionReason.PUBLIC_ALLOWED, policy.tier)
+    assert decision.allows_raw and not decision.requires_masking
+    with pytest.raises(TypeError):
+        bool(decision)
+    with pytest.raises(FrozenInstanceError):
+        decision.effect = PolicyEffect.DENY
+    for tier in (SecurityTier.BLACKLIST, SecurityTier.MASKED, SecurityTier.RESTRICTED, None):
+        with pytest.raises(ValueError):
+            SecurityDecision(PolicyEffect.ALLOW, DecisionReason.PUBLIC_ALLOWED, tier)
+
+
+@pytest.mark.parametrize("role", ["owner", "admin", "analyst", "viewer"])
+@pytest.mark.parametrize(
+    ("tier", "effect", "reason"),
+    [
+        ("public", "allow", "public_allowed"),
+        ("masked", "mask_required", "mask_required"),
+        ("restricted", "deny", "restricted_grant_required"),
+        ("blacklist", "deny", "blacklist_denied"),
+    ],
+)
+def test_security_policy_matrix_never_releases_raw_nonpublic_data(role, tier, effect, reason):
+    from app.services.auth.security import SecurityPolicyEngine
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    engine = SecurityPolicyEngine()
+    principal = _resource_principal(role, views=("v_data",))
+    result = engine.evaluate_entry(
+        principal, source_id="source-a", entry=_indexed_view("v_data", level=tier).entry,
+    )
+    assert result.effect.value == effect
+    assert result.reason.value == reason
+    assert result.allows_raw is (tier == "public")
+    assert result.requires_masking is (tier == "masked")
+    if tier == "public":
+        engine.require_raw(result)
+    else:
+        with pytest.raises(AuthorizationError) as denied:
+            engine.require_raw(result)
+        assert denied.value.code == "data_access_denied"
+
+
+def test_security_policy_denies_invalid_identity_scope_and_grants():
+    from dataclasses import replace
+
+    from app.services.auth.security import SecurityPolicyEngine
+
+    engine = SecurityPolicyEngine()
+    owner = _resource_principal("owner")
+    entry = _indexed_view("v_public").entry
+    cases = [
+        (None, "source-a", entry, "identity_required"),
+        (_resource_principal("platform_admin"), "source-a", entry, "permission_denied"),
+        (_resource_principal("onboarding_operator"), "source-a", entry, "permission_denied"),
+        (replace(owner, permissions=frozenset()), "source-a", entry, "permission_denied"),
+        (replace(owner, membership_id=""), "source-a", entry, "identity_required"),
+        (replace(owner, roles=frozenset({"owner", "viewer"})), "source-a", entry,
+         "permission_denied"),
+        (_resource_principal("owner", tenant="tenant-b"), "source-a", entry,
+         "tenant_access_denied"),
+        (owner, "source-b", entry, "source_access_denied"),
+        (owner, "", entry, "source_access_denied"),
+        (_resource_principal("viewer"), "source-a", entry, "view_access_denied"),
+        (_resource_principal("analyst", views=("v_other",)), "source-a", entry,
+         "view_access_denied"),
+        (owner, "source-a", replace(entry, classification="unclassified"), "invalid_policy"),
+        (owner, "source-a", replace(entry, entry_type="table"), "resource_access_denied"),
+        (owner, "source-a", replace(entry, indexing_state="retired"), "invalid_policy"),
+        (owner, "source-a", replace(entry, schema_qualified_name="other.v_public"),
+         "invalid_policy"),
+        (owner, "source-a", None, "invalid_policy"),
+    ]
+    for principal, source, resource, reason in cases:
+        result = engine.evaluate_entry(principal, source_id=source, entry=resource)
+        assert result.effect.value == "deny"
+        assert result.reason.value == reason
+        assert not result.allows_raw and not result.requires_masking
+
+
+@pytest.mark.parametrize(
+    ("metadata", "kind", "evidence", "handling"),
+    [
+        ({"name": "emailAddress"}, "email", "technical_name", "protect"),
+        ({"name": "employeeID"}, "personal_identifier", "technical_name", "protect"),
+        ({"name": "roll_number"}, "personal_identifier", "technical_name", "protect"),
+        ({"name": "student_name"}, "person_name", "technical_name", "protect"),
+        ({"name": "رقم_الهاتف"}, "phone", "technical_name", "protect"),
+        ({"name": "opaque", "label_ar": "البَرِيد الإلكتروني"}, "email",
+         "semantic_metadata", "protect"),
+        ({"name": "opaque", "description_ar": "الاسم الكامل للطالب"}, "person_name",
+         "semantic_metadata", "protect"),
+        ({"name": "opaque", "semantic_type": "foreign_key"}, "personal_identifier",
+         "semantic_metadata", "protect"),
+        ({"name": "opaque", "primary_key": True}, "personal_identifier",
+         "key_metadata", "protect"),
+        ({"name": "opaque", "data_type": "uuid"}, "personal_identifier",
+         "type_metadata", "protect"),
+        ({"name": "opaque", "data_type": "inet"}, "sensitive", "type_metadata", "protect"),
+        ({"name": "APIKey"}, "secret", "technical_name", "block"),
+        ({"name": "email_password"}, "secret", "technical_name", "block"),
+        ({"name": "salary"}, "sensitive", "technical_name", "protect"),
+        ({"name": "opaque", "categorical_values": ["fixture@example.test"]},
+         "email", "sample_pattern", "protect"),
+        ({"name": "opaque", "categorical_values": ["+1 202 555 0101"]},
+         "phone", "sample_pattern", "protect"),
+        ({"name": "total", "data_type": "integer"}, "unclassified", "no_evidence", "review"),
+        ({"name": "program_name"}, "unclassified", "no_evidence", "review"),
+        ({"name": "student_count"}, "unclassified", "no_evidence", "review"),
+        ({"name": "metric", "categorical_values": ["123456789"]},
+         "unclassified", "no_evidence", "review"),
+    ],
+)
+def test_sensitive_field_discovery_uses_metadata_without_repeating_values(
+    metadata, kind, evidence, handling,
+):
+    from app.services.auth.security import classify_field
+
+    finding = classify_field(metadata)
+    assert finding.column == metadata["name"]
+    assert finding.kind.value == kind
+    assert finding.evidence.value == evidence
+    assert finding.handling.value == handling
+    for sample in metadata.get("categorical_values", []):
+        assert sample not in repr(finding)
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        None, {}, {"name": ""}, {"name": " bad"}, {"name": "bad\nname"},
+        {"name": "ok", "primary_key": "false"},
+        {"name": "ok", "foreign_key": 1},
+        {"name": "ok", "label_ar": ["email"]},
+        {"name": "ok", "categorical_values": "test@example.test"},
+        {"name": "ok", "categorical_values": [42]},
+        {"name": "ok", "categorical_values": ["x" * 513]},
+        {"name": "ok", "categorical_values": ["x"] * 201},
+    ],
+)
+def test_malformed_field_metadata_fails_closed(metadata):
+    from app.services.auth.security import classify_field
+
+    with pytest.raises(ValueError):
+        classify_field(metadata)
+
+
+def test_field_discovery_rejects_incomplete_or_ambiguous_catalog_columns():
+    from dataclasses import replace
+
+    from app.services.auth.security import classify_entry_fields
+
+    entry = _indexed_view("v_public").entry
+    for columns in (
+        None, [], [{"name": "email"}, {"name": "EMAIL"}],
+        [{"name": "employee_id"}, {"name": "employeeID"}],
+        [{"name": "ok"}, {}], [{"name": f"col{i}"} for i in range(513)],
+    ):
+        with pytest.raises(ValueError):
+            classify_entry_fields(replace(entry, metadata_payload={"columns": columns}))
+
+
+def test_security_engine_uses_authenticated_roles_and_actual_index_metadata(
+    auth_repo, scoped_semantic_repo,
+):
+    from dataclasses import replace
+
+    from app.services.auth.resource_scope import resolve_query_scope
+    from app.services.auth.security import SecurityPolicyEngine, classify_entry_fields
+
+    user = _account(auth_repo)
+    _update_membership(auth_repo, user, roles=["viewer"], views=["v_contacts", "v_totals"])
+    service = AuthService(repository=auth_repo)
+    token = service.login(email=user["email"], password=PASSWORD)["token"]
+    principal = service.validate_token(token)
+    record = _indexed_view("v_contacts", level="masked")
+    contact_entry = replace(record.entry, metadata_payload={
+        "columns": [
+            {"name": "student_id", "data_type": "integer", "primary_key": True},
+            {"name": "email", "data_type": "text", "categorical_values": [
+                "sample@example.test",
+            ]},
+            {"name": "phone", "data_type": "text"},
+        ],
+    })
+    repo = scoped_semantic_repo
+    repo.apply_changes(
+        tenant_id="tenant-a", source_id="source-a",
+        upserts=[replace(record, entry=contact_entry), _indexed_view("v_totals")],
+        retire_ids=[],
+    )
+    entries = {e.technical_name: e for e in repo.list_active_views(
+        tenant_id="tenant-a", source_id="source-a",
+    )}
+    fields = classify_entry_fields(entries["v_contacts"])
+    assert [field.kind.value for field in fields] == ["personal_identifier", "email", "phone"]
+    assert "sample@example.test" not in repr(fields)
+    engine = SecurityPolicyEngine()
+    decision = engine.evaluate_entry(
+        principal, source_id="source-a", entry=entries["v_contacts"],
+    )
+    assert decision.requires_masking and not decision.allows_raw
+    scope = resolve_query_scope(principal, source_id="source-a", repository=repo)
+    assert scope.allowed_views == ("v_totals",)
+    assert service.logout(token)
+    denied = engine.evaluate_entry(
+        service.validate_token(token), source_id="source-a", entry=entries["v_totals"],
+    )
+    assert denied.reason.value == "identity_required"
