@@ -1033,3 +1033,254 @@ def test_empty_member_view_grants_are_valid_and_deny_all_sql_views(auth_repo, me
     allowed = resolve_allowed_views(principal.roles, principal.allowed_views)
     assert allowed == []
     assert get_catalog(allowed_views=allowed, tenant_id=principal.tenant_id) == []
+
+
+# AK-02.14–15: resource boundaries, actual semantic repositories and API wiring.
+
+def _resource_principal(role, *, tenant="tenant-a", views=()):
+    from app.services.auth.service import build_principal
+
+    return build_principal({
+        "user_id": "resource-user", "tenant_id": tenant, "membership_id": "resource-member",
+        "session_id": "resource-session", "roles": [role], "allowed_views": list(views),
+    })
+
+
+@pytest.fixture(params=["memory", "postgres"])
+def scoped_semantic_repo(request):
+    from app.services.onboarding.indexing import InMemorySemanticRepository
+
+    if request.param == "memory":
+        yield InMemorySemanticRepository(dimensions=3)
+        return
+    import psycopg
+    from psycopg import sql
+
+    from app.services.onboarding.indexing import PgVectorSemanticRepository
+
+    dsn = request.getfixturevalue("pg_dsn")
+    schema = "auth_catalog_" + uuid4().hex
+    with psycopg.connect(dsn) as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+    repo = PgVectorSemanticRepository(
+        database_url=dsn, dimensions=3,
+        connect_fn=lambda url: psycopg.connect(url, options=f"-c search_path={schema},public"),
+    )
+    try:
+        repo.ensure_schema()
+        yield repo
+    finally:
+        with psycopg.connect(dsn) as conn:
+            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+def _indexed_view(name, *, tenant="tenant-a", source="source-a", schema="public", level="public"):
+    from app.services.onboarding.indexing.models import IndexedRecord, SemanticEntry
+
+    qualified = f"{schema}.{name}"
+    return IndexedRecord(
+        entry=SemanticEntry(
+            entry_id=uuid4().hex, tenant_id=tenant, source_id=source, schema_name=schema,
+            schema_qualified_name=qualified, object_ref=qualified, entry_type="view",
+            technical_name=name, label_ar=name, description_ar="Public metric",
+            description_source="fixture", classification=level, concepts=(name,), synonyms=(),
+            searchable_text=name, metadata_payload={
+                "columns": [{"name": "total", "data_type": "integer"}],
+            },
+            metadata_fingerprint="fixture", content_hash="fixture",
+            embedding_config_id="mock", catalog_version="1", rules_version="1",
+        ),
+        embedding=(1.0, 0.0, 0.0),
+    )
+
+
+@pytest.mark.parametrize("role", ["owner", "admin", "analyst", "viewer"])
+def test_resource_permissions_and_ownership(role):
+    from app.services.auth.resource_scope import ResourceAuthorization
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    principal = _resource_principal(role)
+    policy = ResourceAuthorization()
+    assert policy.require_chat(principal).tenant_id == "tenant-a"
+    assert policy.require_document(principal, tenant_id="tenant-a").tenant_id == "tenant-a"
+    assert policy.require_conversation(
+        principal, tenant_id="tenant-a", user_id=principal.user_id,
+    ).user_id == principal.user_id
+    if role == "viewer":
+        with pytest.raises(AuthorizationError):
+            policy.require_document(principal, tenant_id="tenant-a", upload=True)
+        with pytest.raises(AuthorizationError):
+            policy.require_report(
+                principal, tenant_id="tenant-a", user_id=principal.user_id,
+            )
+    else:
+        assert policy.require_document(
+            principal, tenant_id="tenant-a", upload=True,
+        ).tenant_id == "tenant-a"
+        assert policy.require_report(
+            principal, tenant_id="tenant-a", user_id=principal.user_id,
+        ).user_id == principal.user_id
+    for tenant in ("tenant-b", "", None):
+        with pytest.raises(AuthorizationError):
+            policy.require_document(principal, tenant_id=tenant)
+    for method in (policy.require_conversation, policy.require_report):
+        with pytest.raises(AuthorizationError):
+            method(principal, tenant_id="tenant-a", user_id="different-user")
+        with pytest.raises(AuthorizationError):
+            method(principal, tenant_id="tenant-b", user_id=principal.user_id)
+
+
+def test_resource_policy_rejects_noninstitutional_and_unverified_identities():
+    from dataclasses import replace
+
+    from app.services.auth.resource_scope import ResourceAuthorization
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    policy = ResourceAuthorization()
+    principal = _resource_principal("owner")
+    for invalid in (
+        None, _resource_principal("platform_admin"),
+        _resource_principal("onboarding_operator"),
+        replace(principal, roles=frozenset({"owner", "viewer"})),
+        replace(principal, permissions=frozenset()),
+        replace(principal, membership_id=""),
+    ):
+        with pytest.raises(AuthorizationError):
+            policy.require_chat(invalid)
+
+
+def test_source_scoped_query_catalog_is_fail_closed(scoped_semantic_repo):
+    from app.services.auth.resource_scope import resolve_query_scope
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    repo = scoped_semantic_repo
+    retired = _indexed_view("v_retired")
+    repo.apply_changes(
+        tenant_id="tenant-a", source_id="source-a",
+        upserts=[
+            _indexed_view("v_public"), _indexed_view("v_totals"),
+            _indexed_view("v_masked", level="masked"),
+            _indexed_view("v_restricted", level="restricted"),
+            _indexed_view("v_blacklist", level="blacklist"),
+            _indexed_view("v_ambiguous"),
+            _indexed_view("v_ambiguous", schema="other"),
+            retired,
+        ], retire_ids=[],
+    )
+    repo.apply_changes(
+        tenant_id="tenant-a", source_id="source-a", upserts=[],
+        retire_ids=[retired.entry.entry_id],
+    )
+    repo.apply_changes(
+        tenant_id="tenant-a", source_id="source-b",
+        upserts=[_indexed_view("v_other_source", source="source-b")], retire_ids=[],
+    )
+    repo.apply_changes(
+        tenant_id="tenant-b", source_id="source-a",
+        upserts=[_indexed_view("v_foreign", tenant="tenant-b")], retire_ids=[],
+    )
+    owner = _resource_principal("owner")
+    scope = resolve_query_scope(owner, source_id="source-a", repository=repo)
+    assert scope.allowed_views == ("v_public", "v_totals")
+    assert scope.qualified_views == ("public.v_public", "public.v_totals")
+    scope.require_views(["public.v_public", "public.v_totals"])
+    for denied in (
+        [], ["v_public"], ["other.v_public"], ["public.v_masked"],
+        ["public.v_restricted"], ["public.v_blacklist"], ["public.v_retired"],
+        ["public.v_ambiguous"], ["public.v_foreign"], ["public.v_other_source"],
+        ["public.v_public", "public.v_foreign"],
+    ):
+        with pytest.raises(AuthorizationError):
+            scope.require_views(denied)
+    viewer = _resource_principal(
+        "viewer", views=("v_public", "v_foreign", "v_restricted", "v_other_source"),
+    )
+    limited = resolve_query_scope(viewer, source_id="source-a", repository=repo)
+    assert limited.allowed_views == ("v_public",)
+    with pytest.raises(AuthorizationError):
+        limited.require_views(["public.v_totals"])
+    assert resolve_query_scope(
+        viewer, source_id="missing-source", repository=repo,
+    ).allowed_views == ()
+    assert resolve_query_scope(
+        _resource_principal("owner", tenant="tenant-b"),
+        source_id="source-a", repository=repo,
+    ).allowed_views == ("v_foreign",)
+
+
+def test_query_scope_does_not_fallback_or_trust_foreign_rows():
+    from app.services.auth.resource_scope import resolve_query_scope
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    class BrokenCatalog:
+        def list_active_views(self, **kwargs):
+            raise RuntimeError("private connection details")
+
+    owner = _resource_principal("owner")
+    with pytest.raises(AuthorizationError) as unavailable:
+        resolve_query_scope(owner, source_id="source-a", repository=BrokenCatalog())
+    assert unavailable.value.code == "catalog_unavailable"
+    assert "private connection details" not in str(unavailable.value)
+    empty = resolve_query_scope(
+        _resource_principal("viewer"), source_id="source-a", repository=BrokenCatalog(),
+    )
+    assert empty.allowed_views == ()
+    with pytest.raises(AuthorizationError):
+        empty.require_views([])
+    for wrong in (
+        _indexed_view("v_public", tenant="tenant-b"),
+        _indexed_view("v_public", source="source-b"),
+    ):
+        class WrongScopeCatalog:
+            def list_active_views(self, **kwargs):
+                return [wrong.entry]
+
+        with pytest.raises(AuthorizationError) as rejected:
+            resolve_query_scope(owner, source_id="source-a", repository=WrongScopeCatalog())
+        assert rejected.value.code == "catalog_scope_invalid"
+
+
+def test_rest_and_sse_forward_server_identity_and_exact_view_grants(
+    auth_repo, member_api, monkeypatch,
+):
+    """Test actual HTTP authentication and graph-boundary state, not a fake login."""
+    from app.api.v1.endpoints import chat, stream
+
+    client, service = member_api
+    _, _, owner_token = _manager(auth_repo)
+    payload = _member_payload(allowed_views=[])
+    created = client.post("/api/v1/users", headers=_bearer(owner_token), json=payload)
+    assert created.status_code == 201, created.text
+    captured = []
+
+    class CaptureGraph:
+        def invoke(self, state):
+            captured.append(state)
+            return {"answer": "Scope checked", "route": "rag_agent", "agent_trace": []}
+
+        def stream(self, state, config=None):
+            captured.append(state)
+            yield {"rag_agent": {"answer": "Scope checked", "route": "rag_agent"}}
+
+    graph = CaptureGraph()
+    monkeypatch.setattr(chat, "bayan_graph", graph)
+    monkeypatch.setattr(stream, "bayan_graph", graph)
+    body = {
+        "question": "كم عدد الطلاب؟",
+        "tenant_id": "tenant-b", "allowed_views": ["v_other"], "role": "owner",
+    }
+    user = created.json()
+    for grants in ([], ["v_student_profile"]):
+        if grants:
+            changed = client.patch(
+                "/api/v1/users/" + user["user_id"], headers=_bearer(owner_token),
+                json={"allowed_views": grants},
+            )
+            assert changed.status_code == 200, changed.text
+        token = service.login(email=payload["email"], password=PASSWORD)["token"]
+        rest = client.post("/api/v1/chat", headers=_bearer(token), json=body)
+        assert rest.status_code == 200, rest.text
+        sse = client.post("/api/v1/chat/stream", headers=_bearer(token), json=body)
+        assert sse.status_code == 200 and "event: final" in sse.text
+        assert captured[-2]["tenant_id"] == captured[-1]["tenant_id"] == user["tenant_id"]
+        assert captured[-2]["allowed_views"] == captured[-1]["allowed_views"] == grants
