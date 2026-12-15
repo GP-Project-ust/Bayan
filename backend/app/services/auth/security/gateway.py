@@ -7,6 +7,8 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
+from time import perf_counter
+from uuid import UUID, uuid4
 
 import psycopg
 
@@ -116,8 +118,10 @@ class QueryGateway:
     def __init__(
         self, principal: Principal, grants: RestrictedGrantStore,
         resolver: Callable[[TenantContext], QuerySource] = configured_source,
+        *, request_id: UUID | None = None,
     ):
         self.context = ResourceAuthorization().require_chat(principal)
+        self._request_id = request_id or uuid4()
         self._grants = grants
         self._resolver = resolver
         self._prompt_scope = None
@@ -140,6 +144,7 @@ class QueryGateway:
         return source, views
 
     def prompt(self, question: str, max_rows: int) -> list[dict[str, str]]:
+        started = perf_counter()
         try:
             source, views = self._snapshot()
             self._prompt_scope = (source.source_id, views)
@@ -160,17 +165,22 @@ class QueryGateway:
                 {"role": "user", "content": redact_text(question)},
             ]
         except Exception:
-            self._record("denied")
+            self._record("denied", started)
             raise denied() from None
 
-    def _record(self, decision: str, count: int = 0) -> None:
-        # Only server IDs and counters. Do not log prompts, SQL, results or exceptions.
+    def _record(self, decision: str, started: float, count: int = 0, plan=None) -> None:
+        self._grants.audit.record(
+            self.context, "sql.query", decision, request_id=self._request_id,
+            plan=plan, rows_count=count, started=started,
+        )
+        # The application logger receives only server IDs and counters.
         _log.info(
             "sql_access tenant=%s actor=%s decision=%s rows=%d",
             self.context.tenant_id, self.context.user_id, decision, count,
         )
 
     def execute(self, sql: str, max_rows: int) -> ReleasedQuery:
+        started = perf_counter()
         try:
             source, views = self._snapshot()
             if self._prompt_scope is not None and self._prompt_scope != (source.source_id, views):
@@ -186,10 +196,10 @@ class QueryGateway:
             if source.source_id != current.source_id or views != latest:
                 raise denied()
         except ProjectionRejected:
-            self._record("rejected")
+            self._record("rejected", started)
             raise
         except Exception:
-            self._record("denied")
+            self._record("denied", started)
             raise denied() from None
-        self._record("allowed", len(result.rows))
+        self._record("allowed", started, len(result.rows), plan)
         return result

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from time import perf_counter
 
+from app.services.audit.repository import AuditRepository
 from app.services.auth.authorization import AuthorizationEngine
 from app.services.auth.member_repository import TenantMemberRepository
 from app.services.auth.repository import InMemoryAuthRepository, PostgresAuthRepository
@@ -51,6 +53,7 @@ class RestrictedGrantStore:
 
     def __init__(self, auth: PostgresAuthRepository | InMemoryAuthRepository):
         self._auth = auth
+        self.audit = AuditRepository(auth)
         self._members = TenantMemberRepository(auth)
 
     def require_live(self, context: TenantContext) -> None:
@@ -97,6 +100,16 @@ class RestrictedGrantStore:
     def _change(
         self, principal: Principal, user_id: str, policy: ResourcePolicy, *, approve: bool,
     ) -> None:
+        started = perf_counter()
+        event = "grant.approve" if approve else "grant.revoke"
+        try:
+            self._apply(principal, user_id, policy, approve, started)
+        except AuthorizationError:
+            context = AuthorizationEngine().require_identity(principal)
+            self.audit.record(context, event, "denied", started=started)
+            raise
+
+    def _apply(self, principal, user_id, policy, approve, started):
         engine = AuthorizationEngine()
         context = engine.require_member_access(principal, policy.tenant_id)
         if not _valid_identifier(user_id) or policy.resource_type != "view":
@@ -113,6 +126,10 @@ class RestrictedGrantStore:
                 raise AuthorizationError("view_access_denied", "المشهد خارج صلاحيات العضوية.")
             binding = (actor.tenant_id, member.user_id, member.membership_id)
             key = (policy.source_id, policy.schema_name, policy.resource_name)
+            self.audit.record(
+                actor, "grant.approve" if approve else "grant.revoke", "allowed",
+                cursor=cur, target_user_id=member.user_id, started=started,
+            )
             if cur is None:
                 if approve:
                     grants = self._auth._restricted_grants.setdefault(binding, {})

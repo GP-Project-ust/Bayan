@@ -259,6 +259,7 @@ class PostgresAuthRepository:
         with self._lock:
             if self._schema_ready:
                 return
+            from app.services.audit.repository import AUDIT_SCHEMA
             from app.services.auth.roles import ROLE_DEFINITIONS
 
             with self._connect() as conn:
@@ -281,6 +282,7 @@ class PostgresAuthRepository:
                             ) from exc
                         raise
                     cur.execute(_ROLES_TABLE_SQL)
+                    cur.execute(AUDIT_SCHEMA)
                     # زرع الأدوار النظامية (idempotent) — التعريف البرمجي مصدر الحقيقة
                     for role_key, definition in ROLE_DEFINITIONS.items():
                         cur.execute(
@@ -578,6 +580,7 @@ class InMemoryAuthRepository:
         # (tenant, user, membership) -> (source, schema, view) -> approved structure.
         self._restricted_grants: dict[tuple[str, str, str], dict[tuple[str, str, str], str]] = {}
         self._sessions: dict[str, dict[str, Any]] = {}
+        self._audit_logs: list = []
 
     def ensure_schema(self) -> None:
         return None

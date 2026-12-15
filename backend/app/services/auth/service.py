@@ -20,6 +20,8 @@ from .repository import AuthRepository, PostgresAuthRepository, SessionBindingEr
 from .tenant_scope import TenantContext
 
 if TYPE_CHECKING:
+    from app.services.audit.service import AuditService
+
     from .members import MemberService
     from .security.grants import RestrictedGrantStore
 
@@ -100,6 +102,11 @@ class AuthService:
     ):
         self._repository = repository
         self._ttl = max(5, int(session_ttl_minutes))
+
+    def audit_service(self) -> AuditService:
+        from app.services.audit.service import AuditService
+
+        return AuditService(self._repository)
 
     def restricted_grants(self) -> RestrictedGrantStore:
         from .security.grants import RestrictedGrantStore

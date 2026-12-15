@@ -30,6 +30,7 @@ _PUBLIC = FieldKind.UNCLASSIFIED
 class Projection:
     statement: str = field(repr=False)
     preview: str
+    audit_sql: str
     fields: tuple[OutputField, ...]
     relations: tuple[str, ...]
     max_rows: int
@@ -87,7 +88,20 @@ def _compile(query: str, views: tuple[GuardedView, ...], cap: int) -> Projection
     preview = stmt.transform(
         lambda n: exp.Placeholder() if isinstance(n, exp.Literal) else n,
     ).sql(dialect="postgres", comments=False)
-    return Projection(statement, preview, fields, tuple(relations), cap)
+    # Even an alias can carry arbitrary user/model content. Persist only the
+    # query structure with statement-local, opaque identifiers.
+    names: dict[str, str] = {}
+
+    def anonymize(node):
+        if isinstance(node, (exp.Literal, exp.Boolean, exp.Null)):
+            return exp.Placeholder()
+        if isinstance(node, exp.Identifier):
+            label = names.setdefault(node.name, f"id_{len(names) + 1}")
+            return exp.to_identifier(label, quoted=True)
+        return node
+
+    audit_sql = stmt.transform(anonymize).sql(dialect="postgres", comments=False)
+    return Projection(statement, preview, audit_sql[:4096], fields, tuple(relations), cap)
 
 
 def _only(node: exp.Expression, allowed: set[str]) -> None:

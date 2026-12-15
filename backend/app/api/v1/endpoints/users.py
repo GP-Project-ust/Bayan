@@ -12,13 +12,16 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
+from starlette.concurrency import run_in_threadpool
 
 from app.api.v1.endpoints.auth import _get_auth_service, _require_principal
+from app.services.audit.repository import AuditUnavailable
 from app.services.auth.authorization import AuthorizationEngine
 from app.services.auth.member_repository import MemberConflictError, MemberIntegrityError
 from app.services.auth.members import CatalogScopeUnavailable, MemberNotFoundError, MemberService
 from app.services.auth.repository import AuthSchemaConflictError
 from app.services.auth.schemas import MemberCreate, MemberResponse, MemberUpdate
+from app.services.auth.tenant_scope import TenantContext
 from app.services.onboarding.governance.identity import (
     AuthorizationError,
     Principal,
@@ -35,10 +38,25 @@ class _PrivateValidationRoute(APIRoute):
 
     def get_route_handler(self):
         original = super().get_route_handler()
+        event_type = {
+            "list_members": "member.list", "create_member": "member.create",
+            "update_member": "member.update", "list_audit": "audit.read",
+            "export_audit": "audit.export",
+        }.get(self.endpoint.__name__)
 
         async def handler(request: Request):
             try:
                 return await original(request)
+            except HTTPException as error:
+                principal = getattr(request.state, "principal", None)
+                if error.status_code == 403 and principal is not None and event_type:
+                    context = TenantContext.from_principal(principal)
+                    events = _get_auth_service(request).audit_service().events
+                    try:
+                        await run_in_threadpool(events.record, context, event_type, "denied")
+                    except AuditUnavailable:
+                        raise _error(503, "audit_unavailable", "تعذر تسجيل العملية.") from None
+                raise
             except RequestValidationError:
                 raise _error(422, "invalid_request", "بيانات الطلب غير صالحة.") from None
 
@@ -61,7 +79,9 @@ def _member_errors():
         raise _error(404, "member_not_found", "العضو غير موجود داخل المؤسسة.") from None
     except MemberConflictError:
         raise _error(409, "member_conflict", "تعذر إنشاء العضو أو تحديثه.") from None
-    except (CatalogScopeUnavailable, MemberIntegrityError, AuthSchemaConflictError):
+    except (
+        CatalogScopeUnavailable, MemberIntegrityError, AuthSchemaConflictError, AuditUnavailable,
+    ):
         raise _error(503, "member_service_unavailable", "الخدمة غير متاحة مؤقتاً.") from None
     except ValueError:
         raise _error(422, "invalid_member", "بيانات العضو أو المشاهد غير صالحة.") from None

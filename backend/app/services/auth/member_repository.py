@@ -13,7 +13,9 @@ import uuid
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
+from time import perf_counter
 
+from app.services.audit.repository import AuditRepository
 from app.services.auth.authorization import AuthorizationEngine
 from app.services.auth.passwords import DEFAULT_ITERATIONS
 from app.services.auth.repository import (
@@ -154,6 +156,7 @@ class TenantMemberRepository:
         if not isinstance(auth, (PostgresAuthRepository, InMemoryAuthRepository)):
             raise TypeError("Unsupported auth repository")
         self._auth = auth
+        self._audit = AuditRepository(auth)
         self._grant_validator = grant_validator
 
     @contextmanager
@@ -252,14 +255,20 @@ class TenantMemberRepository:
             raise ValueError("Invalid page size")
         if type(offset) is not int or not 0 <= offset <= 1_000_000:
             raise ValueError("Invalid page offset")
+        started = perf_counter()
         with self._transaction(context) as (cur, actor):
             if cur is None:
-                return self._memory_records(actor.tenant_id)[offset:offset + limit]
-            cur.execute(
-                _SELECT_MEMBERS + " ORDER BY m.user_id LIMIT %s OFFSET %s",
-                (actor.tenant_id, limit, offset),
+                page = self._memory_records(actor.tenant_id)[offset:offset + limit]
+            else:
+                cur.execute(
+                    _SELECT_MEMBERS + " ORDER BY m.user_id LIMIT %s OFFSET %s",
+                    (actor.tenant_id, limit, offset),
+                )
+                page = [_from_row(row) for row in cur.fetchall()]
+            self._audit.record(
+                actor, "member.list", "allowed", cursor=cur, rows_count=len(page), started=started,
             )
-            return [_from_row(row) for row in cur.fetchall()]
+            return page
 
     def get_member(self, context: TenantContext, user_id: str) -> MemberRecord | None:
         if not _text(user_id):
@@ -285,6 +294,7 @@ class TenantMemberRepository:
         views = _views(allowed_views)
         user_id = "usr_" + uuid.uuid4().hex
         member_id = "mem_" + uuid.uuid4().hex
+        started = perf_counter()
         with self._transaction(context, write=True) as (cur, actor):
             AuthorizationEngine().require_role_assignment(actor, role)
             if self._grant_validator is not None and views:
@@ -297,6 +307,9 @@ class TenantMemberRepository:
                 auth = self._auth
                 if any(u["email"].lower() == email for u in auth._users.values()):
                     raise MemberConflictError("Account cannot be created")
+                self._audit.record(
+                    actor, "member.create", "allowed", target_user_id=user_id, started=started,
+                )
                 auth._users[user_id] = {
                     "user_id": user_id, "email": email, "display_name": display_name,
                     "password_hash": password_hash, "is_active": True,
@@ -327,6 +340,10 @@ class TenantMemberRepository:
                     )
                 except UniqueViolation as exc:
                     raise MemberConflictError("Account cannot be created") from exc
+                self._audit.record(
+                    actor, "member.create", "allowed", cursor=cur,
+                    target_user_id=user_id, started=started,
+                )
             return record
 
     def update_member(
@@ -337,6 +354,7 @@ class TenantMemberRepository:
         if not _text(user_id) or (is_active is not None and type(is_active) is not bool):
             raise ValueError("Invalid member update")
         views = None if allowed_views is None else _views(allowed_views)
+        started = perf_counter()
         with self._transaction(context, write=True) as (cur, actor):
             current = self._get(cur, actor.tenant_id, user_id, write=True)
             if current is None:
@@ -361,6 +379,10 @@ class TenantMemberRepository:
             # writes are serialized. This preserves at least one administrator.
             # Never revive old Restricted approvals after reactivation or a role/scope edit.
             binding = (actor.tenant_id, user_id, current.membership_id)
+            self._audit.record(
+                actor, "member.update", "allowed", cursor=cur,
+                target_user_id=current.user_id, started=started,
+            )
             if cur is None:
                 auth = self._auth
                 auth._restricted_grants.pop(binding, None)

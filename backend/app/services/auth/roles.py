@@ -34,6 +34,8 @@ PERMISSION_DOCUMENTS_UPLOAD = "documents.upload"
 PERMISSION_CONVERSATIONS_EXPORT = "conversations.export"
 PERMISSION_MEMBERS_MANAGE = "members.manage"
 PERMISSION_SETTINGS_MANAGE = "settings.manage"
+PERMISSION_AUDIT_READ = "audit.read"
+PERMISSION_AUDIT_EXPORT = "audit.export"
 PERMISSION_ORG_DELETE = "org.delete"
 
 ROLE_DEFINITIONS: dict[str, dict[str, Any]] = {
@@ -46,6 +48,8 @@ ROLE_DEFINITIONS: dict[str, dict[str, Any]] = {
             PERMISSION_DOCUMENTS_UPLOAD,
             PERMISSION_CONVERSATIONS_EXPORT,
             PERMISSION_MEMBERS_MANAGE,
+            PERMISSION_AUDIT_READ,
+            PERMISSION_AUDIT_EXPORT,
             PERMISSION_SETTINGS_MANAGE,
             PERMISSION_ORG_DELETE,
             "onboarding.admin",
@@ -65,6 +69,8 @@ ROLE_DEFINITIONS: dict[str, dict[str, Any]] = {
             PERMISSION_DOCUMENTS_UPLOAD,
             PERMISSION_CONVERSATIONS_EXPORT,
             PERMISSION_MEMBERS_MANAGE,
+            PERMISSION_AUDIT_READ,
+            PERMISSION_AUDIT_EXPORT,
             PERMISSION_SETTINGS_MANAGE,
             "onboarding.admin",
             "onboarding.catalog.read",
