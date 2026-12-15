@@ -53,6 +53,11 @@ class RestrictedGrantStore:
         self._auth = auth
         self._members = TenantMemberRepository(auth)
 
+    def require_live(self, context: TenantContext) -> None:
+        """Revalidate the authenticated chat session without reading SQL grants."""
+        with self._members._transaction(context, permission=PERMISSION_CHAT_USE):
+            pass
+
     def load(self, context: TenantContext, *, source_id: str) -> RestrictedAccess:
         if not _valid_identifier(source_id):
             raise ValueError("Invalid grant source")

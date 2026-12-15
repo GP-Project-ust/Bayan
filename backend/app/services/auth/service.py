@@ -21,6 +21,7 @@ from .tenant_scope import TenantContext
 
 if TYPE_CHECKING:
     from .members import MemberService
+    from .security.grants import RestrictedGrantStore
 
 ONBOARDING_PERMISSIONS = (
     "onboarding.admin",
@@ -99,6 +100,11 @@ class AuthService:
     ):
         self._repository = repository
         self._ttl = max(5, int(session_ttl_minutes))
+
+    def restricted_grants(self) -> RestrictedGrantStore:
+        from .security.grants import RestrictedGrantStore
+
+        return RestrictedGrantStore(self._repository)
 
     def member_service(self) -> MemberService:
         """Use the same authenticated repository, never a separate global data source."""

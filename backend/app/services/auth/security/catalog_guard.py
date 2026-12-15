@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from graphlib import CycleError, TopologicalSorter
 
 from app.agents.sql_catalog import CatalogEntry
@@ -17,6 +17,8 @@ from app.services.onboarding.indexing.repository import (
     SemanticIndexRepository,
 )
 
+from .classification import FieldKind, classify_entry_fields
+from .masking import OutputField
 from .models import ResourcePolicy, SecurityTier
 from .policy import SecurityPolicyEngine
 
@@ -75,10 +77,37 @@ def _project(entry: SemanticEntry) -> CatalogEntry:
     return semantic_entry_to_catalog_entry(safe)
 
 
-def authorized_catalog(
+@dataclass(frozen=True)
+class GuardedView:
+    qualified: str
+    catalog: CatalogEntry
+    fields: tuple[OutputField, ...]
+    restricted: bool
+    fingerprint: str
+
+
+def _output_fields(row: SemanticEntry, tier: SecurityTier) -> tuple[OutputField, ...]:
+    fields = []
+    for field, column in zip(
+        classify_entry_fields(row), row.metadata_payload["columns"], strict=True,
+    ):
+        level = SecurityTier.parse(column.get("classification", "public"))
+        if (
+            not field.column.isidentifier() or field.kind is FieldKind.SECRET
+            or level in (SecurityTier.BLACKLIST, SecurityTier.RESTRICTED)
+        ):
+            raise ValueError("Invalid field policy")
+        kind = field.kind
+        if SecurityTier.MASKED in (tier, level) and kind is FieldKind.UNCLASSIFIED:
+            kind = FieldKind.SENSITIVE
+        fields.append(OutputField(field.column, kind))
+    return tuple(fields)
+
+
+def guarded_catalog(
     context: TenantContext, *, source_id: str, repository: SemanticIndexRepository,
-    engine: SecurityPolicyEngine,
-) -> tuple[tuple[CatalogEntry, ...], tuple[str, ...], tuple[str, ...]]:
+    engine: SecurityPolicyEngine, masking: bool,
+) -> tuple[GuardedView, ...]:
     rows = _relations(repository, context.tenant_id, source_id)
     if any(
         row.tenant_id != context.tenant_id or row.source_id != source_id
@@ -91,6 +120,7 @@ def authorized_catalog(
     names = Counter(row.technical_name.casefold() for row in rows if row.entry_type == "view")
     qualified = Counter(row.schema_qualified_name.casefold() for row in rows)
     candidates: dict[str, tuple[SemanticEntry, ResourcePolicy]] = {}
+    fields: dict[str, tuple[OutputField, ...]] = {}
     graph = TopologicalSorter()
     for row in rows:
         try:
@@ -110,9 +140,11 @@ def authorized_catalog(
             decision = engine._evaluate_direct(
                 context.principal, source_id=source_id, policy=policy,
             )
-            if not decision.allows_raw:
+            if not (decision.allows_raw or (masking and decision.requires_masking)):
                 continue
-        if not engine._fields_allowed(row):
+        try:
+            fields[name] = _output_fields(row, policy.tier)
+        except (TypeError, ValueError):
             continue
         candidates[name] = (row, policy)
         graph.add(name, *policy.dependencies)
@@ -124,6 +156,7 @@ def authorized_catalog(
         pass  # Independent acyclic components can still be processed.
     approved: set[str] = set()
     restricted: set[str] = set()
+    protected: set[str] = set()
     while graph.is_active():
         ready = graph.get_ready()
         for name in ready:
@@ -132,6 +165,14 @@ def authorized_catalog(
             _, policy = candidates[name]
             if not approved.issuperset(policy.dependencies):
                 continue
+            # Discovery reports relation dependencies, not column lineage. A renamed
+            # upstream protected value therefore taints the entire downstream output.
+            if not protected.isdisjoint(policy.dependencies):
+                fields[name] = tuple(OutputField(f.name, FieldKind.SENSITIVE) for f in fields[name])
+            if any(f.kind is not FieldKind.UNCLASSIFIED for f in fields[name]):
+                if not masking and policy.resource_type == "view":
+                    continue
+                protected.add(name)
             approved.add(name)
             if policy.tier is SecurityTier.RESTRICTED or not restricted.isdisjoint(
                 policy.dependencies
@@ -144,9 +185,25 @@ def authorized_catalog(
          if name in approved and row.entry_type == "view"),
         key=lambda row: row.technical_name,
     )
-    relations = tuple(row.schema_qualified_name for row in chosen)
+    return tuple(
+        GuardedView(
+            row.schema_qualified_name, _project(row), fields[row.schema_qualified_name],
+            row.schema_qualified_name in restricted, row.metadata_fingerprint,
+        )
+        for row in chosen
+    )
+
+
+def authorized_catalog(
+    context: TenantContext, *, source_id: str, repository: SemanticIndexRepository,
+    engine: SecurityPolicyEngine,
+) -> tuple[tuple[CatalogEntry, ...], tuple[str, ...], tuple[str, ...]]:
+    """Legacy raw consumers never see views requiring masking."""
+    views = guarded_catalog(
+        context, source_id=source_id, repository=repository, engine=engine, masking=False,
+    )
     return (
-        tuple(_project(row) for row in chosen),
-        relations,
-        tuple(name for name in relations if name in restricted),
+        tuple(view.catalog for view in views),
+        tuple(view.qualified for view in views),
+        tuple(view.qualified for view in views if view.restricted),
     )

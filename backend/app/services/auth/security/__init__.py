@@ -9,15 +9,18 @@ from .classification import (
     classify_field,
 )
 from .grants import RestrictedAccess, RestrictedGrantStore
+from .masking import DataMaskingEngine, OutputField, redact_text
 from .models import DecisionReason, PolicyEffect, ResourcePolicy, SecurityDecision, SecurityTier
 from .policy import SecurityPolicyEngine
 
 __all__ = [
+    "DataMaskingEngine",
     "DecisionReason",
     "FieldAssessment",
     "FieldEvidence",
     "FieldHandling",
     "FieldKind",
+    "OutputField",
     "PolicyEffect",
     "ResourcePolicy",
     "RestrictedAccess",
@@ -27,4 +30,5 @@ __all__ = [
     "SecurityTier",
     "classify_entry_fields",
     "classify_field",
+    "redact_text",
 ]

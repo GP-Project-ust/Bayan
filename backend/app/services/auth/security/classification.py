@@ -107,7 +107,7 @@ _RULES = (
         "اسم الطالب", "اسم الموظف", "اسم العميل", "اسم المريض", "اسم المستخدم",
     )),
     (FieldKind.SENSITIVE, (
-        "birth date", "date of birth", "dob", "address", "home address",
+        "sensitive", "birth date", "date of birth", "dob", "address", "home address",
         "salary", "wage", "diagnosis", "medical", "health", "religion",
         "gender", "bank account", "account number", "iban", "credit card",
         "card number", "latitude", "longitude", "تاريخ الميلاد", "عنوان السكن",
@@ -166,6 +166,8 @@ def classify_field(column: Mapping) -> FieldAssessment:
         raise ValueError("Invalid categorical metadata")
 
     findings: list[tuple[FieldKind, FieldEvidence]] = []
+    if technical in {"name", "الاسم", "اسم", "username", "fullname"}:
+        findings.append((FieldKind.PERSON_NAME, FieldEvidence.TECHNICAL_NAME))
     for kind, terms in _NORMALIZED_RULES:
         if any(_contains(technical, term) for term in terms):
             findings.append((kind, FieldEvidence.TECHNICAL_NAME))
