@@ -36,8 +36,9 @@ dev-db: ## تجهيز القاعدة التجريبية الموحدة للجا�
         docker compose exec -T university-db psql -X -v ON_ERROR_STOP=1 -U odoo -d university < database/university_demo/01_schema.sql
         @echo "🌱 تعبئة البيانات الاصطناعية العربية (02_seed.py)..."
         $(PY_RUN) database/university_demo/02_seed.py --dsn postgresql://odoo:odoo@localhost:5433/university
-        @echo "👀 إنشاء المشاهد ودور القراءة فقط (03_views_and_reader.sql)..."
+        @echo "👀 إنشاء المشاهد ودور القراءة فقط (03_views_and_reader.sql + 04_views.sql)..."
         docker compose exec -T university-db psql -X -v ON_ERROR_STOP=1 -U odoo -d university < database/university_demo/03_views_and_reader.sql
+        docker compose exec -T university-db psql -X -v ON_ERROR_STOP=1 -U odoo -d university < database/university_demo/04_views.sql
         @echo "🔍 التحقق الشامل (verify.sh)..."
         bash database/university_demo/verify.sh
         @echo ""

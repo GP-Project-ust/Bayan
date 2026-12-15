@@ -18,7 +18,10 @@ from app.agents.graph import bayan_graph
 from app.api.v1.endpoints.chat import (
     ChatRequest,
     _enforce_chat_rate_limit,
+    _normalize_analysis,
+    _normalize_chart,
     _normalize_citations,
+    _normalize_report,
     _persist_history,
     _principal_or_401,
     _resolve_tenant_id,
@@ -78,9 +81,13 @@ def chat_stream(request: ChatRequest, http_request: Request) -> StreamingRespons
 
         route = "sql_agent"
         answer = ""
+        sql_query = ""
         agents: list[str] = []
         results: list[dict] = []
         raw_citations: list = []
+        raw_analysis: dict | None = None
+        raw_chart: dict | None = None
+        raw_report: dict | None = None
         rows_truncated = False
 
         try:
@@ -103,23 +110,33 @@ def chat_stream(request: ChatRequest, http_request: Request) -> StreamingRespons
                     agents.append(node_name)
                     route = node_state.get("route", route) or route
                     answer = node_state.get("answer", "") or answer
+                    sql_query = node_state.get("sql_query", "") or sql_query
                     results = node_state.get("query_results") or results
                     if node_state.get("citations"):
                         raw_citations.extend(node_state["citations"])
+                    if node_state.get("analysis"):
+                        raw_analysis = node_state["analysis"]
+                    if node_state.get("chart"):
+                        raw_chart = node_state["chart"]
+                    if node_state.get("report"):
+                        raw_report = node_state["report"]
                     rows_truncated = bool(node_state.get("rows_truncated", rows_truncated))
                     yield sse_event("agent_end", _node_payload(node_name, node_state))
 
-            # 3) الحدث الختامي: الإجابة النهائية + جدول النتائج والمصادر إن وُجدت
+            # 3) الحدث الختامي: الإجابة النهائية + جدول النتائج والمصادر والتحليل والرسم إن وُجدت
             table = (
                 TablePayload.from_results(results, truncated=rows_truncated)
                 if results
                 else None
             )
             citations = _normalize_citations(raw_citations)
+            analysis = _normalize_analysis(raw_analysis)
+            chart = _normalize_chart(raw_chart)
+            report = _normalize_report(raw_report)
             _persist_history(
                 tenant_id=tenant_id, user_id=principal.user_id,
                 conversation_id=conversation_id, question=request.question,
-                answer=answer, agent_route=route, sql_query="",
+                answer=answer, agent_route=route, sql_query=sql_query,
             )
             yield sse_event(
                 "final",
@@ -130,6 +147,9 @@ def chat_stream(request: ChatRequest, http_request: Request) -> StreamingRespons
                     agents=agents,
                     table=table,
                     citations=citations,
+                    analysis=analysis,
+                    chart=chart,
+                    report=report,
                 ),
             )
         except Exception as exc:  # noqa: BLE001 — أي فشل يصل المستخدم بوضوح

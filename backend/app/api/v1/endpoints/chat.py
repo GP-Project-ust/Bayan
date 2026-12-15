@@ -21,7 +21,15 @@ from fastapi import APIRouter, HTTPException, Request
 from app.agents.graph import bayan_graph
 from app.core.config import get_settings
 from app.core.logging import logger
-from app.schemas.chat import ChatRequest, ChatResponse, CitationItem, TablePayload
+from app.schemas.chat import (
+    AnalysisPayload,
+    ChartPayload,
+    ChatRequest,
+    ChatResponse,
+    CitationItem,
+    ReportArtifact,
+    TablePayload,
+)
 from app.services.auth.roles import resolve_allowed_views
 from app.services.chat_history.service import (
     ChatHistoryError,
@@ -110,6 +118,24 @@ def _normalize_citations(raw: list | None) -> list[CitationItem]:
     ]
 
 
+def _normalize_analysis(raw: dict | AnalysisPayload | None) -> AnalysisPayload | None:
+    if not raw:
+        return None
+    return raw if isinstance(raw, AnalysisPayload) else AnalysisPayload.model_validate(raw)
+
+
+def _normalize_chart(raw: dict | ChartPayload | None) -> ChartPayload | None:
+    if not raw:
+        return None
+    return raw if isinstance(raw, ChartPayload) else ChartPayload.model_validate(raw)
+
+
+def _normalize_report(raw: dict | ReportArtifact | None) -> ReportArtifact | None:
+    if not raw:
+        return None
+    return raw if isinstance(raw, ReportArtifact) else ReportArtifact.model_validate(raw)
+
+
 @router.post("/chat", response_model=ChatResponse)
 def chat(request: ChatRequest, http_request: Request) -> ChatResponse:
     """معالجة سؤال عربي عبر سلسلة الوكلاء وإرجاع الإجابة (هوية مطلوبة)."""
@@ -142,6 +168,9 @@ def chat(request: ChatRequest, http_request: Request) -> ChatResponse:
         else None
     )
     citations = _normalize_citations(state.get("citations"))
+    analysis = _normalize_analysis(state.get("analysis"))
+    chart = _normalize_chart(state.get("chart"))
+    report = _normalize_report(state.get("report"))
     answer = state.get("answer", "")
     route = state.get("route", "")
 
@@ -159,4 +188,7 @@ def chat(request: ChatRequest, http_request: Request) -> ChatResponse:
         agent_trace=state.get("agent_trace", []),
         table=table,
         citations=citations,
+        analysis=analysis,
+        chart=chart,
+        report=report,
     )

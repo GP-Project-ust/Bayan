@@ -94,18 +94,17 @@ class RateLimiter:
 
     def _check_redis(self, key: str, *, limit: int, window_secs: int) -> None:
         redis_key = f"bayan:rl:{key}"
+        now = time.time()
         try:
-            count = self._redis.zadd(redis_key, {f"{time.time()}:{id(key)}": time.time()})
-            if int(count or 0) == 0:  # المفتاح موجود مسبقاً
-                pass
-            self._redis.zremrangebyscore(redis_key, 0, time.time() - window_secs)
+            self._redis.zremrangebyscore(redis_key, 0, now - window_secs)
             size = int(self._redis.zcard(redis_key) or 0)
-            if size > limit:
+            if size >= limit:
                 oldest = self._redis.zrange(redis_key, 0, 0, withscores=True)
                 retry_after = window_secs
                 if oldest:
-                    retry_after = max(1, int(time.time() - oldest[0][1]) + 1)
+                    retry_after = max(1, int(window_secs - (now - oldest[0][1])))
                 raise RateLimitExceeded(retry_after)
+            self._redis.zadd(redis_key, {f"{now}:{time.monotonic_ns()}": now})
             self._redis.expire(redis_key, window_secs * 2)
         except RateLimitExceeded:
             raise

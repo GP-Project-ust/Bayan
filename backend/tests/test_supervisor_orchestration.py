@@ -46,6 +46,13 @@ def test_supervisor_builds_hybrid_plan_for_policy_plus_data_question():
     assert plan == ["rag_agent", "sql_agent", "reporter_agent"]
 
 
+def test_supervisor_builds_analytical_chain_for_uc03_questions():
+    """سؤال تحليلي أو تقريري ينتج السلسلة المعتمدة في UC-03: SQL -> Analyst -> Reporter."""
+    route, plan, _ = build_route_plan("قارن أعداد الطلاب بين البرامج وحلل الاتجاه")
+    assert route == "sql_agent"
+    assert plan == ["sql_agent", "analyst_agent", "reporter_agent"]
+
+
 def test_supervisor_llm_structured_routing_and_safe_fallback(monkeypatch):
     """التوجيه الذكي عبر LLM يعمل في الوضع الحقيقي ويرتد بأمان عند التعطل."""
     fake_settings = SimpleNamespace(llm_provider="ollama")
