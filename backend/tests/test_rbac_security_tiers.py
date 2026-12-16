@@ -2583,3 +2583,99 @@ def test_source_maintenance_refuses_untrusted_or_incomplete_inputs():
     with pytest.raises(PermissionError):
         tools.reindex(actor.principal, workflow, apply=True)
     assert not repo.snapshot_all()
+
+
+@pytest.mark.parametrize("auth_repo", ["postgres"], indirect=True)
+@pytest.mark.parametrize("scoped_semantic_repo", ["postgres"], indirect=True)
+def test_live_university_reader_discovery_reindex_and_masking(
+    auth_repo, scoped_semantic_repo, pg_dsn, monkeypatch,
+):
+    """Use the seeded university reader and a separate, isolated platform catalog."""
+    import os
+
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+
+    from app.core.config import get_settings
+    from app.services.audit.models import AuditFilters
+    from app.services.auth.security.gateway import QueryGateway
+    from app.services.onboarding.connectors import scan_source_metadata
+    from app.services.onboarding.indexing import OfficialEmbeddingService
+    from app.services.onboarding.persistence import InMemoryOnboardingStateRepository
+    from app.services.onboarding.workflow import OnboardingWorkflowService
+
+    if not (os.getenv("GITHUB_ACTIONS") == "true" or os.getenv("BAYAN_TEST_UNIVERSITY") == "1"):
+        pytest.skip("Requires the seeded local university demo and its read-only account")
+
+    source_id = "university-fixture"
+    source = {
+        "id": source_id, "name": "University demo", "engine": "postgresql",
+        "database": "university", "host": "127.0.0.1", "port": 5433, "schema": "public",
+        "username": "bayan_reader", "read_only": True,
+    }
+    reader_password = os.environ["ODOO_DB_PASSWORD"]
+    reader = make_conninfo(
+        dbname=source["database"], host=source["host"], port=source["port"],
+        user=source["username"], password=reader_password, connect_timeout=3,
+    )
+    catalog = scan_source_metadata(source, reader_password)
+    profile = next(row for row in catalog if row["name"] == "v_student_profile")
+    dependencies = set(profile["dependencies"])
+    assert dependencies == {
+        "public.op_student", "public.res_partner", "public.op_course", "public.op_batch",
+    }
+    tested_names = dependencies | {profile["schema_qualified_name"]}
+    objects = [row for row in catalog if row["schema_qualified_name"] in tested_names]
+    assert len(objects) == len(tested_names)
+    # These classifications belong only to the synthetic seed in this test.
+    for row in objects:
+        row["classification"] = "masked" if row is profile else "public"
+
+    _, actor, _ = _manager(auth_repo)
+    org = {
+        "id": "university-fixture-org", "tenant_id": actor.tenant_id, "status": "active",
+        "data_sources": [source], "physical_catalog": objects,
+    }
+    workflow = OnboardingWorkflowService(repository=InMemoryOnboardingStateRepository(
+        {"organizations": {org["id"]: org}},
+    ))
+    with scoped_semantic_repo._connect() as conn:
+        schema = conn.execute("SELECT current_schema()").fetchone()[0]
+    cfg = get_settings()
+    platform = make_conninfo(pg_dsn, options=f"-c search_path={schema},public")
+    monkeypatch.setattr(cfg, "database_url", platform)
+    monkeypatch.setattr(cfg, "embedding_dimensions", scoped_semantic_repo.dimensions)
+    monkeypatch.setattr(cfg, "catalog_source", "semantic_v2")
+    monkeypatch.setenv("BAYAN_QUERY_TENANT_ID", actor.tenant_id)
+    monkeypatch.setenv("BAYAN_QUERY_SOURCE_ID", source_id)
+    monkeypatch.setenv("BAYAN_QUERY_READER_DSN", reader)
+    embedder = OfficialEmbeddingService(
+        app_settings=cfg, embed_fn=lambda texts: [[1.0, 0.0, 0.0] for _ in texts],
+    )
+    service = AuthService(repository=auth_repo)
+    maintenance = service.source_maintenance()
+    args = {"organization_id": org["id"], "embedder": embedder}
+    preview = maintenance.reindex(actor.principal, workflow, **args)
+    assert preview.rebuild > 0 and not preview.applied
+    applied = maintenance.reindex(actor.principal, workflow, apply=True, **args)
+    assert applied.applied and applied.rebuild == preview.rebuild
+    repeat = maintenance.reindex(actor.principal, workflow, **args)
+    assert repeat.rebuild == repeat.retire == 0
+    assert maintenance.check(actor.principal) == 1
+
+    with psycopg.connect(reader) as conn:
+        expected = conn.execute("SELECT count(*) FROM public.v_student_profile").fetchone()[0]
+    assert expected > 400
+    gateway = QueryGateway(actor.principal, service.restricted_grants())
+    assert gateway.execute(
+        "WITH cohort AS (SELECT student_id FROM v_student_profile) "
+        "SELECT COUNT(*) AS n FROM cohort",
+        1,
+    ).rows == [{"n": expected}]
+    rows = gateway.execute("SELECT email, phone FROM v_student_profile", 5)
+    assert rows.truncated and len(rows.rows) == 5
+    for column in ("email", "phone"):
+        values = [row[column] for row in rows.rows if row[column] is not None]
+        assert values and all("***" in value for value in values)
+    events, _ = service.audit_service().read(actor.principal, AuditFilters(event_type="sql.query"))
+    assert sorted((e.decision, e.rows_count) for e in events) == [("allowed", 1), ("allowed", 5)]
