@@ -1,5 +1,19 @@
 # AK-02 through AK-04 integration handoff — Issue #64
 
+## سجل تسليم 16 ديسمبر 2026
+
+استُخدمت قاعدة الجامعة التجريبية للتحقق في هذه المرحلة. وبقرار عبدالكريم تأجّل ربط Odoo المؤسسي واختباره وإعادة فهرسة بياناته السابقة. ينتظر تكامل الملفات المشتركة مراجعة أحمد على الفرع الشخصي. [مسودة طلب السحب](https://github.com/abodAla/Bayan/pull/2)
+
+| البند | ما نُفّذ وكيف جرى التحقق منه |
+|---|---|
+| AK-02 | اختبارات الجلسات والصلاحيات وإدارة العضويات تغطّي عزل المؤسسات ومنع رفع الصلاحيات. |
+| AK-03 | اختبارات التقنيع تتتبّع الحقول الحساسة عبر الأسماء المستعارة و`WITH` غير التكرارية و`UNION ALL`. يقتصر `UNION` الذي يحذف التكرار على المخرجات العامة. |
+| AK-04 | اختبارات سجل التدقيق تغطّي حفظ الأحداث في PostgreSQL، وتصفية السجل، وتصدير CSV ضمن مؤسسة صاحب الصلاحية. |
+
+في اختبار التكامل قرأ الحساب `bayan_reader` مشهد الطلاب في قاعدة تجريبية تضم 500 طالب. طابق العدد عبر بوابة SQL العدد المباشر، ووصل البريد والهاتف مقنّعين في الصفوف الخمسة المسترجعة. رُصدت عمليتا القراءة في سجل التدقيق، وأظهرت معاينة الفهرسة التالية صفر عناصر لإعادة البناء أو الاستبعاد. [التزام الاختبار](https://github.com/abodAla/Bayan/commit/169b0a92e6da82f9eee6d0fd47780819fc95cd66)
+
+نجح 670 اختبارًا للخلفية و149 للواجهة. تخطّى التشغيل اختبارين لمستودع استيراد المستندات واختبارًا لقاعدة اللوجستيات التجريبية. نجح أيضًا فحص Ruff وبناء الواجهة وفحص الترميز والأسرار. [نتيجة GitHub Actions](https://github.com/abodAla/Bayan/actions/runs/49738723387)
+
 ## Implemented within the auth/users ownership boundary
 
 - Sessions bind to an active user and exact tenant membership. Revoked,
@@ -33,8 +47,8 @@ unchanged. See [source configuration and limitations](security/README.md).
 
 | Consumer | Remaining integration work |
 |---|---|
-| Tenant connector | Configure an institutional reader or bind the verified per-tenant registry. Validate actual Odoo views and discovery metadata. |
-| Semantic catalog | Reindex existing sources and review any historical samples. |
+| Tenant connector | Configure an institutional reader or bind the verified per-tenant registry. Institutional Odoo validation is deferred. |
+| Semantic catalog | Defer historical Odoo reindexing until institutional integration resumes. |
 | Conversations and documents | Keep tenant, owner and upload checks on the separate management and download endpoints. |
 | Reports | Enforce export permission and tenant/owner checks when the export service is implemented. |
 | Audit | Review retention and restrict direct table privileges in production. The API permits listing and export only. |
@@ -82,7 +96,7 @@ requests have no trusted tenant and never create tenant events. This table
 does not replace operational logging or the separate onboarding activity log.
 In-memory repositories keep events only for the lifetime of the repository.
 
-## Institutional rollout
+## Institutional rollout (deferred)
 
 Configure the trusted resolver described in security/README.md. Keep the
 institutional reader disabled for end users during migration. Use a tested
@@ -129,8 +143,3 @@ Regression adjustments: old chat protection tests asserted an unsafe wildcard
 for empty viewer grants and technical admins. Those assertions were updated.
 The positive live SQL stream test now supplies an explicit institutional viewer
 grant, preserving the actual SQL table test. No protected runtime file changed.
-
-Verification: use the final commit's GitHub Actions run (pytest including real
-PostgreSQL, Ruff, frontend build, secret/encoding checks). Live institutional
-Odoo deployment checks and skipped tests remain
-separate acceptance gates.
