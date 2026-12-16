@@ -1,7 +1,7 @@
 # بيان — سجل مهام عبدالكريم لسبرنت 3
 
-**الفرع:** `feat/s3-abdulkarim-security-rbac-analyst`  
-**خط الأساس المتحقق:** `ace87c0cbfd7252518398ad278d274634f2fb14f`  
+**الفرع:** `feat/s3-abdulkarim-security-rbac-analyst`
+**خط الأساس المتحقق:** `ace87c0cbfd7252518398ad278d274634f2fb14f`
 **تاريخ المراجعة:** 2026-12-16
 
 ## خطة الاستكمال
