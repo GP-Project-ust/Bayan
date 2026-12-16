@@ -1,6 +1,7 @@
 """Run against a fresh disposable Compose stack. Requires Python Playwright and Chrome."""
 
 import csv
+import os
 import secrets
 import subprocess
 from pathlib import Path
@@ -10,6 +11,15 @@ from playwright.sync_api import expect, sync_playwright
 ROOT = Path(__file__).resolve().parents[2]
 ORIGIN = "http://localhost:3100"
 API = "http://localhost:8100/api/v1"
+
+
+def capture(page, filename):
+    folder = os.getenv("BAYAN_UI_SCREENSHOTS")
+    if folder:
+        destination = Path(folder)
+        destination.mkdir(parents=True, exist_ok=True)
+        page.evaluate("document.fonts.ready.then(() => true)")
+        page.screenshot(path=destination / filename, full_page=True, animations="disabled")
 
 
 def run():
@@ -40,6 +50,7 @@ def run():
         dialog.get_by_label("دور الموظف").select_option("analyst")
         dialog.get_by_role("button", name="حفظ العضوية").click()
         expect(member).to_contain_text("محلل")
+        capture(page, "members-desktop.png")
         page.get_by_role("link", name="سجل التدقيق", exact=True).click()
         page.get_by_label("نوع العملية").select_option("member.create")
         page.get_by_role("button", name="تطبيق", exact=True).click()
@@ -53,13 +64,15 @@ def run():
             records = list(csv.DictReader(f))
         assert len(records) == 1 and records[0]["event_type"] == "member.create"
         assert records[0]["decision"] == "allowed"
+        capture(page, "audit-desktop.png")
         page.set_viewport_size({"width": 390, "height": 844})
         expect(page.get_by_role("heading", name="سجل التدقيق")).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        capture(page, "audit-mobile.png")
         limited = browser.new_page(viewport={"width": 390, "height": 844})
         limited.goto(ORIGIN + "/settings/audit")
         login(limited, "viewer@bayan.test", password)
-        expect(limited.get_by_role("alert")).to_contain_text("هذه المساحة متاحة")
+        expect(limited.get_by_role("main").get_by_role("alert")).to_contain_text("هذه المساحة متاحة")
         expect(limited.get_by_role("button", name="تصدير الصفحة CSV")).to_have_count(0)
         token = limited.evaluate("localStorage.getItem('bayan.auth.token')")
         for endpoint in ("users", "audit", "audit/export.csv"):
