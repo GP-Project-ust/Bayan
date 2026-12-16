@@ -47,4 +47,33 @@
 .in-audit summary>*{margin-inline:5px}.in-audit time{color:var(--muted);font-size:.8rem}
 .in-audit dl{margin:0;padding:8px 22px 18px;display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;font-size:.83rem}
 .in-audit dt{color:var(--muted)}.in-audit dd,.in-table td{overflow-wrap:anywhere}.in-audit dd{margin:0;text-align:start;unicode-bidi:plaintext}
-@media(max-width:700px){.institution{padding:12px}.institution-context{display:none}.in-table{min-width:580px}.in-heading,.in-filters{padding:12px}.in-audit time{display:block}.in-filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:700px){
+  .institution{padding:12px;max-width:100%}
+  .institution-context{display:none}
+  .in-card,.in-table-wrap{min-width:0;max-width:100%}
+  .in-table-wrap{overflow:visible}
+  .in-table{display:block;width:100%;min-width:0;max-width:100%}
+  .in-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .in-table tbody{display:grid;gap:12px;padding:0 12px 12px;min-width:0}
+  .in-table tbody tr{
+    display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+    grid-template-areas:"employee employee" "role status" "views views" "action action";
+    border:1px solid var(--line);border-radius:10px;min-width:0;overflow:hidden
+  }
+  .in-table td{display:block;min-width:0;white-space:normal;padding:10px 12px;border:0}
+  .in-table td:nth-child(1){grid-area:employee;background:#f4f7fa;border-bottom:1px solid var(--line)}
+  .in-table td:nth-child(2){grid-area:role}
+  .in-table td:nth-child(3){grid-area:views;border-top:1px solid var(--line)}
+  .in-table td:nth-child(4){grid-area:status}
+  .in-table td:nth-child(5){grid-area:action;padding-top:0}
+  .in-table td:nth-child(5):empty{display:none}
+  .in-table td:nth-child(2)::before,.in-table td:nth-child(3)::before,.in-table td:nth-child(4)::before{
+    display:block;margin-bottom:4px;color:var(--muted);font-size:.76rem;font-weight:600
+  }
+  .in-table td:nth-child(2)::before{content:"الدور"}
+  .in-table td:nth-child(3)::before{content:"المشاهد المسموحة"}
+  .in-table td:nth-child(4)::before{content:"الحالة"}
+  .in-heading,.in-filters{padding:12px}
+  .in-audit time{display:block}
+  .in-filters{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
