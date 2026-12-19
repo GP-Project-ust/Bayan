@@ -600,20 +600,46 @@ export function OnboardingWorkspace() {
                 {/* المرحلة 3 */}
                 {activeStage === "domains" && (
                   <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-4 shadow-sm">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-base font-bold text-[#0A2342]">المرحلة 3: مراجعة واعتماد النطاقات الدلالية</h3>
-                      <button
-                        type="button"
-                        disabled={busy || selectedOrg.domains.length === 0}
-                        onClick={() =>
-                          void runAction("تم اعتماد جميع النطاقات الدلالية.", () =>
-                            onboardingApi.bulkApproveStage(selectedOrg.id, "domains", operatorName)
-                          )
-                        }
-                        className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
-                      >
-                        اعتماد كل النطاقات
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <label className="flex items-center gap-1.5 text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={approveExternalAI}
+                            onChange={(e) => setApproveExternalAI(e.target.checked)}
+                          />
+                          استخدام AI للاقتراحات
+                        </label>
+                        <button
+                          type="button"
+                          disabled={busy || selectedOrg.physical_catalog.length === 0}
+                          onClick={() =>
+                            void runAction("تم توليد اقتراحات النطاقات.", () =>
+                              onboardingApi.analyzeDomains(selectedOrg.id, {
+                                operator_name: operatorName,
+                                use_ai: approveExternalAI,
+                                approve_external_ai: approveExternalAI,
+                              })
+                            )
+                          }
+                          className="rounded-lg bg-[#007681] px-3 py-1.5 font-bold text-white hover:bg-[#00636D] disabled:opacity-40"
+                        >
+                          تحليل النطاقات
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy || selectedOrg.domains.length === 0}
+                          onClick={() =>
+                            void runAction("تم اعتماد جميع النطاقات الدلالية.", () =>
+                              onboardingApi.bulkApproveStage(selectedOrg.id, "domains", operatorName)
+                            )
+                          }
+                          className="rounded-lg bg-emerald-700 px-3 py-1.5 font-bold text-white hover:bg-emerald-800 disabled:opacity-40"
+                        >
+                          اعتماد كل النطاقات
+                        </button>
+                      </div>
                     </div>
                     <div className="space-y-2.5">
                       {selectedOrg.domains.map((dom) => (
@@ -760,7 +786,15 @@ export function OnboardingWorkspace() {
                   <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-4 shadow-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-base font-bold text-[#0A2342]">المرحلة 4: المفاهيم العربية والتصنيف الأمني</h3>
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="flex items-center gap-1.5 text-xs text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={approveExternalAI}
+                            onChange={(e) => setApproveExternalAI(e.target.checked)}
+                          />
+                          استخدام AI للاقتراحات
+                        </label>
                         <button
                           type="button"
                           onClick={() =>
@@ -768,6 +802,8 @@ export function OnboardingWorkspace() {
                               onboardingApi.generateConcepts(selectedOrg.id, {
                                 operator_name: operatorName,
                                 regenerate: true,
+                                use_ai: approveExternalAI,
+                                approve_external_ai: approveExternalAI,
                               })
                             )
                           }
@@ -845,6 +881,14 @@ export function OnboardingWorkspace() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-base font-bold text-[#0A2342]">المرحلة 5: العلاقات الفيزيائية والدلالية</h3>
                       <div className="flex gap-2">
+                        <label className="flex items-center gap-1.5 text-xs text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={approveExternalAI}
+                            onChange={(e) => setApproveExternalAI(e.target.checked)}
+                          />
+                          استخدام AI للاقتراحات
+                        </label>
                         <button
                           type="button"
                           onClick={() =>

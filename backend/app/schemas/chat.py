@@ -34,6 +34,11 @@ class ChatRequest(BaseModel):
         max_length=10,
         description="آخر أدوار المحادثة السابقة (بترتيبها) لفهم الإحالات والضمائر",
     )
+    scene_id: str | None = Field(
+        default=None,
+        max_length=200,
+        description="معرّف المشهد المعتمد الذي اختاره المستخدم لهذا السؤال",
+    )
 
 
 class AgentTraceEntry(BaseModel):
@@ -247,4 +252,9 @@ class ChatResponse(BaseModel):
     report: ReportArtifact | None = Field(
         default=None,
         description="ملف التقرير الرسمي المولَّد (Word/PDF/...) الجاهز للتنزيل عند طلب تقرير رسمي",
+    )
+    scene_id: str | None = Field(default=None, description="المشهد المعتمد المستخدم لهذا الطلب")
+    scene_name: str | None = Field(default=None, description="الاسم العربي للمشهد المستخدم")
+    scene_tables: list[str] = Field(
+        default_factory=list, description="الجداول المرتبطة بتعريف المشهد المعتمد"
     )

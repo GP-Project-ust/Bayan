@@ -23,13 +23,17 @@ class AgentAccess:
     principal: Principal
     grants: RestrictedGrantStore
     resolver: Callable[[TenantContext], QuerySource] = field(default=configured_source)
+    scene_id: str | None = None
 
     @classmethod
-    def from_request(cls, request, principal: Principal) -> AgentAccess:
+    def from_request(
+        cls, request, principal: Principal, *, scene_id: str | None = None,
+    ) -> AgentAccess:
         app_state = request.app.state
         return cls(
             principal, app_state.auth_service.restricted_grants(),
             getattr(app_state, "bayan_query_source", configured_source),
+            scene_id=scene_id,
         )
 
     def _context(self):
@@ -110,7 +114,8 @@ def query_gateway(tenant_id: str) -> QueryGateway:
         if access.principal.tenant_id != tenant_id:
             raise denied()
         return QueryGateway(
-            access.principal, access.grants, access.resolver, request_id=_request_id.get(),
+            access.principal, access.grants, access.resolver,
+            request_id=_request_id.get(), scene_id=access.scene_id,
         )
     except PermissionError:
         access._record("sql.query", "denied", _request_id.get(), started)

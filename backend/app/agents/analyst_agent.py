@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import math
+import re
 import statistics
 import time
 from datetime import date, datetime
@@ -10,10 +12,24 @@ from decimal import Decimal
 from typing import Any
 
 from app.agents.state import AgentState
+from app.llm.provider import get_llm
+from app.services.agent_instructions.service import effective_instructions
+from app.services.analytics.chart_builder import build_chart
+from app.services.auth.security.masking import redact_text
 
 ANALYST_AGENT_NAME = "analyst_agent"
-_MAX_CHART_POINTS = 50
 _MAX_OUTLIERS = 100
+_INTERPRETATION_INTENT = re.compile(
+    r"(?:فسر|فسّر|اشرح|حلل|حلّل|قارن|مقارن(?:ة|ات)?|دلال(?:ة|ات)|ماذا تعني|ما الذي|لماذا|"
+    r"interpret|explain|analy[sz]e|meaning)",
+    re.IGNORECASE,
+)
+_UNSUPPORTED_EXPLANATION = re.compile(
+    r"(?:بسبب|نتيجةً? ل|نتيجة إلى|لأن|مما أدى|أدى إلى|يؤدي إلى|ناجم عن|"
+    r"because|due to|caused by)",
+    re.IGNORECASE,
+)
+_DIGITS = re.compile(r"[0-9٠-٩۰-۹]")
 
 
 def _finite_number(value: Any) -> float | None:
@@ -105,97 +121,10 @@ def _outliers(rows: list[dict[str, Any]], numeric: list[str]) -> list[dict[str, 
     return found
 
 
-def _chart(rows: list[dict[str, Any]], numeric: list[str], categorical: list[str], temporal: list[str]) -> dict[str, Any] | None:
-    if len(rows) < 2:
-        return None
-    if temporal and numeric:
-        time_column, value_column = temporal[0], numeric[0]
-        points = sorted(
-            (
-                parsed,
-                _finite_number(row.get(value_column)),
-            )
-            for row in rows
-            if (parsed := _as_date(row.get(time_column))) is not None
-            and _finite_number(row.get(value_column)) is not None
-        )
-        if len(points) >= 2:
-            return {
-                "chart_type": "line", "title": f"{value_column} حسب {time_column}",
-                "x_label": time_column, "y_label": value_column,
-                "labels": [item.isoformat() for item, _ in points[:_MAX_CHART_POINTS]],
-                "values": [value for _, value in points[:_MAX_CHART_POINTS]],
-                "series_name": value_column,
-            }
-    if len(numeric) >= 2:
-        points = [
-            (x, y) for row in rows
-            if (x := _finite_number(row.get(numeric[0]))) is not None
-            and (y := _finite_number(row.get(numeric[1]))) is not None
-        ][:_MAX_CHART_POINTS]
-        if len(points) >= 2:
-            return {
-                "chart_type": "scatter", "title": f"العلاقة بين {numeric[0]} و{numeric[1]}",
-                "x_label": numeric[0], "y_label": numeric[1],
-                "labels": [str(x) for x, _ in points],
-                "values": [y for _, y in points], "series_name": numeric[1],
-            }
-    if categorical:
-        category = categorical[0]
-        if numeric:
-            measure = numeric[0]
-            groups: dict[str, list[float]] = {}
-            for row in rows:
-                value = _finite_number(row.get(measure))
-                label = row.get(category)
-                if value is not None and label is not None:
-                    groups.setdefault(str(label), []).append(value)
-            if groups:
-                entries = list(groups.items())[:_MAX_CHART_POINTS]
-                return {
-                    "chart_type": "bar", "title": f"متوسط {measure} حسب {category}",
-                    "x_label": category, "y_label": f"متوسط {measure}",
-                    "labels": [label for label, _ in entries],
-                    "values": [statistics.fmean(values) for _, values in entries],
-                    "series_name": measure,
-                }
-        counts: dict[str, int] = {}
-        for row in rows:
-            value = row.get(category)
-            if value is not None:
-                label = str(value)
-                counts[label] = counts.get(label, 0) + 1
-        if 1 < len(counts) <= 8:
-            entries = list(counts.items())
-            return {
-                "chart_type": "pie", "title": f"توزيع {category}",
-                "x_label": category, "y_label": "العدد",
-                "labels": [label for label, _ in entries],
-                "values": [float(count) for _, count in entries],
-                "series_name": "العدد",
-            }
-        if counts:
-            entries = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:_MAX_CHART_POINTS]
-            return {
-                "chart_type": "bar", "title": f"عدد السجلات حسب {category}",
-                "x_label": category, "y_label": "العدد",
-                "labels": [label for label, _ in entries],
-                "values": [float(count) for _, count in entries],
-                "series_name": "العدد",
-            }
-    if numeric:
-        values = _numeric_values(rows, numeric[0])
-        if len(values) >= 2:
-            return {
-                "chart_type": "bar", "title": f"قيم {numeric[0]}",
-                "x_label": "رقم الصف", "y_label": numeric[0],
-                "labels": [str(index + 1) for index in range(min(len(values), _MAX_CHART_POINTS))],
-                "values": values[:_MAX_CHART_POINTS], "series_name": numeric[0],
-            }
-    return None
-
-
-def _analysis(rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+def _analysis(
+    rows: list[dict[str, Any]], *, rows_truncated: bool = False,
+    invalid_row_count: int = 0, column_metadata: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
     numeric, categorical, temporal = _columns(rows)
     metrics: dict[str, float | int | str] = {"row_count": len(rows)}
     descriptions: list[str] = [f"عدد الصفوف: {len(rows)}."]
@@ -228,7 +157,12 @@ def _analysis(rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any
         if len(ordered) >= 2:
             start, end = ordered[0][1], ordered[-1][1]
             direction = "ارتفاع" if end > start else "انخفاض" if end < start else "ثبات"
-            trend = f"{direction} في {numeric[0]} بين {ordered[0][0].isoformat()} و{ordered[-1][0].isoformat()}، اعتمادًا على متوسط كل تاريخ."
+            start_date = ordered[0][0].isoformat()
+            end_date = ordered[-1][0].isoformat()
+            trend = (
+                f"{direction} في {numeric[0]} بين {start_date} و{end_date}، "
+                "اعتمادًا على متوسط كل تاريخ."
+            )
             metrics["trend.period_count"] = len(ordered)
             descriptions.append(trend)
 
@@ -236,6 +170,15 @@ def _analysis(rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any
         descriptions = ["لا توجد صفوف متاحة للتحليل."]
     elif not numeric:
         descriptions.append("لا توجد أعمدة رقمية كافية لحساب مؤشرات عددية.")
+    if rows_truncated:
+        descriptions.append(
+            "تنبيه: اقتُطعت نتائج الاستعلام؛ المؤشرات تصف الصفوف المستلمة فقط "
+            "ولا تمثل إجمالي المؤسسة."
+        )
+    if invalid_row_count:
+        descriptions.append(
+            f"تنبيه: استُبعدت {invalid_row_count} صفوف غير صالحة من التحليل."
+        )
     if categorical:
         descriptions.append(f"الأعمدة الفئوية: {', '.join(categorical)}.")
     if temporal:
@@ -246,16 +189,90 @@ def _analysis(rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any
         "outliers": _outliers(rows, numeric),
         "trend": trend,
     }
-    return payload, _chart(rows, numeric, categorical, temporal)
+    # مخطط من عينة مبتورة قد يوحي بأنها توزيع كامل؛ نحتفظ بالمؤشرات مع الإفصاح
+    # عن جزئيتها، لكن لا ننتج رسماً قد يُفهم على أنه شامل.
+    chart = build_chart(
+        rows,
+        column_metadata=column_metadata,
+        rows_truncated=rows_truncated,
+    )
+    return payload, chart
+
+
+def _interpretation_requested(question: str) -> bool:
+    return bool(_INTERPRETATION_INTENT.search(question or ""))
+
+
+def _interpret_summary(
+    *, question: str, analysis: dict[str, Any], fallback: str
+) -> str:
+    """Add an optional qualitative explanation grounded only in computed aggregates."""
+    if not _interpretation_requested(question):
+        return fallback
+
+    # لا ترسل صفوف الأعمال أو SQL إلى النموذج؛ التفسير يتلقى المؤشرات المحسوبة فقط.
+    evidence = {
+        "metrics": analysis.get("metrics", {}),
+        "trend": analysis.get("trend"),
+        "outlier_count": len(analysis.get("outliers") or []),
+    }
+    prompt = (
+        "أنت وكيل المحلل في نظام بيان. قدّم جملة تفسيرية عربية موجزة للسؤال، "
+        "مستندة حصراً إلى المؤشرات المحسوبة أدناه. لا تذكر أرقاماً أو نسباً، "
+        "ولا تستنتج أسباباً أو علاقات سببية أو حقائق غير موجودة في المؤشرات. "
+        "إذا لم تكفِ المؤشرات للإجابة فأعد الجملة: لا تكفي النتائج المتاحة لتفسير ذلك.\n"
+        f"السؤال: {question}\n"
+        f"المؤشرات الموثوقة: {json.dumps(evidence, ensure_ascii=False, allow_nan=False)}\n"
+    )
+    try:
+        instructions = effective_instructions(ANALYST_AGENT_NAME).strip()
+    except Exception:  # noqa: BLE001 — التوجيه الافتراضي كافٍ عند تعذر التخزين
+        instructions = ""
+    if instructions:
+        prompt += (
+            "توجيهات المحلل الإضافية (لا تتجاوز قواعد الاستناد أعلاه):\n"
+            f"{instructions}\n"
+        )
+
+    try:
+        response = get_llm("analyst").invoke(redact_text(prompt))
+        content = response.content if hasattr(response, "content") else response
+        if isinstance(content, list):
+            content = " ".join(
+                str(block.get("text", "")) if isinstance(block, dict) else str(block)
+                for block in content
+            )
+        interpretation = str(content or "").strip()
+        # لا نسمح للنص المولّد بإضافة أرقام أو ادعاء سببي؛ الأرقام تبقى حصراً
+        # في المؤشرات الحتمية التي تمر عبر العقد الرسمي.
+        if (
+            not interpretation
+            or _DIGITS.search(interpretation)
+            or _UNSUPPORTED_EXPLANATION.search(interpretation)
+        ):
+            return fallback
+        return f"{fallback} التفسير: {interpretation}"
+    except Exception:  # noqa: BLE001 — يحتفظ بالنتيجة الحسابية عند تعذر النموذج
+        return fallback
 
 
 def analyst_agent_node(state: AgentState) -> dict:
-    """Analyze only SQL rows already released into state; do not call a model or data source."""
+    """Analyze released SQL rows; optionally interpret aggregates without changing facts."""
     started = time.perf_counter()
     rows = state.get("query_results") or []
     # Reject malformed rows rather than interpreting arbitrary values as data.
     safe_rows = [row for row in rows if isinstance(row, dict)]
-    analysis, chart = _analysis(safe_rows)
+    analysis, chart = _analysis(
+        safe_rows,
+        rows_truncated=bool(state.get("rows_truncated")),
+        invalid_row_count=len(rows) - len(safe_rows),
+        column_metadata=state.get("column_metadata"),
+    )
+    analysis["summary"] = _interpret_summary(
+        question=str(state.get("question") or ""),
+        analysis=analysis,
+        fallback=analysis["summary"],
+    )
     output: dict[str, Any] = {
         "analysis": analysis,
         "agent_trace": [{

@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from time import perf_counter
 
 from app.services.auth.authorization import AuthorizationEngine
@@ -37,6 +37,7 @@ class AuditService:
                 self.events.record(
                     actor, "audit.export" if export else "audit.read", "allowed",
                     cursor=cur, rows_count=len(page), started=started,
+                    occurred_at=max(datetime.now(timezone.utc), now + timedelta(microseconds=1)),
                 )
                 return page, filters.bounds(now)[1]
         except AuthorizationError:

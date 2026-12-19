@@ -51,18 +51,22 @@ class AuditRepository:
         self, context: TenantContext, event_type: EventType, decision: Decision, *,
         cursor=None, target_user_id: str | None = None, request_id: UUID | None = None,
         plan=None, rows_count: int = 0, started: float | None = None,
+        occurred_at: datetime | None = None,
         agent_trace: tuple[TraceStep, ...] = (),
     ) -> None:
         # SQL comes exclusively from the compiler's de-identified audit projection.
         if not isinstance(context, TenantContext):
             raise TypeError("Authenticated context required")
-        event = AuditEvent(
+        event_values = dict(
             tenant_id=context.tenant_id, actor=context.user_id, event_type=event_type,
             decision=decision, request_id=request_id, target_user_id=target_user_id,
             sql_query=plan.audit_sql if plan is not None else None, rows_count=rows_count,
             duration_ms=int((perf_counter() - started) * 1000) if started is not None else 0,
             agent_trace=agent_trace,
         )
+        if occurred_at is not None:
+            event_values["occurred_at"] = occurred_at
+        event = AuditEvent(**event_values)
         if isinstance(self._auth, InMemoryAuthRepository):
             with self._auth._lock:
                 self._auth._audit_logs.append(event)

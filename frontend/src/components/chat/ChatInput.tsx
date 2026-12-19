@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Lightbulb, MessageSquare, PlusCircle, Send, Square } from "lucide-react";
+import type { SceneItem } from "@/types";
 
 interface ChatInputProps {
   value: string;
@@ -12,6 +13,11 @@ interface ChatInputProps {
   isStreaming: boolean;
   hasConversation: boolean;
   className?: string;
+  scenes?: SceneItem[];
+  selectedSceneId?: string | null;
+  onSceneChange?: (sceneId: string) => void;
+  scenesLoading?: boolean;
+  sceneNotice?: string | null;
 }
 
 const EXAMPLE_QUESTIONS = [
@@ -30,9 +36,17 @@ export function ChatInput({
   isStreaming,
   hasConversation,
   className = "",
+  scenes,
+  selectedSceneId = null,
+  onSceneChange,
+  scenesLoading = false,
+  sceneNotice = null,
 }: ChatInputProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [examplesOpen, setExamplesOpen] = useState(false);
+  const scenePickerEnabled = Array.isArray(scenes);
+  const activeScene = scenes?.find((scene) => scene.id === selectedSceneId) ?? null;
+  const canSend = !isStreaming && value.trim().length >= 2 && (!scenePickerEnabled || Boolean(activeScene));
 
   useEffect(() => {
     if (textareaRef.current) {
@@ -47,7 +61,7 @@ export function ChatInput({
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      if (!isStreaming && value.trim().length >= 2) {
+      if (canSend) {
         onSend();
       }
     }
@@ -104,6 +118,51 @@ export function ChatInput({
       )}
 
       <div className="cx-box">
+        {scenePickerEnabled && (
+          <div className="cx-scene-picker">
+            <div className="cx-scene-row">
+              <label htmlFor="bayan-scene-select" className="cx-scene-label">
+                اختر المشهد
+              </label>
+              <select
+                id="bayan-scene-select"
+                className="cx-scene-select"
+                value={selectedSceneId ?? ""}
+                onChange={(event) => onSceneChange?.(event.currentTarget.value)}
+                disabled={isStreaming || scenesLoading}
+                aria-describedby="bayan-scene-help"
+              >
+                <option value="" disabled>
+                  اختر المشهد
+                </option>
+                {(scenes ?? []).map((scene) => (
+                  <option key={scene.id} value={scene.id}>
+                    {scene.name_ar}
+                  </option>
+                ))}
+              </select>
+              {activeScene && (
+                <span className="cx-active-scene">
+                  المشهد النشط: <strong>{activeScene.name_ar}</strong>
+                </span>
+              )}
+            </div>
+            <p id="bayan-scene-help" className="cx-scene-help">
+              {scenesLoading
+                ? "جارٍ تحميل المشاهد المتاحة لك…"
+                : activeScene
+                  ? activeScene.description
+                  : scenes && scenes.length > 0
+                    ? "اختر المشهد الذي تريد أن يعمل عليه المساعد قبل إرسال سؤالك."
+                    : "لا توجد مشاهد متاحة لحسابك حاليًا — تواصل مع مسؤول التقنية لإتاحة مشهد."}
+            </p>
+            {sceneNotice && (
+              <p role="alert" className="cx-scene-notice">
+                {sceneNotice}
+              </p>
+            )}
+          </div>
+        )}
         <label htmlFor="bayan-chat-input" className="sr-only">
           سؤالك باللغة العربية
         </label>
@@ -153,7 +212,7 @@ export function ChatInput({
                 type="button"
                 className="cx-send"
                 onClick={onSend}
-                disabled={value.trim().length < 2}
+                disabled={!canSend}
               >
                 <Send size={16} aria-hidden="true" />
                 <span>إرسال</span>

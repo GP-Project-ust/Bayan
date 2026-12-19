@@ -119,11 +119,48 @@ export interface ChatTurn {
  * طلب المحادثة الموجه إلى /api/v1/chat/stream
  * متطابق مع backend/app/schemas/chat.py: ChatRequest
  */
+export interface SceneTable {
+  ref: string;
+  name: string;
+  schema_qualified_name: string;
+  label_ar: string;
+}
+
+export interface SceneColumn {
+  name: string;
+  label_ar: string;
+  data_type: string;
+  semantic_type: string;
+  classification: string;
+}
+
+/** مشهد معتمد/مكتشف كما يعيده الخادم لحساب المستخدم أو للمسؤول. */
+export interface SceneItem {
+  id: string;
+  scene_id: string;
+  technical_name: string;
+  name_ar: string;
+  description: string;
+  source_id: string;
+  source_name: string;
+  schema_name?: string;
+  tables: SceneTable[];
+  table_names: string[];
+  columns?: SceneColumn[];
+  classification: string;
+  status: string;
+  approved: boolean;
+  concept_id?: string | null;
+  dependencies_missing?: boolean;
+}
+
 export interface ChatRequest {
   question: string;
   conversation_id?: string | null;
   /** آخر أدوار المحادثة السابقة (بحد 10) — لفهم الإحالات والضمائر */
   history?: ChatTurn[];
+  /** معرّف المشهد المعتمد المختار لهذا السؤال */
+  scene_id?: string | null;
 }
 
 /**
@@ -135,6 +172,9 @@ export interface MetaPayload {
   provider: string;
   model: string;
   mode: string;
+  scene_id?: string | null;
+  scene_name?: string | null;
+  scene_tables?: string[];
 }
 
 /**
@@ -164,6 +204,9 @@ export interface FinalPayload {
   analysis?: AnalysisPayload | null;
   chart?: ChartPayload | null;
   report?: ReportArtifact | null;
+  scene_id?: string | null;
+  scene_name?: string | null;
+  scene_tables?: string[];
 }
 
 /**

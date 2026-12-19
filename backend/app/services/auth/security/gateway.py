@@ -118,13 +118,14 @@ class QueryGateway:
     def __init__(
         self, principal: Principal, grants: RestrictedGrantStore,
         resolver: Callable[[TenantContext], QuerySource] = configured_source,
-        *, request_id: UUID | None = None,
+        *, request_id: UUID | None = None, scene_id: str | None = None,
     ):
         self.context = ResourceAuthorization().require_chat(principal)
         self._request_id = request_id or uuid4()
         self._grants = grants
         self._resolver = resolver
         self._prompt_scope = None
+        self.scene_id = scene_id
 
     def _snapshot(self) -> tuple[QuerySource, tuple[GuardedView, ...]]:
         source = self._resolver(self.context)
@@ -141,7 +142,43 @@ class QueryGateway:
             )
         if not views:
             raise denied()
+        if self.scene_id is not None:
+            views = tuple(view for view in views if view.catalog.view == self.scene_id)
+            if not views:
+                raise denied()
         return source, views
+
+    def mock_scene_sql(self, question: str, max_rows: int) -> str:
+        """توليد استعلام حتمي داخل المشهد المختار لوضع المزوّد التجريبي المعزول.
+
+        لا يُستخدم في مزوّد حقيقي؛ يضمن أن اختبار الواجهة بمزوّد mock يمرّ
+        عبر بوابة الصلاحيات والتقنيع نفسها بدل إجابة ثابتة لمشهد آخر.
+        """
+        _, views = self._snapshot()
+        if len(views) != 1:
+            raise denied()
+        view = views[0]
+        lowered = question.lower()
+        numeric = [
+            col.name
+            for col in view.catalog.columns
+            if str(col.type).strip() in {"رقم", "number", "numeric", "integer", "decimal"}
+        ]
+        agg_hints = ("إجمالي", "مجموع", "total", "sum", "average", "متوسط")
+        if any(hint in lowered or hint in question for hint in agg_hints) and numeric:
+            preferred = next(
+                (
+                    name
+                    for name in numeric
+                    if any(
+                        key in name.lower()
+                        for key in ("total", "amount", "value", "sum", "qty", "quantity")
+                    )
+                ),
+                numeric[0],
+            )
+            return f"SELECT SUM({preferred}) AS total FROM {view.catalog.view}"
+        return f"SELECT * FROM {view.catalog.view} LIMIT {max_rows}"
 
     def prompt(self, question: str, max_rows: int) -> list[dict[str, str]]:
         started = perf_counter()

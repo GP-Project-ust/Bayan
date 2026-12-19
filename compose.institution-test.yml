@@ -26,7 +26,14 @@ services:
       CORS_ORIGINS: http://localhost:3100
       CATALOG_SOURCE: static_v1
       CATALOG_TENANT_ID: university-demo
-      LLM_PROVIDER: mock
+      # مسار تجربة المؤسسة يستخدم Gemini فقط؛ المفتاح اختياري عند الإقلاع
+      # ويمكن إدخاله من واجهة إعدادات Gemini ليبقى في ذاكرة خدمة API.
+      LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+      LLM_MODEL: ${LLM_MODEL:-gemini-2.5-flash}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-gemini-embedding-001}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      BAYAN_ALLOW_EXTERNAL_AI: ${BAYAN_ALLOW_EXTERNAL_AI:-true}
     volumes:
       - test-socket:/var/run/postgresql
       - ./tools/institution-ui/owner.py:/app/test_ui_owner.py:ro

@@ -2607,11 +2607,13 @@ def test_live_university_reader_discovery_reindex_and_masking(
     if not (os.getenv("GITHUB_ACTIONS") == "true" or os.getenv("BAYAN_TEST_UNIVERSITY") == "1"):
         pytest.skip("Requires the seeded local university demo and its read-only account")
 
+    cfg = get_settings()
     source_id = "university-fixture"
     source = {
         "id": source_id, "name": "University demo", "engine": "postgresql",
-        "database": "university", "host": "127.0.0.1", "port": 5433, "schema": "public",
-        "username": "bayan_reader", "read_only": True,
+        "database": cfg.odoo_db_name, "host": cfg.odoo_db_host,
+        "port": cfg.odoo_db_port, "schema": "public",
+        "username": cfg.odoo_db_user, "read_only": True,
     }
     reader_password = os.environ["ODOO_DB_PASSWORD"]
     reader = make_conninfo(
@@ -2641,7 +2643,6 @@ def test_live_university_reader_discovery_reindex_and_masking(
     ))
     with scoped_semantic_repo._connect() as conn:
         schema = conn.execute("SELECT current_schema()").fetchone()[0]
-    cfg = get_settings()
     platform = make_conninfo(pg_dsn, options=f"-c search_path={schema},public")
     monkeypatch.setattr(cfg, "database_url", platform)
     monkeypatch.setattr(cfg, "embedding_dimensions", scoped_semantic_repo.dimensions)

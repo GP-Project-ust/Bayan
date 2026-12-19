@@ -371,6 +371,14 @@ class TenantMemberRepository:
                 current.roles, current.allowed_views, current.membership_active,
             ):
                 return current
+            # Scene grants are enforced on every request from live membership.
+            # Revoking or granting scenes therefore takes effect immediately
+            # without ending an open session; disabling the membership or
+            # changing its role still revokes sessions.
+            revoke_sessions = (
+                new_role != current.roles[0]
+                or active != current.membership_active
+            )
             # Validate effective grants on activation or scope/role changes, not
             # on disable (a security operation must work without the catalog).
             if self._grant_validator is not None and new_views and (active or views is not None):
@@ -395,13 +403,14 @@ class TenantMemberRepository:
                         member.update(
                             roles=[new_role], allowed_views=list(new_views), is_active=active,
                         )
-                for session in auth._sessions.values():
-                    if (
-                        session.get("tenant_id") == actor.tenant_id
-                        and session.get("user_id") == user_id
-                        and session.get("membership_id") == current.membership_id
-                    ):
-                        session["revoked"] = True
+                if revoke_sessions:
+                    for session in auth._sessions.values():
+                        if (
+                            session.get("tenant_id") == actor.tenant_id
+                            and session.get("user_id") == user_id
+                            and session.get("membership_id") == current.membership_id
+                        ):
+                            session["revoked"] = True
             else:
                 from psycopg.types.json import Jsonb
 
@@ -423,14 +432,15 @@ class TenantMemberRepository:
                     """,
                     binding,
                 )
-                cur.execute(
-                    """
-                    UPDATE bay_sessions SET revoked_at = NOW()
-                    WHERE tenant_id = %s AND user_id = %s AND membership_id = %s
-                        AND revoked_at IS NULL
-                    """,
-                    (actor.tenant_id, user_id, current.membership_id),
-                )
+                if revoke_sessions:
+                    cur.execute(
+                        """
+                        UPDATE bay_sessions SET revoked_at = NOW()
+                        WHERE tenant_id = %s AND user_id = %s AND membership_id = %s
+                            AND revoked_at IS NULL
+                        """,
+                        (actor.tenant_id, user_id, current.membership_id),
+                    )
             return MemberRecord(
                 current.user_id, current.membership_id, current.tenant_id,
                 current.email, current.display_name, (new_role,), new_views,

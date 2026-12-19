@@ -151,6 +151,16 @@ export const onboardingApi = {
       body: payload,
     }),
 
+  analyzeDomains: (
+    orgId: string,
+    payload: { operator_name: string; use_ai?: boolean; approve_external_ai?: boolean }
+  ) =>
+    onboardingRequest<OrganizationDetail>(`/organizations/${orgId}/domains/analyze`, {
+      method: "POST",
+      tenantId: orgId,
+      body: payload,
+    }),
+
   moveTableToDomain: (
     orgId: string,
     payload: { table_ref: string; target_domain_id: string; operator_name: string }

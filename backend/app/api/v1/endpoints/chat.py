@@ -30,6 +30,7 @@ from app.schemas.chat import (
     ReportArtifact,
     TablePayload,
 )
+from app.services.ai_settings.tenant_service import tenant_ai_scope
 from app.services.auth.roles import resolve_allowed_views
 from app.services.auth.security.agent_access import AgentAccess, safe_history
 from app.services.auth.security.masking import redact_text
@@ -37,7 +38,9 @@ from app.services.chat_history.service import (
     ChatHistoryError,
     get_chat_history_service,
 )
+from app.services.onboarding.governance.identity import AuthorizationError
 from app.services.ratelimit import RateLimitExceeded, get_rate_limiter
+from app.services.scenes import resolve_scene_for_principal
 
 router = APIRouter()
 
@@ -81,6 +84,19 @@ def _enforce_chat_rate_limit(http_request: Request) -> None:
                 "message": f"كثيرة جداً — أعد المحاولة بعد {exc.retry_after} ثانية.",
             },
             headers={"Retry-After": str(exc.retry_after)},
+        ) from exc
+
+
+def _resolve_request_scene(principal, scene_id: str | None) -> dict | None:
+    """يتحقق من إتاحة المشهد المختار لهذه المؤسسة والعضوية قبل التنفيذ."""
+    if scene_id is None:
+        return None
+    try:
+        return resolve_scene_for_principal(principal, scene_id)
+    except AuthorizationError as exc:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": exc.code, "message": exc.message},
         ) from exc
 
 
@@ -146,21 +162,28 @@ def chat(request: ChatRequest, http_request: Request) -> ChatResponse:
     conversation_id = request.conversation_id or str(uuid.uuid4())
     tenant_id = _resolve_tenant_id(http_request)
     allowed_views = resolve_allowed_views(principal.roles, principal.allowed_views)
-    access = AgentAccess.from_request(http_request, principal)
+    scene = _resolve_request_scene(principal, request.scene_id)
+    access = AgentAccess.from_request(
+        http_request, principal, scene_id=scene["id"] if scene else None,
+    )
     question = redact_text(request.question)
 
-    state = access.invoke(
-        bayan_graph,
-        {
-            "question": question,
-            "conversation_id": conversation_id,
-            "history": safe_history(request.history),
-            "tenant_id": tenant_id,
-            "allowed_views": allowed_views,
-            "agent_trace": [],
-            "citations": [],
-        }
-    )
+    with tenant_ai_scope(tenant_id):
+        state = access.invoke(
+            bayan_graph,
+            {
+                "question": question,
+                "conversation_id": conversation_id,
+                "history": safe_history(request.history),
+                "tenant_id": tenant_id,
+                "allowed_views": allowed_views,
+                "scene_id": scene["id"] if scene else None,
+                "scene_name": scene["name_ar"] if scene else None,
+                "scene_tables": scene["table_names"] if scene else [],
+                "agent_trace": [],
+                "citations": [],
+            }
+        )
 
     results = state.get("query_results") or []
     table = (
@@ -192,4 +215,7 @@ def chat(request: ChatRequest, http_request: Request) -> ChatResponse:
         analysis=analysis,
         chart=chart,
         report=report,
+        scene_id=scene["id"] if scene else None,
+        scene_name=scene["name_ar"] if scene else None,
+        scene_tables=scene["table_names"] if scene else [],
     )

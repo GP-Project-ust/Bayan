@@ -24,7 +24,7 @@ import type {
 } from "@/types/ai-settings";
 
 export type AiSettingsLoadState = "loading" | "success" | "error";
-export type AiSettingsNotice = { tone: "success" | "error"; message: string } | null;
+export type AiSettingsNotice = { tone: "success" | "error" | "info"; message: string } | null;
 
 export class AiSettingsOperationLock {
   private active = false;
@@ -38,6 +38,22 @@ const PROVIDER_LABELS: Record<string, string> = {
   ollama: "محلي (Ollama)",
   openai: "سحابي متوافق (OpenAI/OpenRouter)",
   gemini: "سحابي (Gemini)",
+};
+
+const TENANT_PROVIDER_LABELS: Record<string, string> = {
+  mock: "مزوّد تجريبي معزول (mock)",
+  ollama: "محلي (Ollama)",
+  openai: "سحابي متوافق (OpenAI/OpenRouter)",
+  gemini: "سحابي (Gemini)",
+};
+
+const RESULT_OUTCOME_LABELS: Record<string, string> = {
+  ok: "اتصال النموذج يعمل.",
+  isolated_mock: "مزوّد تجريبي معزول — لم يُنفذ اتصال خارجي حقيقي.",
+  credentials_rejected: "رفض المزوّد بيانات الاعتماد — تحقق من مفتاح API.",
+  unreachable: "تعذّر الوصول إلى الخدمة — تحقق من العنوان والشبكة.",
+  missing_key: "مفتاح API غير مضبوط.",
+  failed: "فشل اختبار اتصال النموذج.",
 };
 
 const MIN_DIMENSIONS = 64;
@@ -143,6 +159,16 @@ export interface AiProviderViewProps {
   testing?: boolean;
   testResult?: AIConnectionTestResult | null;
   notice?: AiSettingsNotice;
+  /** لوحة Gemini المبسطة دون عرض إعدادات Ollama أو OpenAI. */
+  geminiOnly?: boolean;
+  geminiApiKey?: string;
+  onGeminiApiKeyChange?: (value: string) => void;
+  /** إعدادات النموذج الخاصة بمؤسسة المسؤول: مزوّد واحد بحدود عزل المؤسسة. */
+  tenantMode?: boolean;
+  apiKey?: string;
+  onApiKeyChange?: (value: string) => void;
+  showKeyInput?: boolean;
+  onToggleKeyInput?: () => void;
   className?: string;
 }
 
@@ -152,15 +178,33 @@ const inputClass =
 export function AiProviderView({
   view, loadState, loadError, canManage, draft = null, onDraftChange, onRefresh,
   onTestConnection, onSave, saving = false, testing = false, testResult = null, notice = null,
+  geminiOnly = false, geminiApiKey = "", onGeminiApiKeyChange,
+  tenantMode = false, apiKey = "", onApiKeyChange, showKeyInput = false, onToggleKeyInput,
   className = "",
 }: AiProviderViewProps) {
   const isLoading = loadState === "loading";
   const operationBusy = saving || testing;
   const showForm = Boolean(view && canManage && view.can_persist);
+  const effectiveGeminiOnly = geminiOnly && !tenantMode;
+  const labels = tenantMode ? TENANT_PROVIDER_LABELS : PROVIDER_LABELS;
+  const needsApiKey = draft?.llm_provider === "gemini" || draft?.llm_provider === "openai";
+  const providerChanged = Boolean(view && draft && draft.llm_provider !== view.llm_provider);
+  const keyInputVisible = Boolean(
+    tenantMode && needsApiKey && (
+      showKeyInput || !view?.api_key_configured || providerChanged
+    )
+  );
   const embeddingDefault =
     view && draft ? view.provider_embedding_defaults[draft.llm_provider] ?? "" : "";
   const providerOptions = view
-    ? Array.from(new Set([...view.supported_providers, draft?.llm_provider ?? view.llm_provider]))
+    ? effectiveGeminiOnly
+      ? ["gemini"]
+      : Array.from(
+          new Set([
+            ...view.supported_providers,
+            draft?.llm_provider ?? view.llm_provider,
+          ])
+        )
     : [];
 
   return (
@@ -171,9 +215,19 @@ export function AiProviderView({
             <Cpu className="h-5 w-5" aria-hidden="true" />
           </div>
           <div className="min-w-0">
-            <h2 className="text-base font-bold text-[#0A2342]">مزوّد النموذج</h2>
+            <h2 className="text-base font-bold text-[#0A2342]">
+              {tenantMode
+                ? "إعدادات النموذج"
+                : effectiveGeminiOnly
+                  ? "إعداد Gemini API"
+                  : "مزوّد النموذج"}
+            </h2>
             <p className="mt-0.5 text-xs font-medium text-[#00636D]">
-              المزوّد الموحّد للدردشة والتضمين: الحالة الحية، التعديل المُطبَّق فوراً، وفحص الاتصال
+              {tenantMode
+                ? "مزوّد الدردشة والتضمين الخاص بهذه المؤسسة: الحالة، عنوان الخدمة، المفتاح، وفحص الاتصال"
+                : effectiveGeminiOnly
+                  ? "إعداد Gemini للدردشة والتضمين مع اختبار الاتصال"
+                  : "المزوّد الموحّد للدردشة والتضمين: الحالة الحية، التعديل المُطبَّق فوراً، وفحص الاتصال"}
             </p>
           </div>
         </div>
@@ -234,7 +288,9 @@ export function AiProviderView({
           className={`rounded-xl border px-4 py-3 text-sm font-medium ${
             notice.tone === "error"
               ? "border-rose-300 bg-rose-50 text-rose-900"
-              : "border-emerald-300 bg-emerald-50 text-emerald-900"
+              : notice.tone === "info"
+                ? "border-sky-300 bg-sky-50 text-sky-900"
+                : "border-emerald-300 bg-emerald-50 text-emerald-900"
           }`}
         >
           {notice.message}
@@ -260,7 +316,7 @@ export function AiProviderView({
           <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5" aria-label="بطاقات حالة مزوّد الذكاء">
             <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 shadow-sm">
               <div className="text-xs font-medium text-slate-600">المزوّد</div>
-              <div className="mt-1 text-sm font-semibold text-[#00636D]">{providerLabel(view.llm_provider)}</div>
+              <div className="mt-1 text-sm font-semibold text-[#00636D]">{labels[view.llm_provider] ?? view.llm_provider}</div>
             </div>
             <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 shadow-sm">
               <div className="text-xs font-medium text-slate-600">نموذج المحادثة</div>
@@ -331,22 +387,36 @@ export function AiProviderView({
               <label htmlFor="ai-provider-select" className="block text-xs font-semibold text-[#0A2342]">
                 المزوّد
               </label>
-              <select
-                id="ai-provider-select"
-                value={draft.llm_provider}
-                onChange={(event) => onDraftChange?.({ llm_provider: event.currentTarget.value })}
-                disabled={operationBusy}
-                aria-describedby="ai-provider-hint"
-                className={inputClass}
-              >
-                {providerOptions.map((provider) => (
-                  <option key={provider} value={provider}>
-                    {providerLabel(provider)}
-                  </option>
-                ))}
-              </select>
+              {effectiveGeminiOnly ? (
+                <div
+                  id="ai-provider-select"
+                  className={`${inputClass} font-semibold text-[#00636D]`}
+                  aria-describedby="ai-provider-hint"
+                >
+                  سحابي (Gemini)
+                </div>
+              ) : (
+                <select
+                  id="ai-provider-select"
+                  value={draft.llm_provider}
+                  onChange={(event) => onDraftChange?.({ llm_provider: event.currentTarget.value })}
+                  disabled={operationBusy}
+                  aria-describedby="ai-provider-hint"
+                  className={inputClass}
+                >
+                  {providerOptions.map((provider) => (
+                    <option key={provider} value={provider}>
+                      {labels[provider] ?? provider}
+                    </option>
+                  ))}
+                </select>
+              )}
               <p id="ai-provider-hint" className="mt-1.5 text-[11px] leading-5 text-slate-600">
-                مزوّد واحد يخدم الدردشة والتضمين معاً — التبديل يطبّق فوراً بعد الحفظ.
+                {tenantMode
+                  ? "اختر المزوّد الذي يدعمه المشروع؛ الإعدادات محفوظة لهذه المؤسسة وحدها وتُستخدم في المساعد."
+                  : effectiveGeminiOnly
+                    ? "يُستخدم Gemini للدردشة والتضمين معًا في هذه الواجهة."
+                    : "مزوّد واحد يخدم الدردشة والتضمين معاً — التبديل يطبّق فوراً بعد الحفظ."}
               </p>
             </div>
 
@@ -390,6 +460,96 @@ export function AiProviderView({
               </p>
             </div>
 
+            {effectiveGeminiOnly && (
+              <div className="md:col-span-2">
+                <label htmlFor="gemini-api-key-input" className="block text-xs font-semibold text-[#0A2342]">
+                  مفتاح Gemini API
+                </label>
+                <input
+                  id="gemini-api-key-input"
+                  type="password"
+                  dir="ltr"
+                  autoComplete="new-password"
+                  value={geminiApiKey}
+                  onChange={(event) => onGeminiApiKeyChange?.(event.currentTarget.value)}
+                  disabled={operationBusy}
+                  placeholder={
+                    view.gemini_configured
+                      ? "مفتاح مضبوط — اتركه فارغًا للإبقاء عليه"
+                      : "AIza..."
+                  }
+                  aria-describedby="gemini-api-key-hint"
+                  className={inputClass}
+                />
+                <p id="gemini-api-key-hint" className="mt-1.5 text-[11px] leading-5 text-slate-600">
+                  {view.gemini_configured
+                    ? "المفتاح الحالي مضبوط ولا يُعرض. إدخال قيمة جديدة يستبدله في الذاكرة فقط."
+                    : "يُستخدم داخل عملية API فقط ولا يُحفظ في قاعدة البيانات أو يُعاد إلى المتصفح."}
+                </p>
+              </div>
+            )}
+
+            {tenantMode && (
+              <div
+                className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 md:col-span-2"
+                aria-label="حالة مفتاح API"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-[#0A2342]">مفتاح API الخاص بالمؤسسة</div>
+                    <div className="mt-1 text-xs text-slate-600">
+                      {needsApiKey
+                        ? view.api_key_configured && !providerChanged
+                          ? "المفتاح المضبوط محفوظ في ذاكرة خدمة API ولا تُعرض قيمته."
+                          : "أدخل مفتاح المزوّد المختار؛ لن يُعاد إلى المتصفح أو يُكتب في السجلات."
+                        : "هذا المزوّد لا يحتاج إلى مفتاح API."}
+                    </div>
+                  </div>
+                  <span
+                    className={`inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-bold ${
+                      !needsApiKey || (view.api_key_configured && !providerChanged)
+                        ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                        : "border-amber-300 bg-amber-50 text-amber-800"
+                    }`}
+                  >
+                    {!needsApiKey
+                      ? "لا يتطلب مفتاحًا"
+                      : view.api_key_configured && !providerChanged
+                        ? "المفتاح مضبوط"
+                        : "المفتاح غير مضبوط"}
+                  </span>
+                </div>
+                {needsApiKey && !keyInputVisible && (
+                  <button
+                    type="button"
+                    onClick={onToggleKeyInput}
+                    disabled={operationBusy}
+                    className="mt-2 rounded-lg border border-[#007681]/35 bg-white px-3 py-1.5 text-xs font-semibold text-[#004D54] hover:bg-[#EFFBFC] disabled:opacity-60"
+                  >
+                    استبدال المفتاح
+                  </button>
+                )}
+                {keyInputVisible && (
+                  <div className="mt-3">
+                    <label htmlFor="ai-api-key-input" className="block text-xs font-semibold text-[#0A2342]">
+                      مفتاح {draft.llm_provider === "gemini" ? "Gemini" : "OpenAI"} API
+                    </label>
+                    <input
+                      id="ai-api-key-input"
+                      type="password"
+                      dir="ltr"
+                      autoComplete="new-password"
+                      value={apiKey}
+                      onChange={(event) => onApiKeyChange?.(event.currentTarget.value)}
+                      disabled={operationBusy}
+                      placeholder={view.api_key_configured ? "أدخل المفتاح الجديد للاستبدال" : "أدخل المفتاح"}
+                      className={inputClass}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
             <div>
               <label htmlFor="ai-embedding-dimensions-input" className="block text-xs font-semibold text-[#0A2342]">
                 أبعاد التضمين
@@ -412,7 +572,7 @@ export function AiProviderView({
               </p>
             </div>
 
-            {draft.llm_provider === "ollama" && (
+            {!effectiveGeminiOnly && draft.llm_provider === "ollama" && (
               <div>
                 <label htmlFor="ai-ollama-url-input" className="block text-xs font-semibold text-[#0A2342]">
                   عنوان خدمة Ollama
@@ -430,7 +590,7 @@ export function AiProviderView({
               </div>
             )}
 
-            {draft.llm_provider === "openai" && (
+            {!effectiveGeminiOnly && draft.llm_provider === "openai" && (
               <div>
                 <label htmlFor="ai-openai-url-input" className="block text-xs font-semibold text-[#0A2342]">
                   عنوان OpenAI/OpenRouter
@@ -496,13 +656,25 @@ export function AiProviderView({
               ) : (
                 <Save className="h-4 w-4" aria-hidden="true" />
               )}
-              <span>{saving ? "جارٍ حفظ الإعدادات…" : "حفظ الإعدادات"}</span>
+              <span>
+                {saving
+                  ? "جارٍ حفظ الإعدادات…"
+                  : effectiveGeminiOnly
+                    ? "تفعيل Gemini وحفظ الإعدادات"
+                    : "حفظ الإعدادات"}
+              </span>
             </button>
           </div>
 
           <p className="mt-3 flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
             <KeyRound className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>المفاتيح السحابية تُدار من بيئة التشغيل حصراً (.env) ولا تُدخل من هنا</span>
+            <span>
+              {tenantMode
+                ? "مفتاح API لا يُحفظ في قاعدة البيانات ولا يُعاد إلى الواجهة؛ يبقى في ذاكرة خدمة API."
+                : effectiveGeminiOnly
+                  ? "مفتاح Gemini لا يُحفظ في قاعدة البيانات؛ يبقى في ذاكرة خدمة API حتى إعادة تشغيلها."
+                  : "المفاتيح السحابية تُدار من بيئة التشغيل حصراً (.env) ولا تُدخل من هنا"}
+            </span>
           </p>
 
           {testing && (
@@ -534,6 +706,20 @@ export function AiProviderView({
                   <span>{testResult.all_ok ? "جميع الفحوص ناجحة" : "فشل فحص أو أكثر"}</span>
                 </span>
               </div>
+              {testResult.outcome && (
+                <p
+                  role="status"
+                  className={`mt-3 rounded-lg border px-3 py-2 text-xs font-medium ${
+                    testResult.all_ok
+                      ? testResult.outcome === "isolated_mock"
+                        ? "border-sky-300 bg-sky-50 text-sky-900"
+                        : "border-emerald-300 bg-emerald-50 text-emerald-900"
+                      : "border-rose-300 bg-rose-50 text-rose-900"
+                  }`}
+                >
+                  {RESULT_OUTCOME_LABELS[testResult.outcome] ?? testResult.outcome}
+                </p>
+              )}
               <ul className="mt-3 space-y-2" aria-label="قائمة فحوص الاتصال">
                 {testResult.checks.map((check) => (
                   <li key={check.name} className="flex items-start gap-2">
@@ -563,7 +749,9 @@ export function AiProviderView({
 
       {!canManage && (
         <p className="text-[11px] leading-5 text-amber-800">
-          تعديل مزوّد الذكاء وفحص الاتصال يتطلبان دور مدير المنصة. يتحقق الخادم من الصلاحية عند كل طلب.
+          {tenantMode
+            ? "إدارة إعدادات النموذج وفحص الاتصال تتطلبان دور مالك المؤسسة أو مسؤولها المخوّل."
+            : "تعديل مزوّد الذكاء وفحص الاتصال يتطلبان دور مدير المنصة. يتحقق الخادم من الصلاحية عند كل طلب."}
         </p>
       )}
     </div>
@@ -571,8 +759,11 @@ export function AiProviderView({
 }
 
 export function AiProviderTab({ className = "" }: { className?: string }) {
+  const tenantMode = true;
   const [view, setView] = useState<AISettingsView | null>(null);
   const [draft, setDraft] = useState<AiSettingsDraft | null>(null);
+  const [apiKey, setApiKey] = useState("");
+  const [showKeyInput, setShowKeyInput] = useState(false);
   const [loadState, setLoadState] = useState<AiSettingsLoadState>("loading");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -583,7 +774,10 @@ export function AiProviderTab({ className = "" }: { className?: string }) {
   const mounted = useRef(true);
   const activeLoad = useRef<AbortController | null>(null);
   const operationLock = useRef(new AiSettingsOperationLock());
-  const canManage = Boolean(getStoredUser()?.roles.includes("platform_admin"));
+  const roles = getStoredUser()?.roles ?? [];
+  const canManage = roles.some((role) =>
+    ["owner", "admin", "platform_admin"].includes(role)
+  );
 
   const load = useCallback(async (): Promise<boolean> => {
     const version = ++requestVersion.current;
@@ -592,9 +786,16 @@ export function AiProviderTab({ className = "" }: { className?: string }) {
     activeLoad.current = controller;
     setLoadState("loading"); setLoadError(null);
     try {
-      const result = await aiSettingsApi.getSettings(controller.signal);
+      const result = tenantMode
+        ? await aiSettingsApi.getOrganizationSettings(controller.signal)
+        : await aiSettingsApi.getSettings(controller.signal);
       if (!mounted.current || version !== requestVersion.current) return false;
-      setView(result); setDraft(createDraftFromView(result)); setLoadState("success"); return true;
+      setView(result);
+      setDraft(createDraftFromView(result));
+      setApiKey("");
+      setShowKeyInput(false);
+      setTestResult(null);
+      setLoadState("success"); return true;
     } catch (error) {
       if (!mounted.current || version !== requestVersion.current || (error instanceof DOMException && error.name === "AbortError")) return false;
       const message = error instanceof Error ? error.message : "تعذر تحميل إعدادات المزوّد.";
@@ -615,6 +816,7 @@ export function AiProviderTab({ className = "" }: { className?: string }) {
 
   const handleDraftChange = useCallback((patch: Partial<AiSettingsDraft>) => {
     setDraft((current) => (current ? { ...current, ...patch } : current));
+    setTestResult(null);
   }, []);
 
   const handleSave = async () => {
@@ -624,11 +826,36 @@ export function AiProviderTab({ className = "" }: { className?: string }) {
     if (!operationLock.current.tryStart()) return;
     setSaving(true); setNotice(null);
     try {
-      const updated = await persistChangedSettings(view, draft);
+      let updated: AISettingsView;
+      if (tenantMode) {
+        const changes = collectChangedFields(view, draft);
+        const trimmedKey = apiKey.trim();
+        if (!Object.keys(changes).length && !trimmedKey) {
+          setNotice({ tone: "info", message: "لا توجد تغييرات للحفظ." });
+          return;
+        }
+        updated = await aiSettingsApi.updateOrganizationSettings({
+          ...changes,
+          ...(trimmedKey ? { api_key: trimmedKey } : {}),
+        });
+        setApiKey("");
+        setShowKeyInput(false);
+      } else {
+        updated = await aiSettingsApi.configureGemini({
+          api_key: apiKey.trim() || undefined,
+          llm_model: draft.llm_model.trim(),
+          embedding_model: draft.embedding_model.trim(),
+          embedding_dimensions: Number.parseInt(draft.embedding_dimensions, 10),
+        });
+      }
       if (!mounted.current) return;
       setView(updated);
       setDraft(createDraftFromView(updated));
-      setNotice({ tone: "success", message: "طُبِّقت الإعدادات فوراً" });
+      setTestResult(null);
+      setNotice({
+        tone: "success",
+        message: "تم حفظ الإعدادات وتأكيدها من الخادم لهذه المؤسسة.",
+      });
     } catch (error) {
       if (mounted.current) {
         setNotice({ tone: "error", message: error instanceof Error ? error.message : "تعذر حفظ إعدادات المزوّد." });
@@ -643,7 +870,9 @@ export function AiProviderTab({ className = "" }: { className?: string }) {
     if (!canManage || !operationLock.current.tryStart()) return;
     setTesting(true); setNotice(null);
     try {
-      const result = await aiSettingsApi.testConnection();
+      const result = tenantMode
+        ? await aiSettingsApi.testOrganizationConnection()
+        : await aiSettingsApi.testConnection();
       if (!mounted.current) return;
       setTestResult(result);
     } catch (error) {
@@ -667,6 +896,11 @@ export function AiProviderTab({ className = "" }: { className?: string }) {
       onRefresh={() => void load()}
       onTestConnection={() => void handleTestConnection()}
       onSave={() => void handleSave()}
+      tenantMode={tenantMode}
+      apiKey={apiKey}
+      onApiKeyChange={setApiKey}
+      showKeyInput={showKeyInput}
+      onToggleKeyInput={() => setShowKeyInput((open) => !open)}
       saving={saving}
       testing={testing}
       testResult={testResult}

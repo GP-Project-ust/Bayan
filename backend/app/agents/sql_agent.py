@@ -259,11 +259,17 @@ def sql_agent_node(state: AgentState) -> dict:
         except Exception:
             pass
         llm = get_llm("sql")
+        scene_name = state.get("scene_name") or ""
         for attempt in range(1, MAX_ATTEMPTS + 1):
-            if attempt > 1:
-                messages.append(build_repair_message("راجع المشاهد والأعمدة المسموحة.", attempt))
-            response = llm.invoke(messages)
-            query = _extract_sql_from_response(getattr(response, "content", response))
+            if get_settings().llm_provider.strip().lower() == "mock" and state.get("scene_id"):
+                query = gateway.mock_scene_sql(question, maximum)
+            else:
+                if attempt > 1:
+                    messages.append(
+                        build_repair_message("راجع المشاهد والأعمدة المسموحة.", attempt)
+                    )
+                response = llm.invoke(messages)
+                query = _extract_sql_from_response(getattr(response, "content", response))
             try:
                 result = gateway.execute(query, maximum)
             except ProjectionRejected:
@@ -275,7 +281,11 @@ def sql_agent_node(state: AgentState) -> dict:
             return {
                 "sql_query": result.preview, "query_results": rows,
                 "rows_truncated": result.truncated, "answer": "\n".join(lines),
-                "agent_trace": trace("done", "قراءة محكومة", result.preview, len(rows)),
+                "agent_trace": trace(
+                    "done",
+                    f"قراءة محكومة ضمن مشهد {scene_name}" if scene_name else "قراءة محكومة",
+                    result.preview, len(rows),
+                ),
             }
     except Exception:
         # Driver and model errors may contain raw values. Never echo them to a

@@ -47,6 +47,9 @@ class MetaPayload(BaseModel):
     provider: str = Field(description="المزوّد الحالي (mock / ollama / openai / ...)")
     model: str = Field(description="اسم النموذج الحالي")
     mode: str = Field(description="mock = ردود حتمية للتطوير دون اتصال خارجي")
+    scene_id: str | None = Field(default=None, description="المشهد المعتمد المختار")
+    scene_name: str | None = Field(default=None, description="الاسم العربي للمشهد")
+    scene_tables: list[str] = Field(default_factory=list, description="جداول المشهد")
 
 
 class AgentEndPayload(BaseModel):
@@ -89,6 +92,9 @@ class FinalPayload(BaseModel):
         default=None,
         description="ملف التقرير الرسمي الجاهز للتنزيل بصيغة Word أو غيرها (Sprint 3 — اختياري)",
     )
+    scene_id: str | None = Field(default=None, description="المشهد المعتمد المستخدم")
+    scene_name: str | None = Field(default=None, description="الاسم العربي للمشهد")
+    scene_tables: list[str] = Field(default_factory=list, description="جداول المشهد")
 
 
 class ErrorPayload(BaseModel):

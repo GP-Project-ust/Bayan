@@ -23,6 +23,7 @@ from app.services.onboarding.persistence import (
 )
 from app.services.onboarding.relationships import RelationshipAnalysisService
 from app.services.onboarding.semantics import (
+    AIConceptBatchResponse,
     AIDomainClassificationResponse,
     AIServiceError,
     OfficialLLMStructuredGateway,
@@ -593,6 +594,7 @@ class OnboardingWorkflowService:
 
         raw_payload: Optional[Dict[str, Any]] = None
         provenance_provider = "deterministic_rules"
+        ai_error: Optional[str] = None
         if use_ai and approve_external_ai:
             try:
                 compact_tables = [
@@ -624,8 +626,9 @@ class OnboardingWorkflowService:
                 )
                 raw_payload = ai_res.parsed
                 provenance_provider = ai_res.provider
-            except AIServiceError:
+            except AIServiceError as exc:
                 raw_payload = None
+                ai_error = exc.code
 
         if raw_payload is None:
             # حتمي مستند إلى القواعد العربية
@@ -717,6 +720,9 @@ class OnboardingWorkflowService:
                 "conflicts": normalized["conflicts"],
                 "overlapping_domains": normalized["overlapping_domains"],
                 "provenance": {"provider": provenance_provider},
+                "ai_requested": bool(use_ai and approve_external_ai),
+                "ai_used": provenance_provider != "deterministic_rules",
+                "ai_error": ai_error,
             }
             state_org["updated_at"] = utc_now()
             return state_org
@@ -940,6 +946,61 @@ class OnboardingWorkflowService:
             c.get("physical_ref"): c for c in (org.get("concepts") or []) if c.get("physical_ref")
         }
 
+        # الذكاء الاصطناعي هنا اقتراحي فقط: يستلم metadata لا صفوف البيانات،
+        # ثم تُربط مخرجاته بالمراجع الفيزيائية المعروفة قبل عرضها للمشغل.
+        ai_by_ref: Dict[str, Dict[str, Any]] = {}
+        ai_provider = "deterministic_pr1"
+        ai_error: Optional[str] = None
+        if use_ai and approve_external_ai:
+            compact_tables = [
+                {
+                    "table_ref": tbl["object_ref"],
+                    "name": tbl["name"],
+                    "object_type": tbl.get("object_type", "table"),
+                    "label_ar": tbl.get("label_ar"),
+                    "description_ar": tbl.get("description_ar"),
+                    "columns": [
+                        {
+                            "physical_ref": col["object_ref"],
+                            "name": col["name"],
+                            "type": col.get("data_type", "unknown"),
+                        }
+                        for col in tbl.get("columns", [])[:40]
+                    ],
+                }
+                for tbl in tables[:80]
+            ]
+            try:
+                ai_res = self.ai_gateway.generate_structured(
+                    system_prompt=(
+                        "أنت مصنف معرفة مؤسسية عربية. اقترح مفاهيم عربية للجداول والأعمدة "
+                        "الموجودة في metadata فقط. لا تخترع مراجع فيزيائية ولا تقرر "
+                        "صلاحيات الوصول. أعد مفهومًا لكل physical_ref تعرفه، مع الاسم "
+                        "والوصف والمرادفات والنوع وسبب الاقتراح."
+                    ),
+                    user_payload={"tables": compact_tables},
+                    response_model=AIConceptBatchResponse,
+                    role="analyst",
+                )
+                known_refs = {
+                    ref
+                    for tbl in tables
+                    for ref in (
+                        [tbl["object_ref"]]
+                        + [c["object_ref"] for c in tbl.get("columns", [])]
+                    )
+                }
+                ai_by_ref = {
+                    item["physical_ref"]: item
+                    for item in (ai_res.parsed.get("concepts") or [])
+                    if item.get("physical_ref") in known_refs
+                }
+                ai_provider = ai_res.provider
+            except AIServiceError as exc:
+                # لا نفشل التهيئة كلها إذا تعذر المزود؛ نحتفظ بالمقترحات الحتمية
+                # ونسجل سبب عدم استخدام AI كي لا نعرض نجاحًا مضللًا.
+                ai_error = exc.code
+
         new_concepts: List[Dict[str, Any]] = []
         for tbl in tables:
             tref = tbl["object_ref"]
@@ -952,6 +1013,13 @@ class OnboardingWorkflowService:
                 # الحفاظ الصارم على قرارات المشغل البشري (المعتمدة والمرفوضة)
                 new_concepts.append(copy.deepcopy(prev))
             else:
+                ai_item = ai_by_ref.get(tref, {})
+                table_label = ai_item.get("label_ar") or tbl.get("label_ar") or tbl["name"]
+                table_description = (
+                    ai_item.get("description_ar")
+                    or tbl.get("description_ar")
+                    or tbl["name"]
+                )
                 new_concepts.append(
                     {
                         "id": (prev or {}).get("id") or f"con-{str(uuid.uuid4())[:8]}",
@@ -959,20 +1027,28 @@ class OnboardingWorkflowService:
                         "table_ref": tref,
                         "source_type": "view" if tbl.get("object_type") == "view" else "table",
                         "technical_name": tbl["name"],
-                        "suggested_name_ar": tbl.get("label_ar") or tbl["name"],
-                        "name_ar": tbl.get("label_ar") or tbl["name"],
-                        "suggested_description": tbl.get("description_ar") or tbl["name"],
-                        "description": tbl.get("description_ar") or tbl["name"],
-                        "synonyms": [tbl.get("label_ar") or tbl["name"]],
-                        "synonyms_en": [tbl["name"]],
-                        "semantic_type": "business_entity",
+                        "suggested_name_ar": table_label,
+                        "name_ar": table_label,
+                        "suggested_description": table_description,
+                        "description": table_description,
+                        "synonyms": ai_item.get("synonyms_ar") or [table_label],
+                        "synonyms_en": ai_item.get("synonyms_en") or [tbl["name"]],
+                        "semantic_type": ai_item.get("semantic_type") or "business_entity",
                         "classification": "restricted"
                         if "financial_status" in tbl["name"].lower()
                         else "public",
                         "domain_id": dom_id,
+                        # تعريف المشهد يحمل اعتمادياته الفيزيائية مرة واحدة،
+                        # فتقرأ الواجهة والخادم المرجع نفسه دون ربط متكرر.
+                        "dependencies": list(tbl.get("dependencies") or []),
                         "status": "pending",
                         "modified_by_operator": False,
-                        "provenance": {"provider": "deterministic_pr1", "at": utc_now()},
+                        "provenance": {
+                            "provider": ai_provider if ai_item else "deterministic_pr1",
+                            "confidence": ai_item.get("confidence") if ai_item else None,
+                            "reasoning_ar": ai_item.get("reasoning_ar") if ai_item else None,
+                            "at": utc_now(),
+                        },
                     }
                 )
 
@@ -982,6 +1058,13 @@ class OnboardingWorkflowService:
                 if prev_col and prev_col.get("status") in {"approved", "rejected"}:
                     new_concepts.append(copy.deepcopy(prev_col))
                 else:
+                    ai_col = ai_by_ref.get(cref, {})
+                    column_label = ai_col.get("label_ar") or col.get("label_ar") or col["name"]
+                    column_description = (
+                        ai_col.get("description_ar")
+                        or col.get("description_ar")
+                        or col["name"]
+                    )
                     new_concepts.append(
                         {
                             "id": (prev_col or {}).get("id") or f"con-{str(uuid.uuid4())[:8]}",
@@ -989,18 +1072,27 @@ class OnboardingWorkflowService:
                             "table_ref": tref,
                             "source_type": "column",
                             "technical_name": f"{tbl['name']}.{col['name']}",
-                            "suggested_name_ar": col.get("label_ar") or col["name"],
-                            "name_ar": col.get("label_ar") or col["name"],
-                            "suggested_description": col.get("description_ar") or col["name"],
-                            "description": col.get("description_ar") or col["name"],
-                            "synonyms": [col.get("label_ar") or col["name"]],
-                            "synonyms_en": [col["name"]],
-                            "semantic_type": col.get("semantic_type") or "descriptive_attribute",
+                            "suggested_name_ar": column_label,
+                            "name_ar": column_label,
+                            "suggested_description": column_description,
+                            "description": column_description,
+                            "synonyms": ai_col.get("synonyms_ar") or [column_label],
+                            "synonyms_en": ai_col.get("synonyms_en") or [col["name"]],
+                            "semantic_type": (
+                                ai_col.get("semantic_type")
+                                or col.get("semantic_type")
+                                or "descriptive_attribute"
+                            ),
                             "classification": "public",
                             "domain_id": dom_id,
                             "status": "pending",
                             "modified_by_operator": False,
-                            "provenance": {"provider": "deterministic_pr1", "at": utc_now()},
+                            "provenance": {
+                                "provider": ai_provider if ai_col else "deterministic_pr1",
+                                "confidence": ai_col.get("confidence") if ai_col else None,
+                                "reasoning_ar": ai_col.get("reasoning_ar") if ai_col else None,
+                                "at": utc_now(),
+                            },
                         }
                     )
 
@@ -1010,8 +1102,11 @@ class OnboardingWorkflowService:
                 "status": "completed",
                 "last_run_at": utc_now(),
                 "provider": "ai_assisted"
-                if (use_ai and approve_external_ai)
+                if ai_by_ref
                 else "deterministic_pr1",
+                "ai_requested": bool(use_ai and approve_external_ai),
+                "ai_items": len(ai_by_ref),
+                "ai_error": ai_error,
                 "total_concepts": len(new_concepts),
             }
             state_org["updated_at"] = utc_now()

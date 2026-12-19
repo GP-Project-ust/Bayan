@@ -159,7 +159,7 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
             }`}
           >
             <Cpu className="h-4 w-4" aria-hidden="true" />
-            <span>مزوّد النموذج</span>
+            <span>إعداد Gemini</span>
           </button>
           <button
             type="button"

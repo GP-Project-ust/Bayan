@@ -45,6 +45,7 @@ from app.services.onboarding.workflow import (
     start_async_monitoring,
     synchronize_semantic_catalog,
 )
+from app.services.scenes import list_organization_scenes
 
 OrgId = str
 MAX_ACTOR_LEN = 120
@@ -906,6 +907,22 @@ def approved_catalog_v2(
         tenant_id = str(org.get("tenant_id") or org["id"])
         entries = bridge.get_official_catalog(tenant_id=tenant_id, allowed_views=allowed_views)
         return [asdict(e) for e in entries]
+
+    return _exec(_run)
+
+
+@router.get("/organizations/{organization_id}/scenes")
+def organization_scenes(
+    request: Request,
+    organization_id: str,
+    x_bayan_tenant_id: Optional[str] = Header(default=None, alias="X-Bayan-Tenant-ID"),
+) -> List[Dict[str, Any]]:
+    """??????? ???????? ?? ??????? ?? ??????? ???????? ????? ????????."""
+    service, _, _ = _get_workflow_runtime(request)
+
+    def _run():
+        enforce_tenant_header(organization_id, x_bayan_tenant_id)
+        return list_organization_scenes(service.get_organization(organization_id))
 
     return _exec(_run)
 

@@ -2,6 +2,8 @@
 import os
 from getpass import getpass
 
+import psycopg
+
 from app.services.auth.bootstrap_owner import provision_first_owner
 from app.services.auth.passwords import hash_password, validate_password_policy
 from app.services.auth.repository import PostgresAuthRepository
@@ -11,6 +13,11 @@ def main():
     dsn = "postgresql://bayan@/bayan_ui_test?host=/var/run/postgresql"
     if os.environ.get("DATABASE_URL") != dsn:
         raise SystemExit("Use the isolated institution-test Compose project.")
+    with psycopg.connect(dsn) as connection:
+        database = connection.execute("SELECT current_database()").fetchone()[0]
+    if database != "bayan_ui_test":
+        raise SystemExit(f"Refusing to provision owner in unexpected database: {database!r}")
+    print("Verified API database:", database)
     repo = PostgresAuthRepository(database_url=dsn)
     email = "owner@bayan.test"
     tenant = "university-demo"

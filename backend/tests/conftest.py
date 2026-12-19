@@ -17,14 +17,23 @@ from app.main import app
 @pytest.fixture(autouse=True)
 def _isolated_singletons():
     """عزل الخدمات المشتركة بين الاختبارات — حد المعدل وسجل المحادثات."""
+    from app.core.config import get_settings
     from app.services.chat_history.service import reset_chat_history_service
-    from app.services.ratelimit import reset_rate_limiter
+    from app.services.ratelimit import RateLimiter, reset_rate_limiter
 
+    # API startup may apply persisted AI settings to the cached settings object.
+    # Never carry those mutations into an unrelated test.
+    get_settings.cache_clear()
     reset_rate_limiter()
+    # Keep tests independent of keys left in a developer's shared Redis DB.
+    from app.services import ratelimit
+
+    ratelimit._limiter = RateLimiter()
     reset_chat_history_service()
     yield
     reset_rate_limiter()
     reset_chat_history_service()
+    get_settings.cache_clear()
 
 
 def _build_auth_service():

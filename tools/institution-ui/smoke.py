@@ -5,8 +5,13 @@ import os
 import secrets
 import subprocess
 from pathlib import Path
+from urllib.parse import urlencode
 
-from playwright.sync_api import expect, sync_playwright
+try:
+    from playwright.sync_api import expect, sync_playwright
+except ModuleNotFoundError:
+    expect = None
+    sync_playwright = None
 
 ROOT = Path(__file__).resolve().parents[2]
 ORIGIN = "http://localhost:3100"
@@ -24,11 +29,43 @@ def capture(page, filename):
 
 def run():
     password = secrets.token_urlsafe(18) + "A7"
-    subprocess.run(
-        ["docker", "compose", "-f", "compose.institution-test.yml", "exec", "-T", "api",
-         "python", "/app/test_ui_owner.py"],
-        cwd=ROOT, input=password + "\n", text=True, check=True,
-    )
+    if os.getenv("BAYAN_UI_HOST_SERVERS") == "1":
+        from app.services.auth import PostgresAuthRepository, hash_password
+        from app.services.auth.bootstrap_owner import provision_first_owner
+
+        database_url = os.environ["DATABASE_URL"]
+        if "bayan_ui_test" not in database_url:
+            raise RuntimeError("Host smoke mode requires the isolated bayan_ui_test database.")
+        import psycopg
+
+        with psycopg.connect(database_url) as connection:
+            database_name = connection.execute("SELECT current_database()").fetchone()[0]
+        if database_name != "bayan_ui_test":
+            raise RuntimeError(f"Refusing to create a test owner in {database_name!r}.")
+        print("Verified API database:", database_name)
+        repository = PostgresAuthRepository(database_url=database_url)
+        existing = repository.find_user_by_email("owner@bayan.test")
+        if existing:
+            if existing["tenant_id"] != "university-demo" or existing["roles"] != ["owner"]:
+                raise RuntimeError("Existing test-owner record requires manual review.")
+            repository.update_password(existing["user_id"], hash_password(password))
+        else:
+            owner = repository.create_user(
+                email="owner@bayan.test", display_name="مالك مؤسسة التجربة",
+                tenant_id="university-demo", password_hash=hash_password(password),
+            )
+            provision_first_owner(repository, tenant_id="university-demo", user_id=owner["user_id"])
+    else:
+        subprocess.run(
+            ["docker", "compose", "-f", "compose.institution-test.yml", "exec", "-T", "api",
+             "python", "/app/test_ui_owner.py"],
+            cwd=ROOT, input=password + "\n", text=True, check=True,
+        )
+    if sync_playwright is None:
+        from smoke_chrome_cdp import run_chrome_cdp
+
+        run_chrome_cdp(password)
+        return
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="chrome", args=["--no-sandbox"])
         page = browser.new_page(viewport={"width": 1280, "height": 900})
@@ -80,7 +117,71 @@ def run():
         capture(page, "member-editor-mobile.png")
         dialog.get_by_role("button", name="إلغاء").click()
         page.set_viewport_size({"width": 1280, "height": 900})
+
+        # Generate enough read events to exercise a second audit page. The
+        # audit reads made while paging must not move the fixed snapshot.
+        for _ in range(24):
+            response = page.request.get(API + "/users", headers=bearer(owner_token))
+            assert response.status == 200
+
+        audit_responses = []
+
+        def collect_audit_page(response):
+            if "/audit?" in response.url and "/export.csv" not in response.url:
+                audit_responses.append({
+                    "url": response.url,
+                    "boundary": response.headers.get("x-audit-as-of"),
+                    "status": response.status,
+                    "rows": response.json(),
+                })
+
+        page.on("response", collect_audit_page)
         page.get_by_role("link", name="سجل التدقيق", exact=True).click()
+        expect(page.get_by_role("heading", name="سجل التدقيق")).to_be_visible()
+        next_page = page.get_by_role("button", name="التالي")
+        expect(next_page).to_be_enabled()
+        first_page = next(
+            item for item in audit_responses if "offset=0" in item["url"]
+        )
+        assert first_page["status"] == 200
+        boundary = first_page["boundary"]
+        assert boundary
+
+        # This read is after the first page was captured. It must not enter the
+        # captured snapshot or shift the offset used by the browser's next page.
+        snapshot_response = page.request.get(
+            API + "/audit?" + urlencode({"limit": 1000, "as_of": boundary}),
+            headers=bearer(owner_token),
+        )
+        assert snapshot_response.status == 200
+        snapshot = snapshot_response.json()
+        expected_ids = [row["event_id"] for row in snapshot]
+        assert len(expected_ids) > 20 and len(expected_ids) == len(set(expected_ids))
+        assert [row["event_id"] for row in first_page["rows"][:20]] == expected_ids[:20]
+
+        with page.expect_response(
+            lambda response: "/audit?" in response.url and "offset=20" in response.url
+        ):
+            next_page.click()
+        expect(page.get_by_text("الصفحة 2", exact=True)).to_be_visible()
+        expect(page.locator(".in-audit details")).to_have_count(min(20, len(expected_ids) - 20))
+        second_page = next(
+            item for item in reversed(audit_responses) if "offset=20" in item["url"]
+        )
+        assert second_page["status"] == 200 and second_page["boundary"] == boundary
+        assert "offset=20" in second_page["url"]
+        second_ids = [row["event_id"] for row in second_page["rows"][:20]]
+        assert second_ids == expected_ids[20:40]
+        assert len(expected_ids[:20] + second_ids) == len(set(expected_ids[:20] + second_ids))
+
+        with page.expect_download() as saved_page_two:
+            page.get_by_role("button", name="تصدير الصفحة CSV").click()
+        with saved_page_two.value.path().open(encoding="utf-8-sig", newline="") as f:
+            page_two_records = list(csv.DictReader(f))
+        assert [record["event_id"] for record in page_two_records] == second_ids
+
+        page.get_by_role("button", name="السابق").click()
+        expect(page.get_by_text("الصفحة 1", exact=True)).to_be_visible()
         page.get_by_label("نوع العملية").select_option("member.create")
         page.get_by_role("button", name="تطبيق", exact=True).click()
         detail = page.locator("details").filter(has_text="إضافة موظف")
