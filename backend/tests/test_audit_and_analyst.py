@@ -24,6 +24,7 @@ from tests.test_rbac_security_tiers import (
     _bearer,
     _contacts,
     _manager,
+    _employee,
     _member_payload,
     _publish,
     _Reader,
@@ -153,8 +154,8 @@ def test_audit_write_failure_prevents_member_change(auth_repo, member_api, monke
 
 
 def test_restricted_approvals_audit_target_and_denials(auth_repo):
-    _, owner, _ = _manager(auth_repo)
-    user, other, _ = _manager(auth_repo, role="admin")
+    _, owner, _ = _manager(auth_repo, views=("v_totals",))
+    user, other, _ = _manager(auth_repo, role="viewer", views=("v_totals",))
     store = RestrictedGrantStore(auth_repo)
     view = _relation("v_totals", level="restricted").entry
     store.grant(owner.principal, user_id=user["user_id"], entry=view)
@@ -172,16 +173,17 @@ def test_restricted_approvals_audit_target_and_denials(auth_repo):
 
 
 def test_query_and_graph_share_request_ids_without_sensitive_data(auth_repo):
-    _, owner, token = _manager(auth_repo)
+    _, audit_owner, _ = _manager(auth_repo)
+    _, employee, token = _employee(auth_repo, views=("v_contacts",))
     index = InMemorySemanticRepository(dimensions=3)
     _publish(index, _contacts())
     access = AgentAccess(
-        owner.principal, RestrictedGrantStore(auth_repo),
+        employee.principal, RestrictedGrantStore(auth_repo),
         lambda ctx: QuerySource(ctx.tenant_id, "source-a", index, _Reader),
     )
 
     def invoke(state):
-        gateway = query_gateway(owner.tenant_id)
+        gateway = query_gateway(employee.tenant_id)
         with pytest.raises(ProjectionRejected):
             gateway.execute("SELECT private_field FROM unauthorized", 20)
         result = gateway.execute(_CHECKED_SQL + " /* private-note */", 20)
@@ -199,7 +201,7 @@ def test_query_and_graph_share_request_ids_without_sensitive_data(auth_repo):
     graph = SimpleNamespace(invoke=invoke, stream=stream)
     access.invoke(graph, {})
     list(access.stream(graph, {}, {}))
-    rows, _ = AuditService(auth_repo).read(owner.principal, AuditFilters())
+    rows, _ = AuditService(auth_repo).read(audit_owner.principal, AuditFilters())
     assert len(rows) == 6
     assert len({e.request_id for e in rows}) == 2
     for flow in ("chat.invoke", "chat.stream"):

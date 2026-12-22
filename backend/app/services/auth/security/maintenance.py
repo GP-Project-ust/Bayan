@@ -17,12 +17,11 @@ from app.services.onboarding.governance.identity import Principal
 from app.services.onboarding.indexing import SemanticIndexer
 from app.services.onboarding.workflow.bridge import build_approved_semantics_map
 
-from .catalog_guard import guarded_catalog
+from .catalog_guard import _relations
 from .gateway import QuerySource, configured_source
 from .grants import RestrictedGrantStore
 from .masking import denied
 from .models import ResourcePolicy, SecurityTier
-from .policy import SecurityPolicyEngine
 
 
 @dataclass(frozen=True)
@@ -64,6 +63,41 @@ def _approved_report(organization, source_id):
     return report, semantics
 
 
+@dataclass(frozen=True)
+class _ProbeView:
+    qualified: str
+    columns: tuple[str, ...]
+
+
+def _probe_views(source, tenant_id):
+    rows = _relations(source.repository, tenant_id, source.source_id)
+    if any(row.tenant_id != tenant_id or row.source_id != source.source_id
+           or row.indexing_state != "indexed" for row in rows):
+        raise denied()
+    views = []
+    seen = set()
+    for row in rows:
+        if row.entry_type != "view":
+            continue
+        name = row.technical_name.casefold()
+        if name in seen:
+            raise denied()
+        seen.add(name)
+        policy = ResourcePolicy.from_entry(row)
+        if policy.tier is SecurityTier.BLACKLIST:
+            continue
+        columns = row.metadata_payload.get("columns")
+        if not isinstance(columns, list) or not columns:
+            raise denied()
+        names = tuple(column.get("name") for column in columns)
+        if any(not isinstance(name, str) or not name.isidentifier() for name in names):
+            raise denied()
+        if len(names) != len(set(names)):
+            raise denied()
+        views.append(_ProbeView(row.schema_qualified_name, names))
+    return tuple(views)
+
+
 def _probe_reader(source, views):
     """Check the active role and projected column names without fetching business rows."""
     with source.connect() as conn, conn.cursor() as cur:
@@ -85,7 +119,7 @@ def _probe_reader(source, views):
             )
             if cur.fetchone() != (True,):
                 raise denied()
-            names = tuple(f.name for f in view.fields)
+            names = view.columns
             cur.execute(sql.SQL("SELECT {} FROM {} LIMIT 0").format(
                 sql.SQL(", ").join(map(sql.Identifier, names)), sql.Identifier(schema, name),
             ))
@@ -116,16 +150,15 @@ class SourceMaintenance:
         return source
 
     def check(self, principal: Principal) -> int:
-        """Return the number of usable views in this manager's approved scope."""
+        """Probe approved view definitions and reader privileges without reading rows."""
         actor = AuthorizationEngine().require_identity(principal)
         started = perf_counter()
         try:
             source = self._source(actor)
-            grants = self._grants.load(actor, source_id=source.source_id)
-            views = guarded_catalog(
-                actor, source_id=source.source_id, repository=source.repository,
-                engine=SecurityPolicyEngine(access=grants), masking=True,
-            )
+            # A settings check is an operational metadata probe, not a data
+            # access request. Do not load employee grants (which correctly
+            # require chat.use) or execute a query as an administrator.
+            views = _probe_views(source, actor.tenant_id)
             if not views:
                 raise denied()
             _probe_reader(source, views)

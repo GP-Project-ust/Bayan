@@ -2,9 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import type { ChatMessage, MetaPayload, AgentTraceEntry, SceneItem } from "@/types";
+import type { ChatMessage, MetaPayload, AgentTraceEntry } from "@/types";
 import { streamChat } from "@/lib/chat/sse-client";
-import { listScenes } from "@/lib/scenes-api";
 import { clearSession, loadDraft, loadSession, saveDraft, saveSession } from "@/lib/chat/chat-session";
 import {
   deleteConversation,
@@ -68,10 +67,6 @@ export function ChatInterface() {
   const [hydrated, setHydrated] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
   const [hasNewBelow, setHasNewBelow] = useState(false);
-  const [scenes, setScenes] = useState<SceneItem[]>([]);
-  const [scenesLoading, setScenesLoading] = useState(true);
-  const [selectedSceneId, setSelectedSceneId] = useState<string | null>(null);
-  const [sceneNotice, setSceneNotice] = useState<string | null>(null);
 
   // معرّف المحادثة المحلية (متعددة الجلسات) — ثابت لكل محادثة في المتصفح
   const localIdRef = useRef<string>(newConversationId());
@@ -157,48 +152,9 @@ export function ChatInterface() {
     }
   }, [messages, isStreaming]);
 
-  const loadScenes = useCallback(async (signal?: AbortSignal): Promise<SceneItem[]> => {
-    setScenesLoading(true);
-    try {
-      const items = await listScenes(signal);
-      setScenes(items);
-      setSelectedSceneId((current) =>
-        current && items.some((scene) => scene.id === current) ? current : null
-      );
-      setSceneNotice(null);
-      return items;
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") return [];
-      setScenes([]);
-      setSelectedSceneId(null);
-      setSceneNotice(
-        error instanceof Error
-          ? error.message
-          : "تعذر تحميل المشاهد المتاحة؛ حاول تحديث الصفحة."
-      );
-      return [];
-    } finally {
-      setScenesLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void loadScenes(controller.signal);
-    return () => controller.abort();
-  }, [loadScenes]);
-
   const handleSend = async (overrideQuestion?: string, baseMessages?: ChatMessage[]) => {
     const questionText = (overrideQuestion || inputValue).trim();
     if (isStreaming || questionText.length < 2) return;
-    if (!selectedSceneId) {
-      setSceneNotice(
-        scenes.length
-          ? "اختر المشهد الذي تريد أن يعمل عليه المساعد قبل إرسال السؤال."
-          : "لا توجد مشاهد متاحة لحسابك حاليًا — تواصل مع مسؤول التقنية لإتاحة مشهد."
-      );
-      return;
-    }
 
     setInputValue("");
     setIsStreaming(true);
@@ -238,8 +194,7 @@ export function ChatInterface() {
         conversation_id: currentConversationId,
         // سياق المحادثة السابق — ليفهم المشرف الإحالات والضمائر
         history: buildHistoryTurns(base),
-        // المشهد المعتمد المختار يحدد الجداول والموارد التي يستخدمها الخادم
-        scene_id: selectedSceneId,
+        // يختار الخادم تلقائياً من المشاهد المسموحة لهذا المستخدم فقط.
       },
       {
         onMeta: (metaData) => {
@@ -284,6 +239,9 @@ export function ChatInterface() {
                 analysis: finalData.analysis || null,
                 chart: finalData.chart || null,
                 report: finalData.report || null,
+                reports: finalData.reports || (finalData.report ? [finalData.report] : []),
+                reportDocument: finalData.report_document || null,
+                reportError: finalData.report_error || null,
                 route: finalData.route,
                 agents: finalData.agents,
                 durationMs: totalDuration,
@@ -306,14 +264,6 @@ export function ChatInterface() {
             }
             return copy;
           });
-
-          if (error.code === "scene_access_denied" || error.code === "scene_unavailable") {
-            setSelectedSceneId(null);
-            setSceneNotice(
-              "لم يعد المشهد المختار متاحًا لحسابك. اختر مشهدًا متاحًا من القائمة للمتابعة."
-            );
-            void loadScenes();
-          }
 
           setIsStreaming(false);
           abortControllerRef.current = null;
@@ -474,14 +424,6 @@ export function ChatInterface() {
           onNewChat={handleNewChat}
           isStreaming={isStreaming}
           hasConversation={messages.length > 0}
-          scenes={scenes}
-          selectedSceneId={selectedSceneId}
-          onSceneChange={(sceneId) => {
-            setSelectedSceneId(sceneId);
-            setSceneNotice(null);
-          }}
-          scenesLoading={scenesLoading}
-          sceneNotice={sceneNotice}
         />
       </div>
 

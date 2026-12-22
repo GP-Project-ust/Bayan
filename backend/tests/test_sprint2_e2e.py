@@ -26,6 +26,7 @@ def _parse_sse_frames(text: str) -> list[tuple[str, dict]]:
 
 def _stream_sse(client, payload: dict) -> tuple[int, str, list[tuple[str, dict]]]:
     """استدعاء POST /api/v1/chat/stream وإرجاع الرمز ونوع المحتوى والإطارات."""
+    payload = {"scene_id": "v_student_profile", **payload}
     with client.stream("POST", "/api/v1/chat/stream", json=payload) as response:
         content_type = response.headers.get("content-type", "")
         raw_text = "".join(response.iter_text())

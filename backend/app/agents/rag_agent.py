@@ -21,6 +21,7 @@ from app.agents.state import AgentState
 from app.core.config import get_settings
 from app.core.embeddings import get_embeddings
 from app.core.logging import logger
+from app.llm.content import response_text
 from app.llm.prompts.rag_answering import (
     PROMPT_VERSION,
     REFUSAL_ANSWER,
@@ -343,9 +344,7 @@ def rag_agent_node(
         )
         llm = get_llm("rag")
         response = llm.invoke(messages)
-        answer_text = str(
-            response.content if hasattr(response, "content") else response
-        ).strip()
+        answer_text = response_text(response)
     except Exception as exc:  # noqa: BLE001 — حماية التدفق عند تعذر النموذج
         logger.warning("تعذر توليد إجابة RAG عبر النموذج: %s", type(exc).__name__)
         return _refusal_result(

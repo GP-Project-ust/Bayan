@@ -13,9 +13,15 @@ from typing import Any
 from app.agents.state import AgentState
 from app.core.config import get_settings
 from app.core.logging import logger
-from app.llm.provider import get_llm
+from app.llm.content import response_text
+from app.llm.provider import active_provider, get_llm
 from app.services.agent_instructions.service import effective_instructions
 from app.services.auth.security.masking import redact_text
+from app.services.onboarding.governance.identity import AuthorizationError
+from app.services.reporting.composer import compose_report_document
+from app.services.reporting.intent import report_requested
+from app.services.reporting.planner import build_report_plan
+from app.services.reporting.service import create_reports
 
 REPORTER_AGENT_NAME = "reporter_agent"
 
@@ -122,9 +128,10 @@ def _llm_synthesis(state: AgentState, fallback_answer: str) -> str:
             + custom
             + "\n"
         )
-    llm = get_llm(REPORTER_AGENT_NAME)
+    # Model roles are "reporter", not the node name "reporter_agent".
+    llm = get_llm("reporter")
     response = llm.invoke(redact_text(prompt))
-    text = str(response.content if hasattr(response, "content") else response).strip()
+    text = response_text(response)
     return text or fallback_answer
 
 
@@ -135,17 +142,17 @@ def reporter_agent_node(state: AgentState) -> dict:
     final_answer = fallback_answer
 
     has_substance = bool(state.get("query_results") or state.get("citations"))
-    if get_settings().llm_provider.strip().lower() != "mock" and has_substance:
+    if active_provider(get_settings()) != "mock" and has_substance:
         try:
             final_answer = _llm_synthesis(state, fallback_answer)
         except Exception as exc:  # noqa: BLE001 — ارتداد آمن للصياغة الحتمية
             logger.warning(
-                "تعذر صياغة المُعِدّ عبر LLM (%s) — استخدام الصياغة الحتمية",
-                type(exc).__name__,
+                "تعذر صياغة المُعِدّ عبر LLM (%s: %s) — استخدام الصياغة الحتمية",
+                type(exc).__name__, str(exc)[:160],
             )
             final_answer = fallback_answer
 
-    return {
+    output = {
         "answer": redact_text(final_answer),
         "agent_trace": [
             {
@@ -156,3 +163,54 @@ def reporter_agent_node(state: AgentState) -> dict:
             }
         ],
     }
+    if report_requested(state.get("question", "")):
+        report_state = {**state, "answer": output["answer"]}
+        plan = build_report_plan(report_state)
+        report_state["report_title"] = plan.title
+        try:
+            output["reports"] = create_reports(report_state)
+            output["report"] = output["reports"][0]
+            report_id = (
+                output["report"].get("report_id")
+                if isinstance(output["report"], dict) else None
+            )
+            document = compose_report_document(
+                report_state, plan, report_id=report_id,
+            )
+            artifact_title = (
+                output["report"].get("title")
+                if isinstance(output["report"], dict) else None
+            )
+            if isinstance(artifact_title, str) and artifact_title.strip():
+                document = document.model_copy(update={"title": artifact_title})
+            output["report_document"] = document.model_dump()
+            output["agent_trace"][0]["note"] = "إنشاء تقارير PDF وWord وExcel من المخرجات المصرح بها"
+        except AuthorizationError as exc:
+            if exc.code in {"permission_denied", "resource_access_denied"}:
+                output["report_error"] = (
+                    "إنشاء ملفات التقارير (PDF/Word/Excel) وتنزيلها يتطلب صلاحية "
+                    "إنشاء التقارير. يمكنك تصدير الجدول المعروض بصيغة CSV "
+                    "من زر «تصدير CSV»."
+                )
+            else:
+                output["report_error"] = exc.message or (
+                    "تعذر إنشاء التقرير أو التحقق من صلاحياته؛ أعد المحاولة."
+                )
+            logger.warning("تعذر إنشاء التقرير [%s]", exc.code)
+        except ValueError as exc:
+            output["report_error"] = str(exc)
+            logger.warning("تعذر إنشاء التقرير [%s]", type(exc).__name__)
+        except Exception as exc:  # noqa: BLE001 — فشل الملف لا يفقد المستخدم نتائج السؤال
+            output["report_error"] = "تعذر إنشاء التقرير أو التحقق من صلاحياته؛ أعد المحاولة."
+            logger.warning("فشل غير متوقع في إنشاء التقرير (%s)", type(exc).__name__)
+        if output.get("report_error"):
+            output["agent_trace"][0].update(status="failed", note=output["report_error"])
+            # Keep a readable report preview from the released evidence even when
+            # the downloadable artifacts could not be authorized or rendered.
+            if state.get("query_results") or state.get("citations"):
+                document = compose_report_document(report_state, plan)
+                document.limitations.append(
+                    f"تعذر إنشاء ملفات التصدير: {output['report_error']}"
+                )
+                output["report_document"] = document.model_dump()
+    return output

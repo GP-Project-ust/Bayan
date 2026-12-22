@@ -105,6 +105,14 @@ _current: ContextVar[AgentAccess | None] = ContextVar("bayan_access", default=No
 _request_id: ContextVar[UUID | None] = ContextVar("bayan_request", default=None)
 
 
+def current_agent_access() -> AgentAccess:
+    """Trusted request binding for owner-scoped artifacts, never from graph state."""
+    access = _current.get()
+    if access is None:
+        raise denied()
+    return access
+
+
 def query_gateway(tenant_id: str) -> QueryGateway:
     access = _current.get()
     if access is None:

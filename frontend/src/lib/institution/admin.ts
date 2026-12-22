@@ -46,6 +46,22 @@ export function auditQuery(filters: Filters, offset: number, boundary: string, e
 export class AdminError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
+const errorMessages: Record<number, string> = {
+  401: "انتهت الجلسة. سجّل الدخول مجددًا.", 403: "لا تملك صلاحية تنفيذ هذه العملية.",
+  404: "تعذّر العثور على العضو داخل المؤسسة.", 409: "تعذّر حفظ العضو. راجع البريد والعضوية.",
+  422: "راجع الحقول وأسماء المشاهد المسموحة.", 503: "الخدمة غير متاحة مؤقتًا.",
+};
+async function responseError(res: Response) {
+  const fallback = errorMessages[res.status] ?? "تعذر إتمام الطلب.";
+  if (res.status !== 422 && res.status !== 409) return new AdminError(res.status, fallback);
+  const body = await res.json().catch(() => null);
+  const detail = body?.detail;
+  const message = detail && typeof detail === "object" ? detail.message : null;
+  if (typeof message === "string" && message.trim() && message.length <= 300) {
+    return new AdminError(res.status, message.trim());
+  }
+  return new AdminError(res.status, fallback);
+}
 export async function request(path: string, init: RequestInit = {}) {
   const token = getStoredToken();
   if (!token) throw new AdminError(401, "سجّل الدخول للمتابعة.");
@@ -53,14 +69,7 @@ export async function request(path: string, init: RequestInit = {}) {
   headers.set("Authorization", "Bearer " + token);
   if (init.body) headers.set("Content-Type", "application/json");
   const res = await fetch(getApiBaseUrl() + "/api/v1" + path, {...init, headers, cache: "no-store"});
-  if (!res.ok) {
-    const messages: Record<number, string> = {
-      401: "انتهت الجلسة. سجّل الدخول مجددًا.", 403: "لا تملك صلاحية تنفيذ هذه العملية.",
-      404: "تعذّر العثور على العضو داخل المؤسسة.", 409: "تعذّر حفظ العضو. راجع البريد والعضوية.",
-      422: "راجع الحقول وأسماء المشاهد المسموحة.", 503: "الخدمة غير متاحة مؤقتًا.",
-    };
-    throw new AdminError(res.status, messages[res.status] ?? "تعذر إتمام الطلب.");
-  }
+  if (!res.ok) throw await responseError(res);
   return res;
 }
 export function errorText(error: unknown) {

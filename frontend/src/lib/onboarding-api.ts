@@ -2,6 +2,7 @@ import { getApiBaseUrl } from "@/lib/chat/sse-client";
 import { clearSession, getStoredToken } from "@/lib/auth";
 import type {
   ActivationReadinessResponse,
+  CreatedOrganizationResponse,
   OfficialCatalogEntry,
   OrganizationDetail,
   OrganizationSummary,
@@ -75,13 +76,18 @@ export const onboardingApi = {
     ),
 
   createOrganization: (payload: {
+    tenant_id?: string;
     name: string;
     sector?: string;
+    initial_admin_name?: string;
+    initial_admin_email: string;
+    initial_admin_password?: string;
+    reuse_existing_admin?: boolean;
     owner_name?: string;
     owner_email?: string;
     goals?: string;
     operator_name: string;
-  }) => onboardingRequest<OrganizationDetail>("/organizations", { method: "POST", body: payload }),
+  }) => onboardingRequest<CreatedOrganizationResponse>("/organizations", { method: "POST", body: payload }),
 
   getOrganization: (orgId: string) =>
     onboardingRequest<OrganizationDetail>(`/organizations/${orgId}`, { tenantId: orgId }),
@@ -130,6 +136,7 @@ export const onboardingApi = {
     payload: {
       operator_name: string;
       passwords?: Record<string, string>;
+      source_ids?: string[];
       generate_ai_proposals?: boolean;
       approve_external_ai?: boolean;
     }
@@ -288,7 +295,10 @@ export const onboardingApi = {
       { tenantId: orgId }
     ),
 
-  monitorSchema: (orgId: string, payload: { operator_name: string; passwords?: Record<string, string> }) =>
+  monitorSchema: (
+    orgId: string,
+    payload: { operator_name: string; passwords?: Record<string, string>; source_ids?: string[] }
+  ) =>
     onboardingRequest<OrganizationDetail>(`/organizations/${orgId}/monitor`, {
       method: "POST",
       tenantId: orgId,

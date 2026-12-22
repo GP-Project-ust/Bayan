@@ -28,6 +28,7 @@ from app.schemas.chat import (
     ChatResponse,
     CitationItem,
     ReportArtifact,
+    ReportDocument,
     TablePayload,
 )
 from app.services.ai_settings.tenant_service import tenant_ai_scope
@@ -54,6 +55,15 @@ def _principal_or_401(http_request: Request):
             detail={"code": "identity_required", "message": "المصادقة مطلوبة."},
         )
     return principal
+
+
+def _require_chat_permission(principal) -> None:
+    """رفض حسابات الخدمة والأدوار التي لا تملك صلاحية استخدام المحادثة."""
+    if "chat.use" not in getattr(principal, "permissions", frozenset()):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "permission_denied", "message": "لا تملك صلاحية استخدام المحادثة."},
+        )
 
 
 def _resolve_tenant_id(http_request: Request) -> str:
@@ -88,7 +98,7 @@ def _enforce_chat_rate_limit(http_request: Request) -> None:
 
 
 def _resolve_request_scene(principal, scene_id: str | None) -> dict | None:
-    """يتحقق من إتاحة المشهد المختار لهذه المؤسسة والعضوية قبل التنفيذ."""
+    """تحقق من المشهد الصريح؛ عند غيابه تختار البوابة بين المسموح للمستخدم."""
     if scene_id is None:
         return None
     try:
@@ -102,7 +112,7 @@ def _resolve_request_scene(principal, scene_id: str | None) -> dict | None:
 
 def _persist_history(
     *, tenant_id: str, user_id: str, conversation_id: str,
-    question: str, answer: str, agent_route: str, sql_query: str,
+    question: str, answer: str, agent_route: str, sql_query: str, scene_id: str,
 ) -> None:
     """حفظ دورة سؤال/جواب في السجل الخادمي — بأفضل جهد لا يفقد الإجابة."""
     try:
@@ -110,6 +120,7 @@ def _persist_history(
         service.create_conversation(
             tenant_id=tenant_id, user_id=user_id,
             title=question, conversation_id=conversation_id,
+            scene_id=scene_id,
         )
         service.append_message(
             tenant_id=tenant_id, user_id=user_id, conversation_id=conversation_id,
@@ -142,6 +153,14 @@ def _normalize_analysis(raw: dict | AnalysisPayload | None) -> AnalysisPayload |
     return raw if isinstance(raw, AnalysisPayload) else AnalysisPayload.model_validate(raw)
 
 
+def _normalize_report_document(
+    raw: dict | ReportDocument | None,
+) -> ReportDocument | None:
+    if not raw:
+        return None
+    return raw if isinstance(raw, ReportDocument) else ReportDocument.model_validate(raw)
+
+
 def _normalize_chart(raw: dict | ChartPayload | None) -> ChartPayload | None:
     if not raw:
         return None
@@ -158,6 +177,7 @@ def _normalize_report(raw: dict | ReportArtifact | None) -> ReportArtifact | Non
 def chat(request: ChatRequest, http_request: Request) -> ChatResponse:
     """معالجة سؤال عربي عبر سلسلة الوكلاء وإرجاع الإجابة (هوية مطلوبة)."""
     principal = _principal_or_401(http_request)
+    _require_chat_permission(principal)
     _enforce_chat_rate_limit(http_request)
     conversation_id = request.conversation_id or str(uuid.uuid4())
     tenant_id = _resolve_tenant_id(http_request)
@@ -195,6 +215,8 @@ def chat(request: ChatRequest, http_request: Request) -> ChatResponse:
     analysis = _normalize_analysis(state.get("analysis"))
     chart = _normalize_chart(state.get("chart"))
     report = _normalize_report(state.get("report"))
+    reports = [ _normalize_report(item) for item in (state.get("reports") or []) ]
+    report_document = _normalize_report_document(state.get("report_document"))
     answer = redact_text(state.get("answer") or "")
     route = state.get("route", "")
 
@@ -202,6 +224,7 @@ def chat(request: ChatRequest, http_request: Request) -> ChatResponse:
         tenant_id=tenant_id, user_id=principal.user_id,
         conversation_id=conversation_id, question=question,
         answer=answer, agent_route=route, sql_query=state.get("sql_query", ""),
+        scene_id=scene["id"] if scene else None,
     )
 
     return ChatResponse(
@@ -215,6 +238,9 @@ def chat(request: ChatRequest, http_request: Request) -> ChatResponse:
         analysis=analysis,
         chart=chart,
         report=report,
+        reports=[item for item in reports if item is not None],
+        report_document=report_document,
+        report_error=state.get("report_error"),
         scene_id=scene["id"] if scene else None,
         scene_name=scene["name_ar"] if scene else None,
         scene_tables=scene["table_names"] if scene else [],

@@ -16,7 +16,7 @@ from app.agents.sql_catalog import CatalogEntry
 from app.agents.state import AgentState
 from app.core.config import get_settings
 from app.llm.prompts.sql_generation import PROMPT_VERSION, build_repair_message
-from app.llm.provider import get_llm
+from app.llm.provider import active_provider, get_llm
 from app.services.agent_instructions.service import effective_instructions
 from app.services.auth.security.agent_access import query_gateway
 from app.services.auth.security.gateway import ProjectionRejected
@@ -28,6 +28,23 @@ SQL_AGENT_NAME = "sql_agent"
 CONNECT_TIMEOUT = 3
 QUERY_TIMEOUT = 5  # ثوانٍ — يُحوَّل إلى ميلي ثانية عند الإرسال لـ PostgreSQL
 MAX_ATTEMPTS = 3   # الحد الأقصى الكلي للمحاولات (ليس إعادات بعد الأولى)
+
+_ACADEMIC_OUTCOME_REQUEST = re.compile(
+    r"ناجح|راسب|النجاح|الرسوب|الدرجات|درجات|علامات|نتائج\s+الاختبارات",
+    re.IGNORECASE,
+)
+_ACADEMIC_OUTCOME_SCHEMA = re.compile(
+    r"grade|score|mark|pass(?:ed)?|fail(?:ed)?|gpa|cgpa|درجة|علامة|نتيجة|نتائج|معدل",
+    re.IGNORECASE,
+)
+
+
+def _academic_outcomes_unavailable(question: str, schema: str) -> bool:
+    """Do not substitute unrelated student or fee data for grade outcomes."""
+    return bool(
+        _ACADEMIC_OUTCOME_REQUEST.search(question or "")
+        and not _ACADEMIC_OUTCOME_SCHEMA.search(schema or "")
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -252,6 +269,18 @@ def sql_agent_node(state: AgentState) -> dict:
         if state.get("policy_context"):
             question += "\nمعيار اللائحة: " + state["policy_context"]
         messages = gateway.prompt(question, maximum)
+        if _academic_outcomes_unavailable(question, messages[0]["content"]):
+            return {
+                "sql_query": "", "query_results": [], "rows_truncated": False,
+                "answer": (
+                    "لا أستطيع إعداد تقرير للطلاب الناجحين والراسبين؛ "
+                    "المشاهد المصرح بها لا تتضمن درجات أو نتائج اختبارات. "
+                    "لم أستخدم بيانات الرسوم بديلًا عنها."
+                ),
+                "agent_trace": trace(
+                    "skipped", "لا توجد أعمدة درجات أو نتائج ضمن المشاهد المصرح بها."
+                ),
+            }
         try:
             instructions = effective_instructions(SQL_AGENT_NAME)
             if instructions:
@@ -261,7 +290,7 @@ def sql_agent_node(state: AgentState) -> dict:
         llm = get_llm("sql")
         scene_name = state.get("scene_name") or ""
         for attempt in range(1, MAX_ATTEMPTS + 1):
-            if get_settings().llm_provider.strip().lower() == "mock" and state.get("scene_id"):
+            if active_provider(get_settings()) == "mock":
                 query = gateway.mock_scene_sql(question, maximum)
             else:
                 if attempt > 1:
@@ -278,8 +307,14 @@ def sql_agent_node(state: AgentState) -> dict:
             lines = [f"عدد النتائج: {len(rows)}" if rows else "لم يتم العثور على صفوف مطابقة."]
             for row in rows[:10]:
                 lines.append(" | ".join(f"{k}: {v}" for k, v in row.items()))
+            if any(term in question for term in ("الحرمان", "إجراء الحرمان", "سياسة الحرمان")):
+                lines.append(
+                    "لا تتضمن المشاهد المعتمدة المتاحة تفاصيل إجراء الحرمان من الاختبارات؛ "
+                    "لذلك لم أستنتج إجراءً غير موثق."
+                )
             return {
                 "sql_query": result.preview, "query_results": rows,
+                "report_scope": result.report_scope,
                 "rows_truncated": result.truncated, "answer": "\n".join(lines),
                 "agent_trace": trace(
                     "done",

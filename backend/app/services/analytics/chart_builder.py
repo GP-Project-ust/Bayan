@@ -10,6 +10,7 @@ from decimal import Decimal
 from typing import Any, Mapping, Sequence
 
 from app.schemas.chat import ChartPayload
+from app.services.analytics.semantics import additive, excluded, label as column_label, prioritize
 
 DEFAULT_MAX_POINTS = 50
 _PIE_MAX_SLICES = 8
@@ -47,7 +48,7 @@ def _name(column: str, metadata: Mapping[str, Any] | None) -> str:
             if isinstance(unit, str) and unit.strip():
                 return f"{label.strip()} ({unit.strip()})"
             return label.strip()
-    return column
+    return column_label(column, metadata)
 
 
 def _column_kinds(rows: Sequence[Mapping[str, Any]]) -> tuple[list[str], list[str], list[str]]:
@@ -136,7 +137,7 @@ def _bounded_counts(counts: Mapping[str, int], *, max_points: int) -> list[tuple
 
 def _time_points(
     rows: Sequence[Mapping[str, Any]], *, time_column: str, value_column: str,
-    max_points: int,
+    max_points: int, sum_values: bool = False,
 ) -> tuple[list[str], list[float]]:
     by_date: dict[date, list[float]] = {}
     for row in rows:
@@ -145,12 +146,13 @@ def _time_points(
         if day is not None and value is not None:
             by_date.setdefault(day, []).append(value)
     ordered = sorted(by_date.items())
+    aggregate = math.fsum if sum_values else statistics.fmean
     if len(ordered) < 2:
         return [], []
     if len(ordered) <= max_points:
         return (
             [day.isoformat() for day, _ in ordered],
-            [statistics.fmean(values) for _, values in ordered],
+            [aggregate(values) for _, values in ordered],
         )
 
     # Aggregate contiguous time buckets rather than silently discarding dates.
@@ -165,7 +167,7 @@ def _time_points(
         else:
             label = f"{bucket[0][0].isoformat()} – {bucket[-1][0].isoformat()}"
         labels.append(label)
-        values.append(statistics.fmean(all_values))
+        values.append(aggregate(all_values))
     return labels, values
 
 
@@ -175,6 +177,7 @@ def build_chart(
     column_metadata: Mapping[str, Any] | None = None,
     rows_truncated: bool = False,
     max_points: int = DEFAULT_MAX_POINTS,
+    question: str = "",
 ) -> ChartPayload | None:
     """Return a valid chart spec or ``None`` so the caller can retain table/KPI output.
 
@@ -190,6 +193,8 @@ def build_chart(
         return None
     safe_rows = list(rows)
     numeric, categorical, temporal = _column_kinds(safe_rows)
+    numeric = prioritize([c for c in numeric if not excluded(c, column_metadata)], question, column_metadata)
+    categorical = [c for c in categorical if not excluded(c, column_metadata)]
     if any(
         row.get(column) is not None and _number(row.get(column)) is None
         for row in safe_rows
@@ -205,6 +210,7 @@ def build_chart(
             time_column=time_column,
             value_column=value_column,
             max_points=max_points,
+            sum_values=additive(value_column, metadata),
         )
         if len(labels) >= 2:
             time_name, value_name = _name(time_column, metadata), _name(value_column, metadata)
@@ -231,12 +237,16 @@ def build_chart(
         if groups:
             category_name, measure_name = _name(category, metadata), _name(measure, metadata)
             labels = [label for label, _ in groups]
-            values = [statistics.fmean(group_values) for _, group_values in groups]
+            unique = all(len(group_values) == 1 for _, group_values in groups)
+            is_sum = additive(measure, metadata)
+            aggregate = math.fsum if is_sum else statistics.fmean
+            values = [aggregate(group_values) for _, group_values in groups]
+            measure_title = measure_name if unique else f"{'مجموع' if is_sum else 'متوسط'} {measure_name}"
             return _payload(
                 chart_type="bar",
-                title=f"متوسط {measure_name} حسب {category_name}",
+                title=f"{measure_title} حسب {category_name}",
                 x_label=category_name,
-                y_label=f"متوسط {measure_name}",
+                y_label=measure_title,
                 labels=labels,
                 values=values,
                 series_name=measure_name,

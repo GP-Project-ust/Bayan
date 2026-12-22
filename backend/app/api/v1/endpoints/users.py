@@ -18,7 +18,12 @@ from app.api.v1.endpoints.auth import _get_auth_service, _require_principal
 from app.services.audit.repository import AuditUnavailable
 from app.services.auth.authorization import AuthorizationEngine
 from app.services.auth.member_repository import MemberConflictError, MemberIntegrityError
-from app.services.auth.members import CatalogScopeUnavailable, MemberNotFoundError, MemberService
+from app.services.auth.members import (
+    CatalogScopeUnavailable,
+    MemberNotFoundError,
+    MemberService,
+    MemberValidationError,
+)
 from app.services.auth.repository import AuthSchemaConflictError
 from app.services.auth.schemas import MemberCreate, MemberResponse, MemberUpdate
 from app.services.auth.tenant_scope import TenantContext
@@ -57,7 +62,12 @@ class _PrivateValidationRoute(APIRoute):
                     except AuditUnavailable:
                         raise _error(503, "audit_unavailable", "تعذر تسجيل العملية.") from None
                 raise
-            except RequestValidationError:
+            except RequestValidationError as exc:
+                if any("password" in (error.get("loc") or ()) for error in exc.errors()):
+                    raise _error(
+                        422, "invalid_password",
+                        "كلمة المرور يجب أن تكون بين 8 و128 حرفًا.",
+                    ) from None
                 raise _error(422, "invalid_request", "بيانات الطلب غير صالحة.") from None
 
         return handler
@@ -78,13 +88,18 @@ def _member_errors():
     except MemberNotFoundError:
         raise _error(404, "member_not_found", "العضو غير موجود داخل المؤسسة.") from None
     except MemberConflictError:
-        raise _error(409, "member_conflict", "تعذر إنشاء العضو أو تحديثه.") from None
+        raise _error(
+            409, "member_conflict",
+            "هذا البريد الإلكتروني مسجّل لحساب قائم؛ استخدم بريدًا مختلفًا لإضافة موظف جديد.",
+        ) from None
+    except MemberValidationError as exc:
+        raise _error(422, exc.code, exc.message) from None
     except (
         CatalogScopeUnavailable, MemberIntegrityError, AuthSchemaConflictError, AuditUnavailable,
     ):
         raise _error(503, "member_service_unavailable", "الخدمة غير متاحة مؤقتاً.") from None
     except ValueError:
-        raise _error(422, "invalid_member", "بيانات العضو أو المشاهد غير صالحة.") from None
+        raise _error(422, "invalid_member", "تحقق من بيانات العضو المدخلة.") from None
     except Exception as exc:
         # Do not expose database diagnostics or credential-bearing exceptions.
         from psycopg import Error as DatabaseError

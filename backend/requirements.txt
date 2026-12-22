@@ -33,3 +33,8 @@ httpx>=0.27
 sqlglot>=23.0.0  # تحقق AST لـ SQL — Issue #6 (Waleed)
 # استخراج نص PDF المرفوع في /api/v1/documents (حدود قراءة آمنة مضبوطة)
 pypdf>=5.1,<6
+# تقارير PDF عربية مشكّلة وملفات Excel حقيقية.
+fpdf2>=2.8,<3
+uharfbuzz>=0.40
+fonttools[woff]>=4.50
+openpyxl>=3.1,<4

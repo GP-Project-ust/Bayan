@@ -43,8 +43,8 @@ def test_resolved_scene_reaches_sql_node_through_compiled_graph(monkeypatch, str
 def _principal(
     *,
     tenant_id: str = "tenant-a",
-    allowed_views: tuple[str, ...] = (),
-    role: str = "owner",
+    allowed_views: tuple[str, ...] = ("v_students",),
+    role: str = "viewer",
 ) -> Principal:
     return Principal(
         user_id="user-a",
@@ -145,7 +145,7 @@ def test_scene_resolution_rejects_scene_outside_member_grant():
     assert error.value.code == "scene_access_denied"
 
 
-def test_chat_scene_validation_returns_resolved_scene(monkeypatch):
+def test_chat_scene_validation_is_optional_and_checks_explicit_scene(monkeypatch):
     expected = {"id": "v_students", "name_ar": "ملف الطلاب", "table_names": ["students"]}
     monkeypatch.setattr(
         "app.api.v1.endpoints.chat.resolve_scene_for_principal",

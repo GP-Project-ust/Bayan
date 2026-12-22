@@ -7,9 +7,11 @@ from dataclasses import asdict
 from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+from app.api.v1.endpoints.auth import _get_auth_service
 from app.core.config import get_settings
+from app.services.auth.passwords import validate_password_policy
 from app.services.onboarding.connectors import ConnectorSecurityError, DataSourceConnectionError
 from app.services.onboarding.governance import (
     CATALOG_READ_PERMISSION,
@@ -75,6 +77,10 @@ class CreateOrganizationReq(_Req):
     country: str = Field(default="YE", max_length=16)
     owner_name: str = Field(default="", max_length=120)
     owner_email: str = Field(default="", max_length=160)
+    initial_admin_name: str = Field(default="", max_length=200)
+    initial_admin_email: str = Field(min_length=3, max_length=160)
+    initial_admin_password: Optional[SecretStr] = Field(default=None, min_length=8, max_length=128)
+    reuse_existing_admin: bool = False
     goals: str = Field(default="", max_length=1200)
     operator_name: str = Field(default="مشغل التهيئة", min_length=2, max_length=MAX_ACTOR_LEN)
     initial_source: Optional[SourceInput] = None
@@ -92,6 +98,7 @@ class TestSourceReq(_Req):
 class DiscoveryStartReq(_Req):
     operator_name: str = Field(default="مشغل التهيئة", min_length=2, max_length=MAX_ACTOR_LEN)
     passwords: Dict[str, str] = Field(default_factory=dict)
+    source_ids: Optional[List[str]] = Field(default=None, max_length=50)
     generate_ai_proposals: bool = False
     approve_external_ai: bool = False
 
@@ -159,6 +166,7 @@ class ActivateReq(_Req):
 class MonitorReq(_Req):
     operator_name: str = Field(default="مشغل التهيئة", min_length=2, max_length=MAX_ACTOR_LEN)
     passwords: Dict[str, str] = Field(default_factory=dict)
+    source_ids: List[str] = Field(default_factory=list, max_length=100)
 
 
 class SchemaChangeDecisionReq(_Req):
@@ -237,6 +245,33 @@ def authorize_onboarding_request(
 ) -> None:
     """فرض صلاحية الخادم وعضوية المستأجر على كل مسارات onboarding."""
     path = request.url.path.rstrip("/")
+    # Platform governance sees operational summaries, never institution content.
+    # Check this before loading an organization to avoid existence disclosure.
+    technical = principal.roles & {"platform_admin", "onboarding_operator"}
+    if technical:
+        overview = (
+            request.method == "GET" and path in {
+                "/api/v1/onboarding/readiness", "/api/v1/onboarding/organizations",
+            }
+        )
+        provision = (
+            request.method == "POST" and path == "/api/v1/onboarding/organizations"
+            and principal.roles == frozenset({"platform_admin"})
+        )
+        platform_roles = (
+            frozenset({"platform_admin"}),
+            frozenset({"onboarding_operator"}),
+        )
+        if principal.roles not in platform_roles or not (overview or provision):
+            raise HTTPException(status_code=403, detail={
+                "code": "institution_scope_required",
+                "message": "إدارة المنصة لا تمنح الوصول إلى محتوى المؤسسات أو مصادرها.",
+            })
+        return
+    if request.method == "POST" and path == "/api/v1/onboarding/organizations":
+        raise HTTPException(status_code=403, detail={
+            "code": "platform_role_required", "message": "إنشاء المؤسسات متاح لمدير المنصة فقط.",
+        })
     if request.method == "GET" and (
         path.endswith("/catalog") or path.endswith("/semantic-search")
     ):
@@ -347,7 +382,10 @@ def list_organizations(
         lambda: [
             organization
             for organization in service.list_organizations(include_archived=include_archived)
-            if organization.get("tenant_id") == principal.tenant_id
+            if principal.roles in (
+                frozenset({"platform_admin"}), frozenset({"onboarding_operator"}),
+            )
+            or organization.get("tenant_id") == principal.tenant_id
         ]
     )
 
@@ -356,15 +394,103 @@ def list_organizations(
 def create_organization(request: Request, req: CreateOrganizationReq) -> Dict[str, Any]:
     service, _, _ = _get_workflow_runtime(request)
     principal = _request_principal(request)
-    if req.tenant_id and req.tenant_id != principal.tenant_id:
+    if req.initial_source is not None:
         raise HTTPException(
             status_code=403,
-            detail={"code": "tenant_access_denied", "message": "لا تملك عضوية المستأجر المطلوب."},
+            detail={
+                "code": "institution_scope_required",
+                "message": "تُضاف المصادر بواسطة مسؤول المؤسسة فقط.",
+            },
         )
+    # A new institution has its own namespace. Never attach it to the platform tenant.
+    if req.tenant_id == principal.tenant_id:
+        raise HTTPException(status_code=422, detail={
+            "code": "invalid_tenant", "message": "اختر نطاق المؤسسة وليس نطاق منصة التشغيل.",
+        })
+    auth_service = _get_auth_service(request)
+    admin_email = req.initial_admin_email.strip().lower()
+    existing_admin = auth_service.account_summary(admin_email)
+    admin_password = (
+        req.initial_admin_password.get_secret_value()
+        if req.initial_admin_password is not None else ""
+    )
+    if req.reuse_existing_admin:
+        if (
+            existing_admin is None
+            or not existing_admin["is_active"]
+            or existing_admin["tenant_id"] != req.tenant_id
+            or existing_admin["roles"] != ["admin"]
+        ):
+            raise HTTPException(status_code=409, detail={
+                "code": "existing_admin_scope_mismatch",
+                "message": "الحساب غير نشط أو ليس مسؤولًا في نطاق المؤسسة المحدد.",
+            })
+        admin_name = existing_admin["display_name"]
+    else:
+        if existing_admin is not None:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "account_exists",
+                    "message": "البريد مستخدم لحساب قائم؛ اختر استخدام المسؤول الموجود في نطاقه.",
+                },
+            )
+        if not req.initial_admin_name.strip() or not admin_password:
+            raise HTTPException(status_code=422, detail={
+                "code": "initial_admin_required",
+                "message": "أدخل اسم مسؤول التقنية وكلمة مروره الأولية.",
+            })
+        try:
+            validate_password_policy(admin_password)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail={
+                "code": "weak_password", "message": str(exc),
+            }) from exc
+        admin_name = req.initial_admin_name.strip()
+    existing_tenants = {
+        str(item.get("tenant_id") or item.get("id"))
+        for item in service.list_organizations(include_archived=True)
+    }
+    if req.tenant_id and req.tenant_id in existing_tenants:
+        raise HTTPException(status_code=409, detail={
+            "code": "tenant_exists", "message": "نطاق المؤسسة مستخدم بالفعل.",
+        })
+
     payload = req.model_dump(by_alias=True, exclude_none=True)
-    payload["tenant_id"] = principal.tenant_id
+    payload.pop("initial_admin_name", None)
+    payload.pop("initial_admin_email", None)
+    payload.pop("initial_admin_password", None)
+    payload.pop("reuse_existing_admin", None)
     payload["operator_name"] = principal.audit_actor
-    return _exec(lambda: service.create_organization(payload))
+    created = _exec(lambda: service.create_organization(payload))
+    if req.reuse_existing_admin:
+        admin = existing_admin
+    else:
+        try:
+            admin = auth_service.provision_institution_admin(
+                tenant_id=str(created.get("tenant_id") or created["id"]),
+                email=admin_email,
+                display_name=admin_name,
+                password=admin_password,
+            )
+        except ValueError as exc:
+            # The remaining expected failure is a concurrent account creation.
+            raise HTTPException(status_code=409, detail={
+                "code": "admin_provisioning_conflict",
+                "message": "تعذّر إنشاء حساب مسؤول التقنية. راجع البريد وأعد المحاولة.",
+            }) from exc
+    # Do not return the institution's source/catalog/intake detail to platform actors.
+    summary = next(item for item in service.list_organizations() if item["id"] == created["id"])
+    return {
+        "organization": summary,
+        "initial_admin": {
+            "user_id": admin["user_id"],
+            "email": admin["email"],
+            "display_name": admin["display_name"],
+            "role_label": "مسؤول تقنية المعلومات",
+            "reused_existing": req.reuse_existing_admin,
+        },
+    }
 
 
 @router.get("/organizations/{organization_id}")
@@ -468,6 +594,7 @@ def start_discovery(
                 organization_id,
                 operator_name=_request_principal(request).audit_actor,
                 passwords=req.passwords,
+                source_ids=req.source_ids,
                 generate_ai_proposals=req.generate_ai_proposals,
                 approve_external_ai=req.approve_external_ai,
             ),
@@ -963,6 +1090,7 @@ def monitor_org(
                 organization_id,
                 operator_name=_request_principal(request).audit_actor,
                 passwords=req.passwords,
+                source_ids=req.source_ids,
             ),
         )[1]
     )
@@ -984,6 +1112,7 @@ def start_async_monitor_org(
                 organization_id,
                 operator_name=_request_principal(request).audit_actor,
                 passwords=req.passwords,
+                source_ids=req.source_ids,
             ),
         )[1]
     )

@@ -7,7 +7,8 @@ The repository revalidates the authenticated session inside its transaction.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from app.services.auth.authorization import AuthorizationEngine
 from app.services.auth.member_repository import MemberRecord, TenantMemberRepository
@@ -29,12 +30,103 @@ class CatalogScopeUnavailable(RuntimeError):
     """The authoritative grant catalog cannot be checked safely."""
 
 
+class MemberValidationError(ValueError):
+    """A safe, public validation failure that never embeds request values."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
 _ELIGIBLE_CLASSIFICATIONS = frozenset({"public", "masked", "restricted"})
 
 
-def validate_catalog_grants(tenant_id: str, views: tuple[str, ...]) -> None:
-    """Require exact, unambiguous view names from this tenant's active catalog.
+def _load_tenant_onboarding_organizations(tenant_id: str) -> list[Mapping[str, Any]]:
+    """Read this tenant's onboarding organizations for grant validation only.
 
+    PostgreSQL is queried read-only without creating or altering schema. Other
+    configured state backends are read through the regular state repository.
+    """
+    import os
+
+    from app.core.config import get_settings
+
+    cfg = get_settings()
+    env_mode = os.getenv("BAYAN_ENV", "development").strip().lower()
+    configured = os.getenv("BAYAN_ONBOARDING_STATE_BACKEND", "").strip().lower()
+    backend = (
+        "postgres"
+        if env_mode == "production" or configured == "postgres"
+        else configured or "memory"
+    )
+    if backend == "postgres":
+        import json
+
+        import psycopg
+        from psycopg.errors import UndefinedTable
+
+        try:
+            with psycopg.connect(cfg.database_url, connect_timeout=5) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT payload_json FROM onboarding_organizations "
+                        "WHERE tenant_id = %s",
+                        (tenant_id,),
+                    )
+                    rows = cur.fetchall()
+        except UndefinedTable:
+            return []
+        organizations: list[Mapping[str, Any]] = []
+        for (payload,) in rows:
+            if isinstance(payload, str):
+                payload = json.loads(payload)
+            if isinstance(payload, Mapping):
+                organizations.append(payload)
+        return organizations
+
+    from app.services.onboarding.persistence import create_state_repository
+
+    snapshot = create_state_repository(
+        backend=backend, database_url=cfg.database_url,
+    ).load_snapshot()
+    if snapshot is None:
+        return []
+    stored = snapshot.state.get("organizations") or {}
+    if not isinstance(stored, dict):
+        return []
+    return [
+        organization
+        for org_id, organization in stored.items()
+        if isinstance(organization, Mapping)
+        and str(organization.get("tenant_id") or organization.get("id") or org_id) == tenant_id
+    ]
+
+
+def _approved_onboarding_view_counts(tenant_id: str) -> Counter[str]:
+    """Count approved, eligible scenes in this tenant's onboarding state."""
+    from app.services.scenes import list_organization_scenes
+
+    counts: Counter[str] = Counter()
+    for organization in _load_tenant_onboarding_organizations(tenant_id):
+        for scene in list_organization_scenes(organization):
+            name = str(scene.get("id") or "").strip()
+            classification = str(scene.get("classification") or "").strip().lower()
+            if (
+                scene.get("approved") is True
+                and name
+                and classification in _ELIGIBLE_CLASSIFICATIONS
+            ):
+                counts[name] += 1
+    return counts
+
+
+def validate_catalog_grants(tenant_id: str, views: tuple[str, ...]) -> None:
+    """Require exact, unambiguous view names from this tenant's catalog.
+
+    In live catalog modes, an approved onboarding scene for the same tenant is
+    authoritative before activation/indexing; query-time enforcement still
+    requires the indexed tenant catalog. Duplicate or foreign names never pass.
     The general SQL catalog intentionally falls back to demo views on errors.
     Never use that fallback to authorize grants for an institutional tenant.
     A static demo catalog is usable only in explicitly configured demo mode.
@@ -53,14 +145,20 @@ def validate_catalog_grants(tenant_id: str, views: tuple[str, ...]) -> None:
             from app.agents.sql_catalog import get_catalog
 
             names = Counter(entry.view for entry in get_catalog(tenant_id=tenant_id))
+            approved: Counter[str] = Counter()
         elif source in {"auto", "semantic_v2"}:
+            from psycopg.errors import UndefinedTable
+
             from app.services.onboarding.indexing import PgVectorSemanticRepository
 
-            entries = PgVectorSemanticRepository().list_active_views(
-                tenant_id=tenant_id,
-                allowed_views=views,
-                allowed_classifications=tuple(sorted(_ELIGIBLE_CLASSIFICATIONS)),
-            )
+            try:
+                entries = PgVectorSemanticRepository().list_active_views(
+                    tenant_id=tenant_id,
+                    allowed_views=views,
+                    allowed_classifications=tuple(sorted(_ELIGIBLE_CLASSIFICATIONS)),
+                )
+            except UndefinedTable:
+                entries = []
             names = Counter(
                 entry.technical_name for entry in entries
                 if entry.tenant_id == tenant_id
@@ -68,14 +166,27 @@ def validate_catalog_grants(tenant_id: str, views: tuple[str, ...]) -> None:
                 and entry.indexing_state == "indexed"
                 and entry.classification.lower() in _ELIGIBLE_CLASSIFICATIONS
             )
+            approved = _approved_onboarding_view_counts(tenant_id)
         else:
             raise CatalogScopeUnavailable("Unknown catalog configuration")
     except CatalogScopeUnavailable:
         raise
     except Exception as exc:
         raise CatalogScopeUnavailable("Authoritative catalog unavailable") from exc
-    if any(names[view] != 1 for view in views):
-        raise ValueError("One or more view grants are unavailable or ambiguous")
+    if source == "static_v1":
+        invalid = any(names[view] != 1 for view in views)
+    else:
+        invalid = any(
+            names[view] > 1
+            or approved[view] > 1
+            or (names[view] == 0 and approved[view] == 0)
+            for view in views
+        )
+    if invalid:
+        raise MemberValidationError(
+            "invalid_scene_grant",
+            "أحد المشاهد المختارة غير معتمد أو غير متاح لهذه المؤسسة.",
+        )
 
 
 class MemberService:
@@ -105,7 +216,10 @@ class MemberService:
     ) -> MemberRecord:
         context = self._context(principal)
         self._engine.require_role_assignment(context, role)
-        validate_password_policy(password)
+        try:
+            validate_password_policy(password)
+        except ValueError as exc:
+            raise MemberValidationError("invalid_password", str(exc)) from exc
         return self._members.create_member(
             context, email=email, display_name=display_name.strip(),
             password_hash=hash_password(password), role=role, allowed_views=allowed_views,

@@ -44,3 +44,22 @@ def test_unknown_provider_rejected(monkeypatch):
     finally:
         monkeypatch.delenv("LLM_PROVIDER", raising=False)
         get_settings.cache_clear()  # إعادة الافتراضي لبقية الاختبارات
+
+
+def test_cloud_provider_without_key_falls_back_to_mock(monkeypatch):
+    """بعد إعادة التشغيل يفقد المفتاح من الذاكرة؛ لا نُفشل الطلبات بل نرتدّ للحتمي."""
+    from app.llm.provider import active_provider
+    from app.services.ai_settings.runtime import RuntimeAIConfig, use_ai_config
+
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    config = RuntimeAIConfig(
+        provider="gemini", llm_model="gemini-2.5-flash",
+        embedding_model="", embedding_dimensions=1024, api_key="",
+    )
+    with use_ai_config(config):
+        assert active_provider(get_settings()) == "mock"
+        model = get_llm("sql")
+        assert isinstance(model, MockChatModel)
+        assert model.role == "sql"

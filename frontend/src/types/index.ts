@@ -69,6 +69,8 @@ export interface OutlierItem {
  */
 export interface AnalysisPayload {
   summary?: string;
+  metric_labels?: Record<string, string>;
+  partial?: boolean;
   metrics?: Record<string, number | string>;
   outliers?: OutlierItem[];
   trend?: string | null;
@@ -93,6 +95,58 @@ export interface ChartPayload {
 
 /** صيغ ملفات التقارير الرسمية المعتمدة */
 export type ReportFormat = "docx" | "pdf" | "xlsx" | "csv";
+
+/** مؤشر رئيسي داخل التقرير المهيكل — متطابق مع backend/app/schemas/chat.py */
+export interface ReportMetric {
+  key: string;
+  label: string;
+  value: number | string;
+  formatted?: string;
+}
+
+/** جدول تفصيلي داخل التقرير المهيكل */
+export interface ReportTable {
+  title?: string;
+  columns: string[];
+  column_labels?: string[];
+  rows: unknown[][];
+  truncated?: boolean;
+}
+
+/** قسم منطقي من أقسام التقرير */
+export interface ReportSection {
+  id: string;
+  title: string;
+  kind: string;
+  text?: string;
+}
+
+/** مصدر بيانات أو مرجع لائحي معروض في التقرير */
+export interface ReportSource {
+  kind: string;
+  name: string;
+  detail?: string;
+}
+
+/** عقد التقرير المهيكل المعروض في الواجهة العربية — متطابق مع ReportDocument */
+export interface ReportDocument {
+  report_id?: string | null;
+  title: string;
+  description?: string;
+  language?: string;
+  direction?: "rtl" | "ltr";
+  status?: "ready" | "partial" | "failed";
+  generated_at: string;
+  period?: string | null;
+  summary?: string;
+  metrics?: ReportMetric[];
+  charts?: ChartPayload[];
+  tables?: ReportTable[];
+  sections?: ReportSection[];
+  conclusions?: string[];
+  sources?: ReportSource[];
+  limitations?: string[];
+}
 
 /**
  * ملف تقرير رسمي جاهز للتنزيل ينتجه وكيل التقارير (ReportArtifact — Sprint 3 / UC-03, FR-24)
@@ -196,6 +250,7 @@ export interface AgentEndPayload {
  */
 export interface FinalPayload {
   conversation_id: string;
+  report_error?: string | null;
   answer: string;
   route: string;
   agents: string[];
@@ -204,6 +259,8 @@ export interface FinalPayload {
   analysis?: AnalysisPayload | null;
   chart?: ChartPayload | null;
   report?: ReportArtifact | null;
+  reports?: ReportArtifact[];
+  report_document?: ReportDocument | null;
   scene_id?: string | null;
   scene_name?: string | null;
   scene_tables?: string[];
@@ -223,6 +280,7 @@ export interface ErrorPayload {
  */
 export interface ChatResponse {
   conversation_id: string;
+  report_error?: string | null;
   question: string;
   answer: string;
   route: string;
@@ -232,6 +290,8 @@ export interface ChatResponse {
   analysis?: AnalysisPayload | null;
   chart?: ChartPayload | null;
   report?: ReportArtifact | null;
+  reports?: ReportArtifact[];
+  report_document?: ReportDocument | null;
 }
 
 /**
@@ -258,6 +318,9 @@ export interface ChatMessage {
   analysis?: AnalysisPayload | null;
   chart?: ChartPayload | null;
   report?: ReportArtifact | null;
+  reports?: ReportArtifact[];
+  reportDocument?: ReportDocument | null;
+  reportError?: string | null;
   agentTrace?: AgentTraceEntry[];
   route?: string;
   agents?: string[];

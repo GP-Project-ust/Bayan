@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     app_name: str = "بيان — Bayan API"
     version: str = "2.3.0"
     api_prefix: str = "/api/v1"
-    cors_origins: str = "http://localhost:3000"
+    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
     # ---------- قاعدة بيانات المنصة (محادثات + ذاكرة + فهرس متجهات + تدقيق) ----------
     # PostgreSQL وحيد مع امتداد pgvector (ADR-008): الحالة المرجعية للمستندات

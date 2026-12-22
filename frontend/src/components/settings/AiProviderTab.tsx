@@ -190,7 +190,7 @@ export function AiProviderView({
   const needsApiKey = draft?.llm_provider === "gemini" || draft?.llm_provider === "openai";
   const providerChanged = Boolean(view && draft && draft.llm_provider !== view.llm_provider);
   const keyInputVisible = Boolean(
-    tenantMode && needsApiKey && (
+    needsApiKey && (
       showKeyInput || !view?.api_key_configured || providerChanged
     )
   );
@@ -489,20 +489,20 @@ export function AiProviderView({
               </div>
             )}
 
-            {tenantMode && (
+            {needsApiKey && (
               <div
                 className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 md:col-span-2"
                 aria-label="حالة مفتاح API"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <div className="text-xs font-semibold text-[#0A2342]">مفتاح API الخاص بالمؤسسة</div>
+                    <div className="text-xs font-semibold text-[#0A2342]">
+                      {tenantMode ? "مفتاح API الخاص بالمؤسسة" : "مفتاح API للمنصة"}
+                    </div>
                     <div className="mt-1 text-xs text-slate-600">
-                      {needsApiKey
-                        ? view.api_key_configured && !providerChanged
-                          ? "المفتاح المضبوط محفوظ في ذاكرة خدمة API ولا تُعرض قيمته."
-                          : "أدخل مفتاح المزوّد المختار؛ لن يُعاد إلى المتصفح أو يُكتب في السجلات."
-                        : "هذا المزوّد لا يحتاج إلى مفتاح API."}
+                      {view.api_key_configured && !providerChanged
+                        ? "المفتاح المضبوط محفوظ في ذاكرة خدمة API ولا تُعرض قيمته."
+                        : "أدخل مفتاح المزوّد المختار؛ لن يُعاد إلى المتصفح أو يُكتب في السجلات."}
                     </div>
                   </div>
                   <span
@@ -671,9 +671,11 @@ export function AiProviderView({
             <span>
               {tenantMode
                 ? "مفتاح API لا يُحفظ في قاعدة البيانات ولا يُعاد إلى الواجهة؛ يبقى في ذاكرة خدمة API."
-                : effectiveGeminiOnly
-                  ? "مفتاح Gemini لا يُحفظ في قاعدة البيانات؛ يبقى في ذاكرة خدمة API حتى إعادة تشغيلها."
-                  : "المفاتيح السحابية تُدار من بيئة التشغيل حصراً (.env) ولا تُدخل من هنا"}
+                : needsApiKey
+                  ? "مفتاح API لا يُحفظ في قاعدة البيانات ولا يُعاد إلى الواجهة؛ يبقى في ذاكرة خدمة API."
+                  : effectiveGeminiOnly
+                    ? "مفتاح Gemini لا يُحفظ في قاعدة البيانات؛ يبقى في ذاكرة خدمة API حتى إعادة تشغيلها."
+                    : "المفاتيح السحابية تُدار من بيئة التشغيل حصراً (.env) ولا تُدخل من هنا"}
             </span>
           </p>
 
@@ -758,8 +760,13 @@ export function AiProviderView({
   );
 }
 
-export function AiProviderTab({ className = "" }: { className?: string }) {
-  const tenantMode = true;
+export function AiProviderTab({
+  className = "",
+  tenantMode = false,
+}: {
+  className?: string;
+  tenantMode?: boolean;
+}) {
   const [view, setView] = useState<AISettingsView | null>(null);
   const [draft, setDraft] = useState<AiSettingsDraft | null>(null);
   const [apiKey, setApiKey] = useState("");
@@ -801,7 +808,7 @@ export function AiProviderTab({ className = "" }: { className?: string }) {
       const message = error instanceof Error ? error.message : "تعذر تحميل إعدادات المزوّد.";
       setView(null); setDraft(null); setLoadState("error"); setLoadError(message); return false;
     }
-  }, []);
+  }, [tenantMode]);
 
   useEffect(() => {
     mounted.current = true;
@@ -827,9 +834,9 @@ export function AiProviderTab({ className = "" }: { className?: string }) {
     setSaving(true); setNotice(null);
     try {
       let updated: AISettingsView;
+      const changes = collectChangedFields(view, draft);
+      const trimmedKey = apiKey.trim();
       if (tenantMode) {
-        const changes = collectChangedFields(view, draft);
-        const trimmedKey = apiKey.trim();
         if (!Object.keys(changes).length && !trimmedKey) {
           setNotice({ tone: "info", message: "لا توجد تغييرات للحفظ." });
           return;
@@ -838,23 +845,35 @@ export function AiProviderTab({ className = "" }: { className?: string }) {
           ...changes,
           ...(trimmedKey ? { api_key: trimmedKey } : {}),
         });
-        setApiKey("");
-        setShowKeyInput(false);
-      } else {
+      } else if (draft.llm_provider === "gemini") {
+        if (!Object.keys(changes).length && !trimmedKey) {
+          setNotice({ tone: "info", message: "لا توجد تغييرات للحفظ." });
+          return;
+        }
         updated = await aiSettingsApi.configureGemini({
-          api_key: apiKey.trim() || undefined,
+          api_key: trimmedKey || undefined,
           llm_model: draft.llm_model.trim(),
           embedding_model: draft.embedding_model.trim(),
           embedding_dimensions: Number.parseInt(draft.embedding_dimensions, 10),
         });
+      } else {
+        if (!Object.keys(changes).length) {
+          setNotice({ tone: "info", message: "لا توجد تغييرات للحفظ." });
+          return;
+        }
+        updated = await aiSettingsApi.updateSettings(changes);
       }
+      setApiKey("");
+      setShowKeyInput(false);
       if (!mounted.current) return;
       setView(updated);
       setDraft(createDraftFromView(updated));
       setTestResult(null);
       setNotice({
         tone: "success",
-        message: "تم حفظ الإعدادات وتأكيدها من الخادم لهذه المؤسسة.",
+        message: tenantMode
+          ? "تم حفظ الإعدادات وتأكيدها من الخادم لهذه المؤسسة."
+          : "تم حفظ إعدادات المنصة وتأكيدها من الخادم، وتُستخدم في المحادثات.",
       });
     } catch (error) {
       if (mounted.current) {

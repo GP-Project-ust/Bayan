@@ -104,6 +104,32 @@ def _output_fields(row: SemanticEntry, tier: SecurityTier) -> tuple[OutputField,
     return tuple(fields)
 
 
+def _is_public_aggregate(row: SemanticEntry, policy: ResourcePolicy) -> bool:
+    """Allow approved, de-identified public rollups through protected lineage.
+
+    Directly identifying columns remain protected by ``classify_entry_fields``;
+    this only avoids tainting every count/measure in an approved aggregate view
+    because one of its upstream tables contains personal data.
+    """
+    if policy.resource_type != "view" or policy.tier is not SecurityTier.PUBLIC:
+        return False
+    try:
+        columns = row.metadata_payload["columns"]
+        assessments = classify_entry_fields(row)
+    except (KeyError, TypeError, ValueError):
+        return False
+    if len(columns) != len(assessments) or not columns:
+        return False
+    if any(assessment.kind is not FieldKind.UNCLASSIFIED for assessment in assessments):
+        return False
+    return any(
+        str(column.get("semantic_type") or "").strip().lower()
+        in {"measure_additive", "measure_count", "measure_ratio"}
+        for column in columns
+        if isinstance(column, dict)
+    )
+
+
 def guarded_catalog(
     context: TenantContext, *, source_id: str, repository: SemanticIndexRepository,
     engine: SecurityPolicyEngine, masking: bool,
@@ -167,7 +193,10 @@ def guarded_catalog(
                 continue
             # Discovery reports relation dependencies, not column lineage. A renamed
             # upstream protected value therefore taints the entire downstream output.
-            if not protected.isdisjoint(policy.dependencies):
+            if (
+                not protected.isdisjoint(policy.dependencies)
+                and not _is_public_aggregate(candidates[name][0], policy)
+            ):
                 fields[name] = tuple(OutputField(f.name, FieldKind.SENSITIVE) for f in fields[name])
             if any(f.kind is not FieldKind.UNCLASSIFIED for f in fields[name]):
                 if not masking and policy.resource_type == "view":

@@ -5,6 +5,7 @@ import { Pencil, Plus, RefreshCw, X } from "lucide-react";
 import type { AuthPrincipal } from "@/lib/auth";
 import { canEdit, pageSize, request, roles, viewNames, type Member, type Role } from "@/lib/institution/admin";
 import { Pager } from "./Pager";
+import { onboardingApi } from "@/lib/onboarding-api";
 
 type Props = {user: AuthPrincipal; report: (e: unknown) => string};
 export function MemberPanel({user, report}: Props) {
@@ -37,7 +38,7 @@ export function MemberPanel({user, report}: Props) {
         <tbody>{members.slice(0,pageSize).map(m => <tr key={m.membership_id}>
           <td><b dir="auto">{m.display_name}</b>{m.user_id === user.user_id && <small className="in-self">أنت</small>}<span className="in-sub" dir="ltr">{m.email}</span></td>
           <td>{m.role ? roles[m.role] : "دور تقني"}</td>
-          <td>{m.role === "owner" || m.role === "admin" ? "بحسب سياسة المؤسسة" : m.allowed_views.length ? <span dir="ltr">{m.allowed_views.join(", ")}</span> : "دون مشاهد"}</td>
+          <td>{m.role === "owner" || m.role === "admin" ? "إدارة فقط — دون صلاحية محادثة" : m.allowed_views.length ? <span dir="ltr">{m.allowed_views.join(", ")}</span> : "دون مشاهد"}</td>
           <td><span className={"in-badge " + (m.is_active ? "is-ok" : "")}>{m.is_active ? "نشط" : "معطّل"}</span></td>
           <td>{canEdit(user,m) && <button className="in-link" aria-label={"تعديل " + m.display_name} onClick={() => {setNotice("");setEditor(m);}}><Pencil size={14}/>تعديل</button>}</td>
         </tr>)}</tbody></table></div> : <div className="in-message">لا توجد عضويات في هذه الصفحة.</div>)}
@@ -56,8 +57,28 @@ function MemberEditor({user, report, member, close, saved}: Props & {
   const [active, setActive] = useState(member?.membership_active ?? true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [sceneOptions, setSceneOptions] = useState<{id: string; name_ar: string}[]>([]);
+  const [sceneError, setSceneError] = useState("");
+  const [loadingScenes, setLoadingScenes] = useState(true);
   const locked = useRef(false);
   const allowed = role === "analyst" || role === "viewer";
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadScenes() {
+      try {
+        const organizations = await onboardingApi.listOrganizations();
+        const lists = await Promise.all(organizations.map(async org => {
+          const result = await request(`/onboarding/organizations/${encodeURIComponent(org.id)}/scenes`, {signal: controller.signal});
+          return result.json() as Promise<{id: string; name_ar: string; approved: boolean}[]>;
+        }));
+        if (!controller.signal.aborted) setSceneOptions(Array.from(new Map(lists.flat()
+          .filter(scene => scene.approved).map(scene => [scene.id, scene])).values()));
+      } catch (e) { if (!controller.signal.aborted) setSceneError(report(e)); }
+      finally { if (!controller.signal.aborted) setLoadingScenes(false); }
+    }
+    void loadScenes();
+    return () => controller.abort();
+  }, [report]);
   useEffect(() => {
     const node = dialog.current!;
     node.showModal();
@@ -98,15 +119,32 @@ function MemberEditor({user, report, member, close, saved}: Props & {
       <div className="in-form"><fieldset disabled={busy}>
       {member ? <div className="in-person"><b>{member.display_name}</b><span dir="ltr">{member.email}</span></div> : <>
         <label>اسم الموظف<input name="name" autoComplete="off" maxLength={200} required/></label>
-        <label>البريد الإلكتروني<input name="email" dir="ltr" type="email" autoComplete="off" maxLength={160} required/></label>
+        <label>البريد الإلكتروني<input name="email" dir="ltr" type="email" autoComplete="off" maxLength={160} required
+          aria-describedby="member-email-help"/></label>
+        <small id="member-email-help">بريد جديد غير مسجّل في بيان؛ لا يتم ربط الحسابات القائمة تلقائيًا.</small>
         <label>كلمة المرور<input name="password" dir="ltr" type="password" autoComplete="new-password" required
           minLength={8} maxLength={128} aria-describedby="password-help"/></label>
         <small id="password-help">من 8 إلى 128 حرفًا، وتتضمن حرفًا ورقمًا.</small></>}
       <label>دور الموظف<select value={role} onChange={e => setRole(e.target.value as Role)}>
         {(Object.keys(roles) as Role[]).filter(r => r !== "owner" || user.roles.includes("owner")).map(r => <option key={r} value={r}>{roles[r]}</option>)}
       </select></label>
-      {allowed && <label>المشاهد المسموحة<textarea value={views} onChange={e=>setViews(e.target.value)} rows={2}
-        placeholder="v_student_profile" dir="ltr"/><small>اكتب اسم كل مشهد معتمد في سطر. اتركه فارغًا لحجب استعلامات البيانات.</small></label>}
+      {allowed && <div>
+        <p className="font-semibold">المشاهد المسموحة</p>
+        <small>اختر المشاهد المعتمدة فقط. عدم اختيار أي مشهد يمنع الاستعلام عن البيانات.</small>
+        {loadingScenes && <p role="status">جارٍ تحميل مشاهد المؤسسة…</p>}
+        {sceneError && <p role="alert" className="in-error">{sceneError} — لم تُغيّر المنح الحالية.</p>}
+        {!loadingScenes && !sceneError && sceneOptions.length === 0 && <p className="in-message">لا توجد مشاهد معتمدة. اعتمد المشاهد من إدارة مصادر المؤسسة أولًا.</p>}
+        {sceneOptions.map(scene => <label key={scene.id} className="in-check">
+          <input type="checkbox" checked={viewNames(views).includes(scene.id)} onChange={e => {
+            const selected = viewNames(views);
+            setViews((e.target.checked ? [...selected, scene.id] : selected.filter(id => id !== scene.id)).join("\n"));
+          }}/><span>{scene.name_ar} <small dir="ltr">{scene.id}</small></span>
+        </label>)}
+        {viewNames(views).filter(id => !sceneOptions.some(scene => scene.id === id)).map(id => <label key={id} className="in-check">
+          <input type="checkbox" checked onChange={() => setViews(viewNames(views).filter(value => value !== id).join("\n"))}/>
+          <span dir="ltr">{id}</span><small>منحة حالية — أزلها لسحبها</small>
+        </label>)}
+      </div>}
       {member && <label className="in-check"><input type="checkbox" checked={active} onChange={e=>setActive(e.target.checked)}/>تفعيل العضوية</label>}
       {member && !member.account_active && <small>الحساب الأساسي معطّل. تفعيل العضوية وحده لا يتيح تسجيل الدخول.</small>}
       {member && <small>تغيير الدور أو المشاهد أو حالة العضوية ينهي جلسات الموظف الحالية.</small>}

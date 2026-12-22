@@ -78,6 +78,10 @@ class AuthRepository(Protocol):
         self, *, email: str, password_hash: str, display_name: str, tenant_id: str
     ) -> dict[str, Any]: ...
 
+    def create_institution_admin(
+        self, *, email: str, password_hash: str, display_name: str, tenant_id: str
+    ) -> dict[str, Any]: ...
+
     def update_password(self, user_id: str, password_hash: str) -> None: ...
 
     def create_session(
@@ -415,6 +419,52 @@ class PostgresAuthRepository:
             "roles": ["platform_admin"],
         }
 
+    def create_institution_admin(
+        self, *, email: str, password_hash: str, display_name: str, tenant_id: str
+    ) -> dict[str, Any]:
+        """Provision the first scoped IT administrator; never reuse an account."""
+        email = email.strip().lower() if isinstance(email, str) else ""
+        display_name = display_name.strip() if isinstance(display_name, str) else ""
+        if (
+            not _valid_identity_id(tenant_id)
+            or not email or email.count("@") != 1 or any(c.isspace() for c in email)
+            or not display_name or not password_hash
+        ):
+            raise ValueError("Invalid institutional administrator")
+        self.ensure_schema()
+        user_id = f"usr_{uuid.uuid4().hex}"
+        membership_id = f"mem_{uuid.uuid4().hex}"
+        try:
+            from psycopg.errors import UniqueViolation
+            from psycopg.types.json import Jsonb
+
+            with self._connect() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO bay_users (user_id, email, display_name, password_hash) "
+                    "VALUES (%s, %s, %s, %s)",
+                    (user_id, email, display_name, password_hash),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO bay_memberships
+                        (membership_id, user_id, tenant_id, roles, allowed_views)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
+                    (membership_id, user_id, tenant_id, Jsonb(["admin"]), Jsonb([])),
+                )
+                conn.commit()
+        except UniqueViolation as exc:
+            raise ValueError("Account cannot be created") from exc
+        return {
+            "user_id": user_id,
+            "membership_id": membership_id,
+            "email": email,
+            "display_name": display_name,
+            "tenant_id": tenant_id,
+            "roles": ["admin"],
+            "allowed_views": [],
+        }
+
     def update_password(self, user_id: str, password_hash: str) -> None:
         self.ensure_schema()
         with self._connect() as conn:
@@ -652,6 +702,48 @@ class InMemoryAuthRepository:
             "membership_id": membership_id,
             "tenant_id": tenant_id,
             "roles": ["platform_admin"],
+        }
+
+    def create_institution_admin(
+        self, *, email: str, password_hash: str, display_name: str, tenant_id: str
+    ) -> dict[str, Any]:
+        """Create a scoped IT admin in memory, matching PostgreSQL behavior."""
+        email = email.strip().lower() if isinstance(email, str) else ""
+        display_name = display_name.strip() if isinstance(display_name, str) else ""
+        if (
+            not _valid_identity_id(tenant_id)
+            or not email or email.count("@") != 1 or any(c.isspace() for c in email)
+            or not display_name or not password_hash
+        ):
+            raise ValueError("Invalid institutional administrator")
+        user_id = f"usr_{uuid.uuid4().hex}"
+        membership_id = f"mem_{uuid.uuid4().hex}"
+        with self._lock:
+            if any(u["email"].lower() == email for u in self._users.values()):
+                raise ValueError("Account cannot be created")
+            self._users[user_id] = {
+                "user_id": user_id,
+                "email": email,
+                "display_name": display_name,
+                "password_hash": password_hash,
+                "is_active": True,
+            }
+            self._memberships[user_id] = {
+                "membership_id": membership_id,
+                "user_id": user_id,
+                "tenant_id": tenant_id,
+                "roles": ["admin"],
+                "allowed_views": [],
+                "is_active": True,
+            }
+        return {
+            "user_id": user_id,
+            "membership_id": membership_id,
+            "email": email,
+            "display_name": display_name,
+            "tenant_id": tenant_id,
+            "roles": ["admin"],
+            "allowed_views": [],
         }
 
     def update_password(self, user_id: str, password_hash: str) -> None:

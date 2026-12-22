@@ -133,7 +133,11 @@ class OnboardingWorkflowService:
         org = (state.get("organizations") or {}).get(organization_id)
         if not org:
             raise NotFoundError(f"المؤسسة غير موجودة: {organization_id}")
-        return copy.deepcopy(org)
+        result = copy.deepcopy(org)
+        # Progress is derived from the currently published source set. Recompute on
+        # reads so old snapshots are corrected without rewriting institution state.
+        result["progress"] = compute_progress(result)
+        return result
 
     def mutate_organization(
         self,
@@ -439,6 +443,7 @@ class OnboardingWorkflowService:
         *,
         operator_name: str = "مشغل التهيئة",
         passwords: Optional[Dict[str, str]] = None,
+        source_ids: Optional[List[str]] = None,
         override_catalog: Optional[List[Dict[str, Any]]] = None,
         generate_ai_proposals: bool = False,
         approve_external_ai: bool = False,
@@ -449,7 +454,21 @@ class OnboardingWorkflowService:
         if not org.get("intake", {}).get("approved"):
             raise ApprovalRequiredError("يجب اعتماد المرحلة 0 قبل بدء الاكتشاف.")
 
-        sources = org.get("data_sources") or []
+        all_sources = org.get("data_sources") or []
+        if source_ids is not None:
+            requested_ids = list(dict.fromkeys(str(source_id) for source_id in source_ids))
+            if not requested_ids:
+                raise ValidationError("اختر مصدر بيانات واحداً على الأقل قبل الاكتشاف.")
+            available_ids = {str(src.get("id")) for src in all_sources}
+            missing_ids = [
+                source_id for source_id in requested_ids if source_id not in available_ids
+            ]
+            if missing_ids:
+                raise NotFoundError(f"مصدر البيانات غير موجود: {', '.join(missing_ids)}")
+            sources = [src for src in all_sources if str(src.get("id")) in requested_ids]
+        else:
+            sources = all_sources
+        selected_source_ids = {str(src.get("id")) for src in sources}
         if override_catalog is None and not sources:
             raise ValidationError("أضف مصدر بيانات واحداً على الأقل قبل الاكتشاف.")
 
@@ -523,10 +542,10 @@ class OnboardingWorkflowService:
 
         def _apply(state_org: Dict[str, Any]) -> Dict[str, Any]:
             for src in state_org.get("data_sources") or []:
+                if str(src.get("id")) not in selected_source_ids:
+                    continue
                 sid = src["id"]
-                src["table_count"] = sum(
-                    1 for item in scanned if item.get("source_id") == sid
-                ) or len(scanned)
+                src["table_count"] = sum(1 for item in scanned if item.get("source_id") == sid)
                 src["status"] = "connected"
             state_org["physical_catalog"] = scanned
             state_org["relationships"] = declared_rels

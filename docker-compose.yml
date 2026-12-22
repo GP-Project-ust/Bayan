@@ -84,6 +84,11 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql://bayan:bayan@db:5432/bayan
+      BAYAN_ONBOARDING_STATE_BACKEND: postgres
+      BAYAN_ONBOARDING_USE_PGVECTOR: "1"
+      BAYAN_QUERY_TENANT_ID: "تعليم"
+      BAYAN_QUERY_SOURCE_ID: src-6fe1353e
+      BAYAN_QUERY_READER_DSN: postgresql://bayan_reader:bayan_dev_reader@university-db:5432/university
       REDIS_URL: redis://redis:6379/0
       OLLAMA_BASE_URL: http://host.docker.internal:11434
       LLM_PROVIDER: mock

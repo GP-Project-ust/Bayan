@@ -4,6 +4,7 @@
  * conversation is not lost when the browser is closed.
  */
 import type { ChatMessage, MetaPayload } from "@/types";
+import { chatStorageKey } from "./chat-storage-scope";
 
 const SESSION_KEY = "bayan_chat_session_v2";
 const DRAFT_KEY = "bayan_chat_draft_v2";
@@ -49,7 +50,7 @@ export function loadSession(): ChatSession | null {
   if (!store) return null;
 
   try {
-    const raw = store.getItem(SESSION_KEY);
+    const raw = store.getItem(chatStorageKey(SESSION_KEY));
     if (!raw) return null;
 
     const parsed = JSON.parse(raw) as Partial<ChatSession>;
@@ -77,7 +78,7 @@ export function saveSession(session: Omit<ChatSession, "updatedAt">): void {
 
   try {
     store.setItem(
-      SESSION_KEY,
+      chatStorageKey(SESSION_KEY),
       JSON.stringify({ ...session, updatedAt: Date.now() })
     );
   } catch {
@@ -89,8 +90,8 @@ export function clearSession(): void {
   const store = storage();
   if (!store) return;
   try {
-    store.removeItem(SESSION_KEY);
-    store.removeItem(DRAFT_KEY);
+    store.removeItem(chatStorageKey(SESSION_KEY));
+    store.removeItem(chatStorageKey(DRAFT_KEY));
   } catch {
     // Ignore.
   }
@@ -100,7 +101,7 @@ export function loadDraft(): string {
   const store = storage();
   if (!store) return "";
   try {
-    return store.getItem(DRAFT_KEY) ?? "";
+    return store.getItem(chatStorageKey(DRAFT_KEY)) ?? "";
   } catch {
     return "";
   }
@@ -110,8 +111,8 @@ export function saveDraft(text: string): void {
   const store = storage();
   if (!store) return;
   try {
-    if (text.trim()) store.setItem(DRAFT_KEY, text);
-    else store.removeItem(DRAFT_KEY);
+    if (text.trim()) store.setItem(chatStorageKey(DRAFT_KEY), text);
+    else store.removeItem(chatStorageKey(DRAFT_KEY));
   } catch {
     // Ignore.
   }

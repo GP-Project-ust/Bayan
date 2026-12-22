@@ -58,6 +58,12 @@ class AgentState(TypedDict, total=False):
     analysis: dict[str, Any]
     chart: dict[str, Any]
     report: dict[str, Any]
+    reports: list[dict[str, Any]]
+    # التقرير المهيكل المعروض في الواجهة العربية (عقد ReportDocument)
+    report_document: dict[str, Any]
+    report_scope: str
+    report_error: str | None
+    column_metadata: dict[str, Any]
     answer: str
     agent_trace: Annotated[list[dict[str, Any]], operator.add]
     error: str

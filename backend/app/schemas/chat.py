@@ -158,6 +158,8 @@ class AnalysisPayload(BaseModel):
     """
 
     summary: str = Field(default="", description="قراءة تحليلية عربية موجزة للنتائج والاتجاهات")
+    metric_labels: dict[str, str] = Field(default_factory=dict)
+    partial: bool = False
     metrics: dict[str, float | int | str] = Field(
         default_factory=dict,
         description="مؤشرات إحصائية محسوبة (مجموع، متوسط، وسيط، أعلى، أدنى، ...)",
@@ -222,10 +224,68 @@ class ReportArtifact(BaseModel):
     )
 
 
+class ReportMetric(BaseModel):
+    """مؤشر رئيسي داخل التقرير المهيكل."""
+
+    key: str
+    label: str
+    value: float | int | str
+    formatted: str = ""
+
+
+class ReportTable(BaseModel):
+    """جدول تفصيلي داخل التقرير المهيكل."""
+
+    title: str = ""
+    columns: list[str] = Field(default_factory=list)
+    column_labels: list[str] = Field(default_factory=list)
+    rows: list[list[Any]] = Field(default_factory=list)
+    truncated: bool = False
+
+
+class ReportSection(BaseModel):
+    """قسم منطقي من أقسام التقرير بترتيب العرض."""
+
+    id: str
+    title: str
+    kind: str
+    text: str = ""
+
+
+class ReportSource(BaseModel):
+    """مصدر بيانات أو مرجع لائحي مسموح بإظهاره."""
+
+    kind: str
+    name: str
+    detail: str = ""
+
+
+class ReportDocument(BaseModel):
+    """عقد التقرير المهيكل بين Backend وFrontend — عرض عربي أولًا بلا HTML عشوائي."""
+
+    report_id: str | None = None
+    title: str = Field(min_length=1)
+    description: str = ""
+    language: str = "ar"
+    direction: Literal["rtl", "ltr"] = "rtl"
+    status: Literal["ready", "partial", "failed"] = "ready"
+    generated_at: str
+    period: str | None = None
+    summary: str = ""
+    metrics: list[ReportMetric] = Field(default_factory=list)
+    charts: list[ChartPayload] = Field(default_factory=list)
+    tables: list[ReportTable] = Field(default_factory=list)
+    sections: list[ReportSection] = Field(default_factory=list)
+    conclusions: list[str] = Field(default_factory=list)
+    sources: list[ReportSource] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+
+
 class ChatResponse(BaseModel):
     """استجابة المحادثة النهائية."""
 
     conversation_id: str
+    report_error: str | None = None
     question: str
     answer: str = Field(description="الإجابة النهائية بالعربية")
     route: str = Field(default="", description="المسار الذي اختاره الـ Supervisor")
@@ -252,6 +312,11 @@ class ChatResponse(BaseModel):
     report: ReportArtifact | None = Field(
         default=None,
         description="ملف التقرير الرسمي المولَّد (Word/PDF/...) الجاهز للتنزيل عند طلب تقرير رسمي",
+    )
+    reports: list[ReportArtifact] = Field(default_factory=list)
+    report_document: ReportDocument | None = Field(
+        default=None,
+        description="التقرير المهيكل المعروض في الواجهة العربية (أقسام، مؤشرات، رسوم، جداول)",
     )
     scene_id: str | None = Field(default=None, description="المشهد المعتمد المستخدم لهذا الطلب")
     scene_name: str | None = Field(default=None, description="الاسم العربي للمشهد المستخدم")

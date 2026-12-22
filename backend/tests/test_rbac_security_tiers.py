@@ -291,6 +291,9 @@ def test_tenant_context_rejects_incomplete_or_untrusted_identity():
         ("viewer", "members.manage", False),
         ("analyst", "conversations.export", True),
         ("viewer", "conversations.export", False),
+        ("analyst", "reports.create", True),
+        ("viewer", "reports.create", True),
+        ("owner", "reports.create", False),
         ("viewer", "chat.use", True),
         ("owner", "org.delete", True),
         ("admin", "org.delete", False),
@@ -407,11 +410,11 @@ def test_persisted_session_with_wrong_tenant_is_rejected(auth_repo):
 
 # AK-02.05–07: scoped persistence, schema integrity and cross-tenant regressions.
 
-def _manager(repo, tenant="tenant-a", role="owner"):
+def _manager(repo, tenant="tenant-a", role="owner", views=()):
     from app.services.auth.tenant_scope import TenantContext
 
     user = _account(repo, tenant)
-    _update_membership(repo, user, roles=[role], views=[])
+    _update_membership(repo, user, roles=[role], views=list(views))
     service = AuthService(repository=repo)
     login = service.login(email=user["email"], password=PASSWORD)
     return user, TenantContext.from_principal(login["principal"]), login["token"]
@@ -900,6 +903,12 @@ def test_member_api_duplicate_email_and_unavailable_catalog(auth_repo, member_ap
         ),
     )
     assert duplicate.status_code == 409
+    assert duplicate.json()["detail"] == {
+        "code": "member_conflict",
+        "message": (
+            "هذا البريد الإلكتروني مسجّل لحساب قائم؛ استخدم بريدًا مختلفًا لإضافة موظف جديد."
+        ),
+    }
     assert user_id not in duplicate.text and payload["email"] not in duplicate.text
     assert auth_repo.count_users() == before
 
@@ -966,6 +975,308 @@ def test_member_grant_validation_never_falls_back_to_another_catalog(monkeypatch
         validate_catalog_grants("tenant-a", ("v_student_profile",))
 
 
+def _scene_org(org_id, tenant, scenes):
+    """Minimal onboarding organization carrying view concepts for scene extraction."""
+    catalog, concepts = [], []
+    for name, status, classification in scenes:
+        ref = f"src-1::public.{name}"
+        catalog.append({
+            "object_type": "view", "name": name, "object_ref": ref,
+            "source_id": "src-1", "columns": [],
+        })
+        concepts.append({
+            "physical_ref": ref, "source_type": "view",
+            "status": status, "classification": classification,
+        })
+    return {
+        "id": org_id, "tenant_id": tenant, "physical_catalog": catalog,
+        "concepts": concepts, "data_sources": [{"id": "src-1", "name": "University"}],
+    }
+
+
+@pytest.mark.parametrize("source", ["auto", "semantic_v2"])
+def test_member_grants_accept_approved_onboarding_scenes_before_indexing(monkeypatch, source):
+    from types import SimpleNamespace
+
+    from app.core.config import get_settings
+    from app.services.auth import members
+    from app.services.onboarding import indexing, persistence
+
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "catalog_source", source)
+    monkeypatch.delenv("BAYAN_ENV", raising=False)
+    monkeypatch.delenv("BAYAN_ONBOARDING_STATE_BACKEND", raising=False)
+
+    organizations = {
+        "org-a": _scene_org("org-a", "tenant-a", [
+            ("v_approved", "approved", "public"),
+            ("v_masked", "approved", "masked"),
+            ("v_restricted", "approved", "restricted"),
+            ("v_pending", "pending", "public"),
+            ("v_rejected", "rejected", "public"),
+            ("v_blacklist", "approved", "blacklist"),
+            ("v_ambiguous", "approved", "public"),
+        ]),
+        "org-a-copy": _scene_org("org-a-copy", "tenant-a", [
+            ("v_ambiguous", "approved", "public"),
+        ]),
+        "org-b": _scene_org("org-b", "tenant-b", [
+            ("v_foreign", "approved", "public"),
+        ]),
+    }
+    snapshot = persistence.StateSnapshot(state={"organizations": organizations}, version=1)
+
+    class FakeStateRepository:
+        def load_snapshot(self):
+            return snapshot
+
+    monkeypatch.setattr(
+        persistence, "create_state_repository", lambda **_: FakeStateRepository(),
+    )
+
+    seen: list[dict] = []
+    indexed: list = []
+
+    class FakeCatalog:
+        def list_active_views(self, **kwargs):
+            seen.append(kwargs)
+            return list(indexed)
+
+    monkeypatch.setattr(indexing, "PgVectorSemanticRepository", FakeCatalog)
+
+    validate = members.validate_catalog_grants
+    validate("tenant-a", ("v_approved",))
+    validate("tenant-a", ("v_approved", "v_masked", "v_restricted"))
+    validate("tenant-b", ("v_foreign",))
+    assert seen[0]["tenant_id"] == "tenant-a"
+    assert set(seen[0]["allowed_classifications"]) == {"public", "masked", "restricted"}
+    assert seen[0]["allowed_views"] == ("v_approved",)
+
+    for tenant, name in (
+        ("tenant-a", "v_pending"), ("tenant-a", "v_rejected"),
+        ("tenant-a", "v_blacklist"), ("tenant-a", "v_ambiguous"),
+        ("tenant-a", "v_foreign"), ("tenant-a", "unknown_view"),
+        ("tenant-b", "v_approved"),
+    ):
+        with pytest.raises(members.MemberValidationError) as raised:
+            validate(tenant, (name,))
+        assert raised.value.code == "invalid_scene_grant"
+        assert name not in str(raised.value)
+
+    def indexed_entry(name, classification="public"):
+        return SimpleNamespace(
+            technical_name=name, tenant_id="tenant-a", entry_type="view",
+            indexing_state="indexed", classification=classification,
+        )
+
+    indexed[:] = [
+        indexed_entry("v_indexed"), indexed_entry("v_indexed"),
+        indexed_entry("v_secret", classification="blacklist"),
+    ]
+    for name in ("v_indexed", "v_secret"):
+        with pytest.raises(members.MemberValidationError) as raised:
+            validate("tenant-a", (name,))
+        assert raised.value.code == "invalid_scene_grant"
+    # Approved onboarding scenes stay authoritative once indexing starts.
+    validate("tenant-a", ("v_approved", "v_masked", "v_restricted"))
+
+
+def test_member_grants_fail_closed_when_onboarding_state_is_unavailable(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.core.config import get_settings
+    from app.services.auth import members
+    from app.services.onboarding import indexing, persistence
+
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "catalog_source", "auto")
+    monkeypatch.delenv("BAYAN_ENV", raising=False)
+    monkeypatch.delenv("BAYAN_ONBOARDING_STATE_BACKEND", raising=False)
+
+    class FakeCatalog:
+        def list_active_views(self, **kwargs):
+            return [SimpleNamespace(
+                technical_name="v_indexed", tenant_id="tenant-a", entry_type="view",
+                indexing_state="indexed", classification="public",
+            )]
+
+    monkeypatch.setattr(indexing, "PgVectorSemanticRepository", FakeCatalog)
+
+    def broken_state_repository(**_):
+        raise RuntimeError("state backend secret diagnostic")
+
+    monkeypatch.setattr(persistence, "create_state_repository", broken_state_repository)
+    with pytest.raises(members.CatalogScopeUnavailable) as raised:
+        members.validate_catalog_grants("tenant-a", ("v_indexed",))
+    assert "secret diagnostic" not in str(raised.value)
+
+
+def test_onboarding_state_loader_reads_postgres_rows_with_select_only(monkeypatch):
+    import json
+
+    import psycopg
+    from psycopg.errors import UndefinedTable
+
+    from app.core.config import get_settings
+    from app.services.auth import members
+
+    cfg = get_settings()
+    monkeypatch.setenv("BAYAN_ONBOARDING_STATE_BACKEND", "postgres")
+    monkeypatch.setattr(cfg, "database_url", "postgresql://bayan:bayan@db:5432/bayan")
+
+    first = {"id": "org-a", "tenant_id": "tenant-a"}
+    second = {"id": "org-b", "tenant_id": "tenant-a"}
+    executed: list[tuple[str, object]] = []
+    connections: list = []
+
+    class FakeCursor:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            return False
+
+        def execute(self, sql, params):
+            executed.append((" ".join(str(sql).split()), params))
+            if self.rows is None:
+                raise UndefinedTable("relation onboarding_organizations does not exist")
+
+        def fetchall(self):
+            return self.rows
+
+    class FakeConnection:
+        def __init__(self, rows):
+            self.rows = rows
+            self.closed_cleanly = False
+
+        def __enter__(self):
+            connections.append(self)
+            return self
+
+        def __exit__(self, *exc_info):
+            self.closed_cleanly = True
+            return False
+
+        def cursor(self):
+            return FakeCursor(self.rows)
+
+        def execute(self, *args, **kwargs):
+            raise AssertionError("no DML/DDL allowed")
+
+        def commit(self):
+            raise AssertionError("no commit allowed")
+
+    def fake_connect(dsn, **kwargs):
+        assert dsn == cfg.database_url
+        assert kwargs["connect_timeout"] == 5
+        return FakeConnection([(json.dumps(first),), (second,)])
+
+    monkeypatch.setattr(psycopg, "connect", fake_connect)
+    assert members._load_tenant_onboarding_organizations("tenant-a") == [first, second]
+    assert executed == [(
+        "SELECT payload_json FROM onboarding_organizations WHERE tenant_id = %s",
+        ("tenant-a",),
+    )]
+    assert connections and connections[0].closed_cleanly
+
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **k: FakeConnection(None))
+    assert members._load_tenant_onboarding_organizations("tenant-a") == []
+
+    def unavailable(*args, **kwargs):
+        raise psycopg.OperationalError("database secret unreachable")
+
+    monkeypatch.setattr(psycopg, "connect", unavailable)
+    with pytest.raises(psycopg.OperationalError):
+        members._load_tenant_onboarding_organizations("tenant-a")
+
+
+def test_member_grants_fail_closed_when_postgres_onboarding_read_fails(monkeypatch):
+    from types import SimpleNamespace
+
+    import psycopg
+
+    from app.core.config import get_settings
+    from app.services.auth import members
+    from app.services.onboarding import indexing
+
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "catalog_source", "auto")
+    monkeypatch.setenv("BAYAN_ONBOARDING_STATE_BACKEND", "postgres")
+
+    class FakeCatalog:
+        def list_active_views(self, **kwargs):
+            return [SimpleNamespace(
+                technical_name="v_indexed", tenant_id="tenant-a", entry_type="view",
+                indexing_state="indexed", classification="public",
+            )]
+
+    monkeypatch.setattr(indexing, "PgVectorSemanticRepository", FakeCatalog)
+
+    def unavailable(*args, **kwargs):
+        raise psycopg.OperationalError("private host details")
+
+    monkeypatch.setattr(psycopg, "connect", unavailable)
+    with pytest.raises(members.CatalogScopeUnavailable) as raised:
+        members.validate_catalog_grants("tenant-a", ("v_indexed",))
+    assert "private host details" not in str(raised.value)
+
+
+def test_member_api_422_messages_are_safe_and_specific(auth_repo, member_api, monkeypatch):
+    from app.services.auth import members
+
+    client, _ = member_api
+    _, _, token = _manager(auth_repo)
+    headers = _bearer(token)
+    base = "/api/v1/users"
+    before = auth_repo.count_users()
+
+    weak = "weakpass"
+    policy = client.post(base, headers=headers, json=_member_payload(password=weak))
+    assert policy.status_code == 422, policy.text
+    assert policy.json()["detail"] == {
+        "code": "invalid_password",
+        "message": "كلمة المرور يجب أن تتضمن رقماً واحداً على الأقل.",
+    }
+    assert weak not in policy.text
+
+    short_secret = "Ab1!"
+    short = client.post(base, headers=headers, json=_member_payload(password=short_secret))
+    assert short.status_code == 422, short.text
+    assert short.json()["detail"]["code"] == "invalid_password"
+    assert "8" in short.json()["detail"]["message"]
+    assert short_secret not in short.text
+
+    malformed_secret = "private-secret-value"
+    malformed = client.post(
+        base, headers=headers, json=_member_payload(password={"value": malformed_secret}),
+    )
+    assert malformed.status_code == 422, malformed.text
+    assert malformed.json()["detail"]["code"] == "invalid_password"
+    assert malformed_secret not in malformed.text
+
+    def deny_scene(tenant, views):
+        raise members.MemberValidationError(
+            "invalid_scene_grant",
+            "أحد المشاهد المختارة غير معتمد أو غير متاح لهذه المؤسسة.",
+        )
+
+    monkeypatch.setattr(members, "validate_catalog_grants", deny_scene)
+    pending_name = "v_pending_private_scene"
+    denied = client.post(
+        base, headers=headers, json=_member_payload(allowed_views=[pending_name]),
+    )
+    assert denied.status_code == 422, denied.text
+    assert denied.json()["detail"] == {
+        "code": "invalid_scene_grant",
+        "message": "أحد المشاهد المختارة غير معتمد أو غير متاح لهذه المؤسسة.",
+    }
+    assert pending_name not in denied.text and PASSWORD not in denied.text
+    assert auth_repo.count_users() == before
+
+
 def test_explicit_owner_bootstrap_is_tenant_scoped_and_not_repeatable(legacy_auth_repo):
     from app.services.auth.bootstrap_owner import OwnerBootstrapError, provision_first_owner
 
@@ -995,8 +1306,8 @@ def test_explicit_owner_bootstrap_is_tenant_scoped_and_not_repeatable(legacy_aut
 @pytest.mark.parametrize(
     ("roles", "views", "expected"),
     [
-        (["owner"], [], None),
-        (["admin"], (), None),
+        (["owner"], [], []),
+        (["admin"], (), []),
         (["viewer"], [], []),
         (["analyst"], None, []),
         (["viewer"], ["v_one", "v_one", " v_two "], ["v_one", "v_two"]),
@@ -1033,6 +1344,16 @@ def test_empty_member_view_grants_are_valid_and_deny_all_sql_views(auth_repo, me
     allowed = resolve_allowed_views(principal.roles, principal.allowed_views)
     assert allowed == []
     assert get_catalog(allowed_views=allowed, tenant_id=principal.tenant_id) == []
+
+
+def _employee(repo, *, views, role="analyst"):
+    """An authenticated data reader, distinct from administrative fixtures."""
+    from app.services.auth.tenant_scope import TenantContext
+
+    user = _account(repo)
+    _update_membership(repo, user, roles=[role], views=list(views))
+    login = AuthService(repository=repo).login(email=user["email"], password=PASSWORD)
+    return user, TenantContext.from_principal(login["principal"]), login["token"]
 
 
 # AK-02.14–15: resource boundaries, actual semantic repositories and API wiring.
@@ -1102,25 +1423,31 @@ def test_resource_permissions_and_ownership(role):
 
     principal = _resource_principal(role)
     policy = ResourceAuthorization()
-    assert policy.require_chat(principal).tenant_id == "tenant-a"
     assert policy.require_document(principal, tenant_id="tenant-a").tenant_id == "tenant-a"
-    assert policy.require_conversation(
-        principal, tenant_id="tenant-a", user_id=principal.user_id,
-    ).user_id == principal.user_id
+    if role in ("owner", "admin"):
+        with pytest.raises(AuthorizationError):
+            policy.require_chat(principal)
+        with pytest.raises(AuthorizationError):
+            policy.require_conversation(principal, tenant_id="tenant-a", user_id=principal.user_id)
+    else:
+        assert policy.require_chat(principal).tenant_id == "tenant-a"
+        assert policy.require_conversation(
+            principal, tenant_id="tenant-a", user_id=principal.user_id,
+        ).user_id == principal.user_id
     if role == "viewer":
         with pytest.raises(AuthorizationError):
             policy.require_document(principal, tenant_id="tenant-a", upload=True)
-        with pytest.raises(AuthorizationError):
-            policy.require_report(
-                principal, tenant_id="tenant-a", user_id=principal.user_id,
-            )
     else:
         assert policy.require_document(
             principal, tenant_id="tenant-a", upload=True,
         ).tenant_id == "tenant-a"
+    if role in ("analyst", "viewer"):
         assert policy.require_report(
             principal, tenant_id="tenant-a", user_id=principal.user_id,
         ).user_id == principal.user_id
+    else:
+        with pytest.raises(AuthorizationError):
+            policy.require_report(principal, tenant_id="tenant-a", user_id=principal.user_id)
     for tenant in ("tenant-b", "", None):
         with pytest.raises(AuthorizationError):
             policy.require_document(principal, tenant_id=tenant)
@@ -1180,7 +1507,13 @@ def test_source_scoped_query_catalog_is_fail_closed(scoped_semantic_repo):
         tenant_id="tenant-b", source_id="source-a",
         upserts=[_indexed_view("v_foreign", tenant="tenant-b")], retire_ids=[],
     )
-    owner = _resource_principal("owner")
+    owner = _resource_principal(
+        "viewer",
+        views=(
+            "v_public", "v_totals", "v_masked", "v_restricted", "v_blacklist",
+            "v_ambiguous", "v_retired",
+        ),
+    )
     scope = resolve_query_scope(owner, source_id="source-a", repository=repo)
     assert scope.allowed_views == ("v_public", "v_totals")
     assert scope.qualified_views == ("public.v_public", "public.v_totals")
@@ -1204,7 +1537,7 @@ def test_source_scoped_query_catalog_is_fail_closed(scoped_semantic_repo):
         viewer, source_id="missing-source", repository=repo,
     ).allowed_views == ()
     assert resolve_query_scope(
-        _resource_principal("owner", tenant="tenant-b"),
+        _resource_principal("viewer", tenant="tenant-b", views=("v_foreign",)),
         source_id="source-a", repository=repo,
     ).allowed_views == ("v_foreign",)
 
@@ -1218,7 +1551,7 @@ def test_query_scope_does_not_fallback_or_trust_foreign_rows():
     from app.services.onboarding.indexing import InMemorySemanticRepository
 
     repo = InMemorySemanticRepository(dimensions=3)
-    owner = _resource_principal("owner")
+    owner = _resource_principal("viewer", views=("v_public",))
     failure = RuntimeError("private connection details")
     with patch.object(catalog_guard, "_relations", side_effect=failure) as read:
         with pytest.raises(AuthorizationError) as unavailable:
@@ -1270,9 +1603,18 @@ def test_rest_and_sse_forward_server_identity_and_exact_view_grants(
     graph = CaptureGraph()
     monkeypatch.setattr(chat, "bayan_graph", graph)
     monkeypatch.setattr(stream, "bayan_graph", graph)
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    def approved_scene(principal, scene_id):
+        if scene_id not in principal.allowed_views:
+            raise AuthorizationError("scene_access_denied", "المشهد غير متاح.")
+        return {"id": scene_id, "name_ar": "الطلاب", "table_names": ["students"]}
+
+    monkeypatch.setattr(chat, "resolve_scene_for_principal", approved_scene)
     body = {
         "question": "كم عدد الطلاب؟",
         "tenant_id": "tenant-b", "allowed_views": ["v_other"], "role": "owner",
+        "scene_id": "v_student_profile",
     }
     user = created.json()
     for grants in ([], ["v_student_profile"]):
@@ -1284,8 +1626,12 @@ def test_rest_and_sse_forward_server_identity_and_exact_view_grants(
             assert changed.status_code == 200, changed.text
         token = service.login(email=payload["email"], password=PASSWORD)["token"]
         rest = client.post("/api/v1/chat", headers=_bearer(token), json=body)
-        assert rest.status_code == 200, rest.text
         sse = client.post("/api/v1/chat/stream", headers=_bearer(token), json=body)
+        if not grants:
+            assert rest.status_code == sse.status_code == 403
+            assert captured == []
+            continue
+        assert rest.status_code == 200, rest.text
         assert sse.status_code == 200 and "event: final" in sse.text
         assert captured[-2]["tenant_id"] == captured[-1]["tenant_id"] == user["tenant_id"]
         assert captured[-2]["allowed_views"] == captured[-1]["allowed_views"] == grants
@@ -1367,11 +1713,13 @@ def test_security_policy_matrix_never_releases_raw_nonpublic_data(role, tier, ef
     result = engine.evaluate_entry(
         principal, source_id="source-a", entry=_indexed_view("v_data", level=tier).entry,
     )
+    if role in ("owner", "admin"):
+        effect, reason = "deny", "permission_denied"
     assert result.effect.value == effect
     assert result.reason.value == reason
-    assert result.allows_raw is (tier == "public")
-    assert result.requires_masking is (tier == "masked")
-    if tier == "public":
+    assert result.allows_raw is (effect == "allow")
+    assert result.requires_masking is (effect == "mask_required")
+    if effect == "allow":
         engine.require_raw(result)
     else:
         with pytest.raises(AuthorizationError) as denied:
@@ -1385,7 +1733,7 @@ def test_security_policy_denies_invalid_identity_scope_and_grants():
     from app.services.auth.security import SecurityPolicyEngine
 
     engine = SecurityPolicyEngine()
-    owner = _resource_principal("owner")
+    owner = _resource_principal("viewer", views=("v_public",))
     entry = _indexed_view("v_public").entry
     cases = [
         (None, "source-a", entry, "identity_required"),
@@ -1395,7 +1743,7 @@ def test_security_policy_denies_invalid_identity_scope_and_grants():
         (replace(owner, membership_id=""), "source-a", entry, "identity_required"),
         (replace(owner, roles=frozenset({"owner", "viewer"})), "source-a", entry,
          "permission_denied"),
-        (_resource_principal("owner", tenant="tenant-b"), "source-a", entry,
+        (_resource_principal("viewer", tenant="tenant-b", views=("v_public",)), "source-a", entry,
          "tenant_access_denied"),
         (owner, "source-b", entry, "source_access_denied"),
         (owner, "", entry, "source_access_denied"),
@@ -1594,7 +1942,9 @@ def test_phase_two_blocks_unsafe_lineage_and_preserves_independent_views(scoped_
     ]
     repo = scoped_semantic_repo
     repo.apply_changes(tenant_id="tenant-a", source_id="source-a", upserts=records, retire_ids=[])
-    principal = _resource_principal("owner")
+    principal = _resource_principal("viewer", views=tuple(
+        record.entry.technical_name for record in records if record.entry.entry_type == "view"
+    ))
     scope = resolve_query_scope(principal, source_id="source-a", repository=repo)
     assert scope.allowed_views == ("v_safe", "v_summary")
     assert scope.restricted_views == ()
@@ -1643,7 +1993,8 @@ def test_phase_two_resolves_discovery_dependencies_when_blacklist_is_not_indexed
         upserts=[IndexedRecord(entry=entry, embedding=(1.0, 0.0, 0.0)) for entry in entries],
     )
     scope = resolve_query_scope(
-        _resource_principal("owner"), source_id="source-a", repository=scoped_semantic_repo,
+        _resource_principal("viewer", views=("v_daily", "v_other")),
+        source_id="source-a", repository=scoped_semantic_repo,
     )
     assert scope.qualified_views == ("public.v_daily",)
 
@@ -1680,7 +2031,12 @@ def test_phase_two_projection_excludes_samples_free_text_and_unsafe_columns(scop
         ))
     repo = scoped_semantic_repo
     repo.apply_changes(tenant_id="tenant-a", source_id="source-a", upserts=records, retire_ids=[])
-    scope = resolve_query_scope(_resource_principal("admin"), source_id="source-a", repository=repo)
+    scope = resolve_query_scope(
+        _resource_principal(
+            "viewer", views=tuple(record.entry.technical_name for record in records)
+        ),
+        source_id="source-a", repository=repo,
+    )
     assert scope.allowed_views == ("v_safe",)
     assert scope.catalog[0].columns[0].type == "رقم"
     assert scope.catalog[0].source == "semantic_v2"
@@ -1714,6 +2070,14 @@ def test_phase_two_restricted_requires_an_exact_approval_for_every_role(auth_rep
 
     def current_engine():
         return SecurityPolicyEngine(access=store.load(context, source_id="source-a"))
+
+    if role in ("owner", "admin"):
+        with pytest.raises(PermissionError):
+            current_engine()
+        assert evaluate(SecurityPolicyEngine()).reason.value == "permission_denied"
+        store.grant(actor.principal, user_id=user["user_id"], entry=entry)
+        assert evaluate(SecurityPolicyEngine()).reason.value == "permission_denied"
+        return
 
     assert not evaluate(current_engine()).allows_raw
     for _ in range(2):
@@ -1847,7 +2211,7 @@ def test_phase_two_grant_failure_never_falls_back():
 
     with pytest.raises(AuthorizationError) as denied:
         resolve_query_scope(
-            _resource_principal("owner"), source_id="source-a",
+            _resource_principal("viewer", views=("v_public",)), source_id="source-a",
             repository=InMemorySemanticRepository(), grant_store=UnavailableGrants(),
         )
     assert denied.value.code == "catalog_unavailable"
@@ -1867,7 +2231,7 @@ def test_phase_two_rejects_partial_catalog_even_when_it_returns_a_public_view(
             _relation("v_summary"), _relation("v_summary", schema="other", level="blacklist"),
         ],
     )
-    owner = _resource_principal("owner")
+    owner = _resource_principal("viewer", views=("v_summary",))
     assert resolve_query_scope(owner, source_id="source-a", repository=repo).catalog == ()
 
     class ViewsOnly:
@@ -1888,7 +2252,7 @@ def test_phase_two_missing_dependencies_never_authorize_a_standalone_policy():
     from app.services.auth.security import ResourcePolicy, SecurityPolicyEngine
 
     engine = SecurityPolicyEngine()
-    owner = _resource_principal("owner")
+    owner = _resource_principal("viewer", views=("v_summary",))
     entry = _relation("v_summary").entry
     legacy = replace(entry, metadata_payload={"columns": entry.metadata_payload["columns"]})
     for record, expected in ((entry, True), (legacy, False)):
@@ -1979,6 +2343,73 @@ def _contacts(schema="public", level="public"):
     return replace(record, entry=replace(record.entry, metadata_payload=metadata))
 
 
+def test_approved_public_aggregate_keeps_counts_visible_without_releasing_pii():
+    from dataclasses import replace
+
+    from app.services.auth.security import SecurityPolicyEngine
+    from app.services.auth.security.catalog_guard import guarded_catalog
+    from app.services.auth.tenant_scope import TenantContext
+    from app.services.onboarding.indexing import InMemorySemanticRepository
+
+    repository = InMemorySemanticRepository(dimensions=3)
+    aggregate = _relation("v_program_rollup", dependencies=["public.v_contacts"])
+    aggregate_entry = replace(
+        aggregate.entry,
+        metadata_payload={
+            **aggregate.entry.metadata_payload,
+            "columns": [
+                {
+                    "name": "program_name",
+                    "data_type": "text",
+                    "semantic_type": "descriptive_attribute",
+                },
+                {
+                    "name": "student_count",
+                    "data_type": "bigint",
+                    "semantic_type": "measure_additive",
+                },
+            ],
+        },
+    )
+    aggregate = replace(aggregate, entry=aggregate_entry)
+    repository.apply_changes(
+        tenant_id="tenant-a",
+        source_id="source-a",
+        upserts=[_contacts(), aggregate],
+        retire_ids=[],
+    )
+
+    views = guarded_catalog(
+        TenantContext.from_principal(
+            _resource_principal("viewer", views=("v_contacts", "v_program_rollup"))
+        ),
+        source_id="source-a",
+        repository=repository,
+        engine=SecurityPolicyEngine(),
+        masking=True,
+    )
+    rollup = next(view for view in views if view.catalog.view == "v_program_rollup")
+
+    assert [(field.name, field.kind.value) for field in rollup.fields] == [
+        ("program_name", "unclassified"),
+        ("student_count", "unclassified"),
+    ]
+    contacts = next(view for view in views if view.catalog.view == "v_contacts")
+    contact_fields = {field.name: field.kind.value for field in contacts.fields}
+    assert contact_fields["student_name"] == "person_name"
+
+    from app.services.auth.security.sql_projection import plan_projection
+
+    plan = plan_projection(
+        "SELECT SUM(student_count) AS student_count FROM v_program_rollup",
+        (rollup,),
+        50,
+    )
+    assert [(field.name, field.kind.value) for field in plan.fields] == [
+        ("student_count", "unclassified")
+    ]
+
+
 def _publish(repo, *records):
     repo.apply_changes(
         tenant_id="tenant-a", source_id="source-a", upserts=records, retire_ids=[],
@@ -2001,7 +2432,10 @@ def guarded_views():
         _relation("v_other", dependencies=["public.v_block"]),
     )
     return guarded_catalog(
-        TenantContext.from_principal(_resource_principal("owner")),
+        TenantContext.from_principal(_resource_principal("viewer", views=(
+            "v_contacts", "v_counts", "v_block", "v_restricted", "v_masked", "v_rollup",
+            "v_indirect", "v_other",
+        ))),
         repository=repo, source_id="source-a", engine=SecurityPolicyEngine(), masking=True,
     )
 
@@ -2210,7 +2644,7 @@ def test_access_rechecked_before_release_and_no_fallback(auth_repo, monkeypatch)
     from app.services.onboarding.governance.identity import AuthorizationError
     from app.services.onboarding.indexing import InMemorySemanticRepository
 
-    _, actor, token = _manager(auth_repo)
+    _, actor, token = _employee(auth_repo, views=("v_contacts",))
     repo = InMemorySemanticRepository(dimensions=3)
     _publish(repo, _contacts())
     store = RestrictedGrantStore(auth_repo)
@@ -2250,7 +2684,8 @@ def test_guarded_rest_and_stream_keep_values_out_of_agents_and_logs(
     from app.services.onboarding.indexing import InMemorySemanticRepository
 
     client, _ = member_api
-    _, _, token = _manager(auth_repo)
+    _, _, manager_token = _manager(auth_repo)
+    _, _, token = _employee(auth_repo, views=("v_contacts",))
     repo = InMemorySemanticRepository(dimensions=3)
     _publish(repo, _contacts(), _relation("v_denied", level="blacklist"))
     reader = _Reader()
@@ -2266,7 +2701,12 @@ def test_guarded_rest_and_stream_keep_values_out_of_agents_and_logs(
         return QuerySource(context.tenant_id, "source-a", repo, lambda: reader)
 
     client.app.state.bayan_query_source = source
+    monkeypatch.setattr(chat, "resolve_scene_for_principal", lambda principal, scene_id: {
+        "id": "v_contacts", "name_ar": "جهات الاتصال", "table_names": [],
+    })
     monkeypatch.setattr(sql_agent, "get_llm", lambda role: Model())
+    # Exercise generation, not the mock-provider scene SQL shortcut.
+    monkeypatch.setattr(sql_agent.get_settings(), "llm_provider", "fixture")
     monkeypatch.setattr(sql_agent, "effective_instructions", lambda role: "")
     for module in (chat, stream):
         monkeypatch.setattr(module, "_persist_history", lambda **kw: history.append(kw))
@@ -2275,6 +2715,7 @@ def test_guarded_rest_and_stream_keep_values_out_of_agents_and_logs(
         "question": "قارن عدد الطلاب user@example.test",
         "history": [{"role": "user", "content": "رقم الهاتف 777123456"}],
         "tenant_id": "tenant-b", "source_id": "source-b",
+        "scene_id": "v_contacts",
     }
     for path in ("/api/v1/chat", "/api/v1/chat/stream"):
         resp = client.post(path, json=payload, headers=_bearer(token))
@@ -2294,7 +2735,7 @@ def test_guarded_rest_and_stream_keep_values_out_of_agents_and_logs(
     assert len(history) == len(joined) == 2
     assert "public.v_contacts" in joined[0]
     assert "decision=allowed" in caplog.text
-    audit = client.get("/api/v1/audit", headers=_bearer(token))
+    audit = client.get("/api/v1/audit", headers=_bearer(manager_token))
     assert audit.status_code == 200
     for event in ("chat.invoke", "chat.stream"):
         [summary] = [r for r in audit.json() if r["event_type"] == event]
@@ -2312,13 +2753,14 @@ def test_agent_never_echoes_driver_errors_or_untrusted_sql(monkeypatch):
     from types import SimpleNamespace
 
     from app.agents import sql_agent
+    from app.core.config import get_settings
     from app.services.auth.security import RestrictedGrantStore
     from app.services.auth.security.agent_access import AgentAccess
     from app.services.auth.security.gateway import QuerySource
     from app.services.onboarding.indexing import InMemorySemanticRepository
 
     repo = InMemoryAuthRepository()
-    _, actor, _ = _manager(repo)
+    _, actor, _ = _employee(repo, views=("v_contacts",))
     index = InMemorySemanticRepository(dimensions=3)
     _publish(index, _contacts())
     messages = []
@@ -2338,6 +2780,12 @@ def test_agent_never_echoes_driver_errors_or_untrusted_sql(monkeypatch):
     )
     monkeypatch.setattr(sql_agent, "get_llm", lambda role: SimpleNamespace(invoke=generate))
     monkeypatch.setattr(sql_agent, "effective_instructions", lambda role: "")
+    current_settings = get_settings()
+    monkeypatch.setattr(
+        sql_agent,
+        "get_settings",
+        lambda: current_settings.model_copy(update={"llm_provider": "ollama"}),
+    )
     state = {"question": "كم عدد الطلاب؟", "tenant_id": "tenant-a"}
     assert sql_agent.sql_agent_node(state)["query_results"] == [] and not messages
     result = access.invoke(SimpleNamespace(invoke=sql_agent.sql_agent_node), state)

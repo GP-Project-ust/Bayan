@@ -32,6 +32,7 @@ from app.schemas.chat import (
     ChartPayload,
     CitationItem,
     ReportArtifact,
+    ReportDocument,
     TablePayload,
 )
 
@@ -69,6 +70,7 @@ class FinalPayload(BaseModel):
     """الإجابة النهائية — آخر حدث في التدفق الناجح."""
 
     conversation_id: str
+    report_error: str | None = None
     answer: str = Field(description="الإجابة النهائية للمستخدم")
     route: str = Field(description="المسار الذي اختاره الـ Supervisor")
     agents: list[str] = Field(default_factory=list, description="الوكلاء المشاركون بالترتيب")
@@ -91,6 +93,11 @@ class FinalPayload(BaseModel):
     report: ReportArtifact | None = Field(
         default=None,
         description="ملف التقرير الرسمي الجاهز للتنزيل بصيغة Word أو غيرها (Sprint 3 — اختياري)",
+    )
+    reports: list[ReportArtifact] = Field(default_factory=list)
+    report_document: ReportDocument | None = Field(
+        default=None,
+        description="التقرير المهيكل المعروض في الواجهة العربية (Sprint 3 — اختياري)",
     )
     scene_id: str | None = Field(default=None, description="المشهد المعتمد المستخدم")
     scene_name: str | None = Field(default=None, description="الاسم العربي للمشهد")

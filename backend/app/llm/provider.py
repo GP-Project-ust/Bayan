@@ -52,6 +52,22 @@ _SDK_PACKAGES = {
 }
 
 
+def _provider_has_key(provider: str, override_key: str = "") -> bool:
+    """Whether a cloud provider has any usable API key configured."""
+    if str(override_key or "").strip():
+        return True
+    if runtime_key(provider):
+        return True
+    if provider == "gemini":
+        return bool(
+            os.getenv("GOOGLE_API_KEY", "").strip()
+            or os.getenv("GEMINI_API_KEY", "").strip()
+        )
+    if provider == "openai":
+        return bool(os.getenv("OPENAI_API_KEY", "").strip())
+    return True
+
+
 def get_llm(role: str = DEFAULT_ROLE) -> BaseChatModel:
     """إرجاع نموذج محادثة مضبوطاً بالدور المطلوب وفق مزوّد البيئة.
 
@@ -77,6 +93,11 @@ def get_llm(role: str = DEFAULT_ROLE) -> BaseChatModel:
         override_key = ""
 
     if provider == "mock":
+        return MockChatModel(role=role)
+
+    if provider in ("openai", "gemini") and not _provider_has_key(provider, override_key):
+        # Fail safe to the deterministic mock instead of crashing every query
+        # after a restart that cleared the in-memory API key.
         return MockChatModel(role=role)
 
     if provider == "ollama":
@@ -136,3 +157,24 @@ def get_llm(role: str = DEFAULT_ROLE) -> BaseChatModel:
         f"مزوّد غير مدعوم: {provider!r} "
         "(المعتمد: mock / ollama / openai / gemini)"
     )
+
+
+def active_provider(settings=None) -> str:
+    """Return the provider effective for this request, including tenant scope.
+
+    ``settings`` is passed explicitly by callers so tests can inject a local
+    settings object through their module's ``get_settings`` binding.
+    """
+    override = current_ai_config()
+    if override is not None:
+        provider = override.provider.strip().lower()
+        if provider in ("openai", "gemini") and not _provider_has_key(
+            provider, override.api_key.strip(),
+        ):
+            return "mock"
+        return provider
+    base = settings if settings is not None else get_settings()
+    provider = base.llm_provider.strip().lower()
+    if provider in ("openai", "gemini") and not _provider_has_key(provider):
+        return "mock"
+    return provider

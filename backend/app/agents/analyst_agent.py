@@ -12,9 +12,11 @@ from decimal import Decimal
 from typing import Any
 
 from app.agents.state import AgentState
+from app.llm.content import response_text
 from app.llm.provider import get_llm
 from app.services.agent_instructions.service import effective_instructions
 from app.services.analytics.chart_builder import build_chart
+from app.services.analytics.semantics import additive, excluded, label, prioritize
 from app.services.auth.security.masking import redact_text
 
 ANALYST_AGENT_NAME = "analyst_agent"
@@ -62,6 +64,13 @@ def _as_date(value: Any) -> date | None:
 
 def _median(values: list[float]) -> float:
     return float(statistics.median(values))
+
+
+def _fmt(value: float) -> str:
+    """Format a computed statistic for a concise Arabic summary."""
+    if abs(value) >= 1000:
+        return f"{value:,.0f}" if float(value).is_integer() else f"{value:,.1f}"
+    return f"{value:.2f}".rstrip("0").rstrip(".") or "0"
 
 
 def _quartiles(values: list[float]) -> tuple[float, float]:
@@ -124,10 +133,16 @@ def _outliers(rows: list[dict[str, Any]], numeric: list[str]) -> list[dict[str, 
 def _analysis(
     rows: list[dict[str, Any]], *, rows_truncated: bool = False,
     invalid_row_count: int = 0, column_metadata: dict[str, Any] | None = None,
+    question: str = "",
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     numeric, categorical, temporal = _columns(rows)
+    ignored = [c for c in numeric if excluded(c, column_metadata)]
+    numeric = prioritize([c for c in numeric if c not in ignored], question, column_metadata)
     metrics: dict[str, float | int | str] = {"row_count": len(rows)}
-    descriptions: list[str] = [f"عدد الصفوف: {len(rows)}."]
+    descriptions: list[str] = [
+        f"تم تحليل {len(rows)} صفوف من نتائج الاستعلام." if rows
+        else "لا توجد صفوف متاحة للتحليل."
+    ]
     for column in numeric:
         values = _numeric_values(rows, column)
         if not values:
@@ -140,10 +155,14 @@ def _analysis(
         metrics[f"{column}.max"] = max(values)
         if len(values) >= 2:
             metrics[f"{column}.stdev"] = statistics.stdev(values)
-        descriptions.append(
-            f"{column}: عدد القيم {len(values)}، المتوسط {statistics.fmean(values):.4g}، "
-            f"والمدى من {min(values):.4g} إلى {max(values):.4g}."
-        )
+        parts = [
+            f"المتوسط {_fmt(statistics.fmean(values))}",
+            f"الوسيط {_fmt(_median(values))}",
+            f"المدى من {_fmt(min(values))} إلى {_fmt(max(values))}",
+        ]
+        if additive(column, column_metadata):
+            parts.append(f"المجموع {_fmt(math.fsum(values))}")
+        descriptions.append(f"{label(column, column_metadata)}: " + "، ".join(parts) + ".")
 
     trend = None
     if temporal and numeric:
@@ -153,15 +172,16 @@ def _analysis(
             value = _finite_number(row.get(numeric[0]))
             if parsed is not None and value is not None:
                 by_date.setdefault(parsed, []).append(value)
-        ordered = sorted((day, statistics.fmean(values)) for day, values in by_date.items())
+        aggregate = math.fsum if additive(numeric[0], column_metadata) else statistics.fmean
+        ordered = sorted((day, aggregate(values)) for day, values in by_date.items())
         if len(ordered) >= 2:
             start, end = ordered[0][1], ordered[-1][1]
             direction = "ارتفاع" if end > start else "انخفاض" if end < start else "ثبات"
             start_date = ordered[0][0].isoformat()
             end_date = ordered[-1][0].isoformat()
             trend = (
-                f"{direction} في {numeric[0]} بين {start_date} و{end_date}، "
-                "اعتمادًا على متوسط كل تاريخ."
+                f"{direction} في {label(numeric[0], column_metadata)} بين {start_date} و{end_date}، "
+                f"اعتمادًا على {'مجموع' if additive(numeric[0], column_metadata) else 'متوسط'} كل تاريخ."
             )
             metrics["trend.period_count"] = len(ordered)
             descriptions.append(trend)
@@ -170,6 +190,19 @@ def _analysis(
         descriptions = ["لا توجد صفوف متاحة للتحليل."]
     elif not numeric:
         descriptions.append("لا توجد أعمدة رقمية كافية لحساب مؤشرات عددية.")
+    if rows and categorical and not numeric:
+        top_counts: dict[str, int] = {}
+        for row in rows:
+            raw = row.get(categorical[0])
+            if raw is not None:
+                key = str(raw)
+                top_counts[key] = top_counts.get(key, 0) + 1
+        if 1 < len(top_counts) <= 6:
+            ordered = sorted(top_counts.items(), key=lambda item: (-item[1], item[0]))
+            distribution = "، ".join(f"{name} ({count})" for name, count in ordered)
+            descriptions.append(
+                f"التوزيع حسب {label(categorical[0], column_metadata)}: {distribution}."
+            )
     if rows_truncated:
         descriptions.append(
             "تنبيه: اقتُطعت نتائج الاستعلام؛ المؤشرات تصف الصفوف المستلمة فقط "
@@ -179,15 +212,28 @@ def _analysis(
         descriptions.append(
             f"تنبيه: استُبعدت {invalid_row_count} صفوف غير صالحة من التحليل."
         )
-    if categorical:
-        descriptions.append(f"الأعمدة الفئوية: {', '.join(categorical)}.")
+    if ignored:
+        descriptions.append("لم تُعامل المعرّفات والرموز الرقمية كمقاييس إحصائية.")
+    if categorical and len(categorical) > 1:
+        descriptions.append(
+            "الأعمدة الفئوية: " + "، ".join(label(c, column_metadata) for c in categorical) + "."
+        )
     if temporal:
-        descriptions.append(f"الأعمدة الزمنية: {', '.join(temporal)}.")
+        descriptions.append(
+            "الأعمدة الزمنية: " + "، ".join(label(c, column_metadata) for c in temporal) + "."
+        )
+    metric_labels = {"row_count": "عدد الصفوف"}
+    metric_labels.update({
+        key: label(key.rsplit(".", 1)[0], column_metadata)
+        for key in metrics if "." in key
+    })
     payload = {
         "summary": " ".join(descriptions),
         "metrics": metrics,
         "outliers": _outliers(rows, numeric),
         "trend": trend,
+        "metric_labels": metric_labels,
+        "partial": rows_truncated or bool(invalid_row_count),
     }
     # مخطط من عينة مبتورة قد يوحي بأنها توزيع كامل؛ نحتفظ بالمؤشرات مع الإفصاح
     # عن جزئيتها، لكن لا ننتج رسماً قد يُفهم على أنه شامل.
@@ -195,6 +241,7 @@ def _analysis(
         rows,
         column_metadata=column_metadata,
         rows_truncated=rows_truncated,
+        question=question,
     )
     return payload, chart
 
@@ -236,13 +283,7 @@ def _interpret_summary(
 
     try:
         response = get_llm("analyst").invoke(redact_text(prompt))
-        content = response.content if hasattr(response, "content") else response
-        if isinstance(content, list):
-            content = " ".join(
-                str(block.get("text", "")) if isinstance(block, dict) else str(block)
-                for block in content
-            )
-        interpretation = str(content or "").strip()
+        interpretation = response_text(response)
         # لا نسمح للنص المولّد بإضافة أرقام أو ادعاء سببي؛ الأرقام تبقى حصراً
         # في المؤشرات الحتمية التي تمر عبر العقد الرسمي.
         if (
@@ -267,6 +308,7 @@ def analyst_agent_node(state: AgentState) -> dict:
         rows_truncated=bool(state.get("rows_truncated")),
         invalid_row_count=len(rows) - len(safe_rows),
         column_metadata=state.get("column_metadata"),
+        question=str(state.get("question") or ""),
     )
     analysis["summary"] = _interpret_summary(
         question=str(state.get("question") or ""),

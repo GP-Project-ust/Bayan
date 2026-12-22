@@ -19,6 +19,7 @@ from app.services.auth.roles import (
     PERMISSION_CONVERSATIONS_EXPORT,
     PERMISSION_DOCUMENTS_READ,
     PERMISSION_DOCUMENTS_UPLOAD,
+    PERMISSION_REPORTS_CREATE,
     resolve_allowed_views,
 )
 from app.services.auth.tenant_scope import TenantContext, _valid_identifier
@@ -84,7 +85,7 @@ class ResourceAuthorization:
     ) -> TenantContext:
         return self._require_owned(
             principal, tenant_id=tenant_id, user_id=user_id,
-            permission=PERMISSION_CONVERSATIONS_EXPORT,
+            permission=PERMISSION_REPORTS_CREATE,
         )
 
 

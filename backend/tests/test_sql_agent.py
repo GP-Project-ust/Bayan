@@ -14,10 +14,13 @@
   - اختبارات القاعدة الحية تتخطى تلقائياً (نمط test_playground_and_sql.py).
 """
 
+from types import SimpleNamespace
+
 import psycopg
 import pytest
 
 from app.agents.sql_agent import (
+    _academic_outcomes_unavailable,
     _extract_sql_from_response,
     _select_candidate_views,
     execute_readonly,
@@ -31,6 +34,15 @@ from app.core.config import get_settings
 _CATALOG = get_catalog()
 _ALLOWED_VIEWS = [entry.view for entry in _CATALOG]
 _MAX_ROWS = 1000
+
+
+def test_academic_outcome_questions_do_not_fall_back_to_unrelated_views():
+    fees_only_schema = "v_student_profile (roll_number text)\nv_fees_summary (outstanding numeric)"
+    assert _academic_outcomes_unavailable("تقرير للطلاب الناجحين والراسبين", fees_only_schema)
+    assert not _academic_outcomes_unavailable(
+        "تقرير للطلاب الناجحين والراسبين",
+        fees_only_schema + "\nv_exam_results (grade numeric, result text)",
+    )
 
 
 # ===========================================================================
@@ -318,6 +330,10 @@ class TestSelfHealingLoop:
                 # محاولة 2: استعلام سليم
                 return "SELECT * FROM v_student_profile LIMIT 10"
 
+        monkeypatch.setattr(
+            "app.agents.sql_agent.get_settings",
+            lambda: SimpleNamespace(llm_provider="ollama", sql_max_rows=_MAX_ROWS),
+        )
         monkeypatch.setattr("app.agents.sql_agent.get_llm", lambda role="sql": StubLLM())
 
         state = {"question": "كم عدد الطلاب؟"}
@@ -339,6 +355,10 @@ class TestSelfHealingLoop:
                 # إرجاع استعلام يرفضه AST في كل محاولة
                 return f"DROP TABLE v_student_profile_{call_count}"
 
+        monkeypatch.setattr(
+            "app.agents.sql_agent.get_settings",
+            lambda: SimpleNamespace(llm_provider="ollama", sql_max_rows=_MAX_ROWS),
+        )
         monkeypatch.setattr("app.agents.sql_agent.get_llm", lambda role="sql": AlwaysFailingLLM())
 
         state = {"question": "كم عدد الطلاب؟"}

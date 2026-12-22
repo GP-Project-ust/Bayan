@@ -24,8 +24,10 @@ from app.api.v1.endpoints.chat import (
     _normalize_chart,
     _normalize_citations,
     _normalize_report,
+    _normalize_report_document,
     _persist_history,
     _principal_or_401,
+    _require_chat_permission,
     _resolve_request_scene,
     _resolve_tenant_id,
 )
@@ -79,25 +81,28 @@ def _node_payload(node_name: str, node_state: dict) -> AgentEndPayload:
 def chat_stream(request: ChatRequest, http_request: Request) -> StreamingResponse:
     """بث إجابة السؤال عبر المخطط — أحداث SSE وفق العقد (هوية مطلوبة)."""
     principal = _principal_or_401(http_request)
+    _require_chat_permission(principal)
     _enforce_chat_rate_limit(http_request)
     settings = get_settings()
     conversation_id = request.conversation_id or str(uuid.uuid4())
     tenant_id = _resolve_tenant_id(http_request)
     allowed_views = resolve_allowed_views(principal.roles, principal.allowed_views)
     scene = _resolve_request_scene(principal, request.scene_id)
+    from app.llm.provider import active_provider
+    from app.services.ai_settings.runtime import use_ai_config
+
     try:
         effective = tenant_runtime_config(tenant_id)
     except Exception:  # noqa: BLE001 — fallback to platform configuration
         effective = None
-    provider = effective.provider if effective else settings.llm_provider
-    if effective is not None:
-        model_name = effective.llm_model
-    elif provider == "mock":
-        model_name = "mock-deterministic"
-    else:
-        model_name = settings.llm_model
+    with use_ai_config(effective):
+        provider = active_provider(settings)
     if provider == "mock":
         model_name = "mock-deterministic"
+    elif effective is not None:
+        model_name = effective.llm_model
+    else:
+        model_name = settings.llm_model
     access = AgentAccess.from_request(
         http_request, principal, scene_id=scene["id"] if scene else None,
     )
@@ -128,6 +133,9 @@ def chat_stream(request: ChatRequest, http_request: Request) -> StreamingRespons
         raw_analysis: dict | None = None
         raw_chart: dict | None = None
         raw_report: dict | None = None
+        raw_reports: list[dict] = []
+        raw_report_document: dict | None = None
+        report_error: str | None = None
         rows_truncated = False
 
         try:
@@ -166,6 +174,12 @@ def chat_stream(request: ChatRequest, http_request: Request) -> StreamingRespons
                             raw_chart = node_state["chart"]
                         if node_state.get("report"):
                             raw_report = node_state["report"]
+                        if node_state.get("reports"):
+                            raw_reports = node_state["reports"]
+                        if node_state.get("report_document"):
+                            raw_report_document = node_state["report_document"]
+                        if node_state.get("report_error"):
+                            report_error = node_state["report_error"]
                         rows_truncated = bool(node_state.get("rows_truncated", rows_truncated))
                         yield sse_event("agent_end", _node_payload(node_name, node_state))
 
@@ -179,10 +193,13 @@ def chat_stream(request: ChatRequest, http_request: Request) -> StreamingRespons
             analysis = _normalize_analysis(raw_analysis)
             chart = _normalize_chart(raw_chart)
             report = _normalize_report(raw_report)
+            reports = [_normalize_report(item) for item in raw_reports]
+            report_document = _normalize_report_document(raw_report_document)
             _persist_history(
                 tenant_id=tenant_id, user_id=principal.user_id,
                 conversation_id=conversation_id, question=question,
                 answer=answer, agent_route=route, sql_query=sql_query,
+                scene_id=scene["id"] if scene else None,
             )
             yield sse_event(
                 "final",
@@ -196,6 +213,9 @@ def chat_stream(request: ChatRequest, http_request: Request) -> StreamingRespons
                     analysis=analysis,
                     chart=chart,
                     report=report,
+                    reports=[item for item in reports if item is not None],
+                    report_document=report_document,
+                    report_error=report_error,
                     scene_id=scene["id"] if scene else None,
                     scene_name=scene["name_ar"] if scene else None,
                     scene_tables=scene["table_names"] if scene else [],

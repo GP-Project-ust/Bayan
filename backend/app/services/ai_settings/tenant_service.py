@@ -98,6 +98,13 @@ def _effective_key(tenant_id: str, provider: str) -> str:
         stored = _TENANT_KEYS.get((tenant_id, provider), "")
     if stored:
         return stored
+    # A platform-admin key configured from /platform/settings lives in process
+    # memory; tenants without their own key inherit it just like env keys.
+    from app.services.ai_settings.runtime import runtime_key
+
+    global_key = runtime_key(provider)
+    if global_key:
+        return global_key
     if provider == "gemini":
         return os.getenv("GEMINI_API_KEY", "").strip() or os.getenv(
             "GOOGLE_API_KEY", ""

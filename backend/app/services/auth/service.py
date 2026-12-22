@@ -224,6 +224,36 @@ class AuthService:
             principal.user_id, keep_session_id=principal.session_id
         )
 
+    def provision_institution_admin(
+        self, *, tenant_id: str, email: str, display_name: str, password: str,
+    ) -> dict[str, Any]:
+        """Create the first scoped IT administrator for a new institution."""
+        passwords.validate_password_policy(password)
+        return self._repository.create_institution_admin(
+            tenant_id=tenant_id,
+            email=email,
+            display_name=display_name,
+            password_hash=passwords.hash_password(password),
+        )
+
+    def account_exists(self, email: str) -> bool:
+        """Preflight a globally unique email before provisioning side effects."""
+        return self._repository.find_user_by_email(email) is not None
+
+    def account_summary(self, email: str) -> dict[str, Any] | None:
+        """Return minimal account scope metadata; never include credential data."""
+        user = self._repository.find_user_by_email(email)
+        if user is None:
+            return None
+        return {
+            "user_id": user["user_id"],
+            "email": user["email"],
+            "display_name": user.get("display_name") or "",
+            "tenant_id": user.get("tenant_id"),
+            "roles": list(user.get("roles") or []),
+            "is_active": user.get("is_active") is True,
+        }
+
 
 def create_auth_service(
     *,
