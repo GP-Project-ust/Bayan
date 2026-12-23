@@ -125,6 +125,27 @@ describe("chat-history — سجل المحادثات المحلي الحقيقي
     expect(loadConversation("corrupt")).toBeNull();
   });
 
+  it("يعزل المحادثات المحلية بين حسابين على المتصفح نفسه", () => {
+    installStorage();
+    const id = newConversationId();
+    window.localStorage.setItem(
+      "bayan.auth.user",
+      JSON.stringify({ tenant_id: "tenant-a", user_id: "user-a" })
+    );
+    saveConversation(id, {
+      conversationId: "server-conv-a",
+      meta: null,
+      messages: [userMessage("سري للمستخدم أ")],
+    });
+
+    window.localStorage.setItem(
+      "bayan.auth.user",
+      JSON.stringify({ tenant_id: "tenant-a", user_id: "user-b" })
+    );
+    expect(loadConversation(id)).toBeNull();
+    expect(listConversations()).toEqual([]);
+  });
+
   it("ينشئ معرفات فريدة لكل محادثة", () => {
     const ids = new Set(Array.from({ length: 50 }, () => newConversationId()));
     expect(ids.size).toBe(50);

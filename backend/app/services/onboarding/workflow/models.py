@@ -67,7 +67,21 @@ def compute_progress(org: Dict[str, Any]) -> int:
     if org.get("intake", {}).get("approved"):
         score += 15
     sources = org.get("data_sources") or []
-    if sources and all(s.get("status") == "connected" for s in sources):
+    publication = (
+        org.get("activation", {})
+        .get("semantic_publication")
+        if isinstance(org.get("activation"), dict)
+        else None
+    ) or {}
+    published_source_ids = {
+        str(source_id) for source_id in publication.get("source_ids", []) if str(source_id)
+    }
+    relevant_sources = (
+        [source for source in sources if str(source.get("id") or "") in published_source_ids]
+        if published_source_ids
+        else sources
+    )
+    if relevant_sources and all(s.get("status") == "connected" for s in relevant_sources):
         score += 15
     if org.get("discovery", {}).get("status") == "completed":
         score += 20

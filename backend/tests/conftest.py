@@ -17,18 +17,27 @@ from app.main import app
 @pytest.fixture(autouse=True)
 def _isolated_singletons():
     """عزل الخدمات المشتركة بين الاختبارات — حد المعدل وسجل المحادثات."""
+    from app.core.config import get_settings
     from app.services.chat_history.service import reset_chat_history_service
-    from app.services.ratelimit import reset_rate_limiter
+    from app.services.ratelimit import RateLimiter, reset_rate_limiter
 
+    # API startup may apply persisted AI settings to the cached settings object.
+    # Never carry those mutations into an unrelated test.
+    get_settings.cache_clear()
     reset_rate_limiter()
+    # Keep tests independent of keys left in a developer's shared Redis DB.
+    from app.services import ratelimit
+
+    ratelimit._limiter = RateLimiter()
     reset_chat_history_service()
     yield
     reset_rate_limiter()
     reset_chat_history_service()
+    get_settings.cache_clear()
 
 
-def _build_auth_service():
-    """خدمة مصادقة بمستودع ذاكرة ومستخدم واحد معروف — المحادثة محمية (ADR-009)."""
+def _build_auth_service(*, chat_member: bool = False):
+    """خدمة مصادقة اختبارية؛ مستخدم المحادثة له منحة مشهد صريحة."""
     from app.services.auth import (
         AuthService,
         InMemoryAuthRepository,
@@ -36,23 +45,41 @@ def _build_auth_service():
     )
 
     repository = InMemoryAuthRepository()
-    repository.create_user(
+    user = repository.create_user(
         email="tester@bayan.local",
         password_hash=hash_password("Test1234"),
         display_name="مختبر بيان",
         tenant_id="test-tenant",
     )
+    if chat_member:
+        membership = repository._memberships[user["user_id"]]
+        membership["roles"] = ["analyst"]
+        membership["allowed_views"] = ["v_student_profile"]
     return AuthService(repository=repository, session_ttl_minutes=60)
 
 
 @pytest.fixture()
-def client() -> TestClient:
+def client(monkeypatch) -> TestClient:
     """عميل اختبار مصادق مسبقاً — توكن حقيقي في ترويسة كل طلب.
 
     المحادثة فشل مغلق منذ ADR-009: بلا هوية = 401، لذا كل اختبارات
     السلوك الوظيفي تمر من هنا؛ واختبارات الحماية نفسها تبني عميلها العاري.
     """
-    app.state.auth_service = _build_auth_service()
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    app.state.auth_service = _build_auth_service(chat_member=True)
+
+    def resolve_test_scene(principal, scene_id):
+        if scene_id not in principal.allowed_views:
+            raise AuthorizationError("scene_access_denied", "المشهد غير متاح.")
+        return {"id": scene_id, "name_ar": "ملف الطلاب", "table_names": ["students"]}
+
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.chat.resolve_scene_for_principal", resolve_test_scene
+    )
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.conversations.resolve_scene_for_principal", resolve_test_scene
+    )
     with TestClient(app) as test_client:
         login = test_client.post(
             "/api/v1/auth/login",

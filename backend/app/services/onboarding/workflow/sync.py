@@ -83,7 +83,25 @@ def get_activation_readiness(service: Any, organization_id: str) -> Dict[str, An
         )
 
     sources = org.get("data_sources") or []
-    if not sources or not all(s.get("status") == "connected" for s in sources):
+    catalog = org.get("physical_catalog") or []
+    referenced_source_ids = {
+        str(item.get("source_id") or "").strip()
+        for item in catalog
+        if str(item.get("source_id") or "").strip()
+    }
+    connected_source_ids = {
+        str(source.get("id") or "")
+        for source in sources
+        if source.get("status") == "connected"
+    }
+    if referenced_source_ids:
+        # المصادر التي لم يُكتشف منها أي كائن (مثل مصادر مضافة لاحقاً) لا تعيق التفعيل.
+        sources_ready = referenced_source_ids <= connected_source_ids
+    else:
+        sources_ready = bool(sources) and all(
+            source.get("status") == "connected" for source in sources
+        )
+    if not sources_ready:
         blockers.append(
             {
                 "stage": 1,
@@ -421,6 +439,7 @@ def monitor_schema(
     *,
     operator_name: str = "مشغل التهيئة",
     passwords: Optional[Dict[str, str]] = None,
+    source_ids: Optional[List[str]] = None,
     override_catalog: Optional[List[Dict[str, Any]]] = None,
     postgres_connect_fn: Optional[Callable[..., Any]] = None,
 ) -> Dict[str, Any]:
@@ -433,13 +452,31 @@ def monitor_schema(
             code="organization_not_active",
         )
 
-    baseline = list(org.get("physical_catalog") or [])
+    all_sources = list(org.get("data_sources") or [])
+    selected_ids = {str(source_id) for source_id in (source_ids or [])}
+    if selected_ids:
+        known_ids = {str(source.get("id") or "") for source in all_sources}
+        unknown_ids = selected_ids - known_ids
+        if unknown_ids:
+            raise ValidationError("يتضمن اختيار المراقبة مصدرًا غير تابع لهذه المؤسسة.")
+        selected_sources = [
+            source for source in all_sources if str(source.get("id") or "") in selected_ids
+        ]
+        baseline = [
+            item for item in (org.get("physical_catalog") or [])
+            if str(item.get("source_id") or "") in selected_ids
+        ]
+    else:
+        selected_sources = all_sources
+        baseline = list(org.get("physical_catalog") or [])
     if override_catalog is not None:
         scanned = copy.deepcopy(override_catalog)
     else:
         scanned = []
         pw_map = passwords or {}
-        for src in org.get("data_sources") or []:
+        if not selected_sources:
+            raise ValidationError("اختر مصدر بيانات واحدًا على الأقل لفحص المخطط.")
+        for src in selected_sources:
             pw = pw_map.get(src["id"], "")
             scanned.extend(
                 scan_source_metadata(
@@ -512,6 +549,7 @@ def start_async_monitoring(
     *,
     operator_name: str = "مشغل التهيئة",
     passwords: Optional[Dict[str, str]] = None,
+    source_ids: Optional[List[str]] = None,
     override_catalog: Optional[List[Dict[str, Any]]] = None,
     postgres_connect_fn: Optional[Callable[..., Any]] = None,
     max_retries: int = 2,
@@ -541,6 +579,7 @@ def start_async_monitoring(
                     organization_id,
                     operator_name=operator_name,
                     passwords=passwords,
+                    source_ids=source_ids,
                     override_catalog=override_catalog,
                     postgres_connect_fn=postgres_connect_fn,
                 )

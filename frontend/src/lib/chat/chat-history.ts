@@ -7,6 +7,7 @@
  */
 
 import type { ChatMessage, MetaPayload } from "@/types";
+import { chatStorageKey } from "./chat-storage-scope";
 
 const HISTORY_KEY = "bayan_chat_history_v1";
 const SESSION_PREFIX = "bayan_chat_session_v1_";
@@ -47,14 +48,14 @@ export function conversationTitle(messages: ChatMessage[]): string {
 }
 
 function sessionKey(id: string): string {
-  return `${SESSION_PREFIX}${id}`;
+  return chatStorageKey(`${SESSION_PREFIX}${id}`);
 }
 
 function readIndex(): ConversationSummary[] {
   const store = storage();
   if (!store) return [];
   try {
-    const raw = store.getItem(HISTORY_KEY);
+    const raw = store.getItem(chatStorageKey(HISTORY_KEY));
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
@@ -75,7 +76,7 @@ function writeIndex(index: ConversationSummary[]): void {
   const store = storage();
   if (!store) return;
   try {
-    store.setItem(HISTORY_KEY, JSON.stringify(index.slice(0, MAX_STORED_CONVERSATIONS)));
+    store.setItem(chatStorageKey(HISTORY_KEY), JSON.stringify(index.slice(0, MAX_STORED_CONVERSATIONS)));
   } catch {
     // الوضع الخاص أو امتلاء المساحة — التطبيق يعمل في الذاكرة
   }

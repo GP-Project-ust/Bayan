@@ -30,6 +30,8 @@ def test_greeting_and_thanks_and_identity_are_general_consultations():
     assert is_general_consultation("من أنت؟")
     assert is_general_consultation("ماذا تستطيع أن تقدم لي؟")
     assert is_general_consultation("ما هي قدراتك؟")
+    assert is_general_consultation("كيف الأخبار؟")
+    assert is_general_consultation("كيف الاخبار")
 
 
 def test_data_and_policy_questions_are_not_general_consultations():
@@ -47,6 +49,23 @@ def test_deterministic_route_plan_answers_general_question_directly():
     assert route == DIRECT_ROUTE
     assert plan == [DIRECT_ROUTE]
     assert "مباشرة" in note
+
+
+def test_llm_cannot_route_small_talk_to_sql(monkeypatch):
+    """تحية الحال تستقر على المشرف حتى لو كان مزود LLM مفعّلاً."""
+    monkeypatch.setattr(
+        "app.agents.supervisor.get_settings",
+        lambda: SimpleNamespace(llm_provider="ollama"),
+    )
+    monkeypatch.setattr(
+        "app.agents.supervisor.get_llm",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("LLM must not route small talk")
+        ),
+    )
+    route, plan, _ = build_route_plan("كيف الأخبار؟")
+    assert route == DIRECT_ROUTE
+    assert plan == [DIRECT_ROUTE]
 
 
 def test_refusal_gate_precedes_general_consultation():
@@ -150,6 +169,7 @@ def test_chat_endpoint_accepts_history_and_answers_directly(client):
         "/api/v1/chat",
         json={
             "question": "من أنت؟",
+            "scene_id": "v_student_profile",
             "history": [
                 {"role": "user", "content": "مرحبا"},
                 {"role": "assistant", "content": "أهلاً بك!"},

@@ -41,6 +41,10 @@ class AgentState(TypedDict, total=False):
     # مشاهد الكتالوج المسموحة لصاحب الجلسة حصرًا (فتحة الأدوار RBAC — ADR-009):
     # None يعني كل مشاهد كتالوج المستأجر (سلوك ما قبل نظام الأدوار).
     allowed_views: list[str]
+    # بيانات المشهد المحسومة من الخادم؛ يجب أن تبقى عبر عقد LangGraph.
+    scene_id: str | None
+    scene_name: str | None
+    scene_tables: list[str]
     route: str
     route_plan: list[str]
     sql_query: str
@@ -54,6 +58,12 @@ class AgentState(TypedDict, total=False):
     analysis: dict[str, Any]
     chart: dict[str, Any]
     report: dict[str, Any]
+    reports: list[dict[str, Any]]
+    # التقرير المهيكل المعروض في الواجهة العربية (عقد ReportDocument)
+    report_document: dict[str, Any]
+    report_scope: str
+    report_error: str | None
+    column_metadata: dict[str, Any]
     answer: str
     agent_trace: Annotated[list[dict[str, Any]], operator.add]
     error: str

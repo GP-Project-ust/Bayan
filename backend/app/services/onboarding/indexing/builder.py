@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import replace
 from typing import Any, Iterable, Mapping
 
 from app.services.onboarding.discovery.categorical import (
@@ -124,19 +125,39 @@ class SemanticEntryBuilder:
         if not source_id.strip():
             raise ValueError("source_id إلزامي لبناء السجلات الدلالية.")
 
+        from app.services.auth.security.index_privacy import prepare_object
+        from app.services.auth.security.masking import redact_text
+
         semantics_map = approved_semantics or {}
         entries: list[SemanticEntry] = []
         concept_buckets: dict[str, dict[str, Any]] = {}
 
+        prepared = {}
+        blocked = set()
         for obj in sorted(report.objects, key=lambda o: o.schema_qualified_name):
-            override = semantics_map.get(obj.schema_qualified_name, {})
-            classification = str(
-                override.get("classification")
-                or _infer_default_classification(obj, self.default_classification)
-            ).lower()
-            if classification == "blacklist":
-                continue
+            key = obj.schema_qualified_name
+            override = semantics_map.get(key, {})
+            level = override.get("classification", _infer_default_classification(
+                obj, self.default_classification,
+            ))
+            clean = prepare_object(obj, level, override)
+            if clean is None:
+                blocked.add(key)
+            else:
+                prepared[key] = (*clean, level.lower())
 
+        # Do not publish aliases or relationships naming an excluded relation.
+        while True:
+            more = {
+                name for name, (obj, _, _) in prepared.items()
+                if name not in blocked and not blocked.isdisjoint(obj.dependencies)
+            }
+            if not more:
+                break
+            blocked.update(more)
+        for key, (obj, override, classification) in prepared.items():
+            if key in blocked:
+                continue
             entry_type = "view" if obj.object_type == "view" else "table"
             obj_entry = self._build_object_entry(
                 obj,
@@ -172,6 +193,12 @@ class SemanticEntryBuilder:
                     bucket["descriptions"].append(obj_entry.label_ar)
 
         for rel in sorted(report.relationships, key=lambda r: r.signature):
+            if rel.source_table in blocked or rel.target_table in blocked:
+                continue
+            rel = replace(
+                rel, business_label_ar=redact_text(rel.business_label_ar),
+                rationale_ar=redact_text(rel.rationale_ar),
+            )
             entries.append(
                 self._build_relationship_entry(
                     rel=rel,

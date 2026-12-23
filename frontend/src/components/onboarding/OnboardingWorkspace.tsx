@@ -67,7 +67,6 @@ function statusBadge(status: string) {
 
 export function OnboardingWorkspace() {
   const [operatorName, setOperatorName] = useState(DEFAULT_OPERATOR);
-  const [systemReadiness, setSystemReadiness] = useState<SystemReadinessResponse | null>(null);
   const [orgs, setOrgs] = useState<OrganizationSummary[]>([]);
   const [selectedOrg, setSelectedOrg] = useState<OrganizationDetail | null>(null);
   const [activeStage, setActiveStage] = useState<string>("intake");
@@ -75,10 +74,6 @@ export function OnboardingWorkspace() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
-  // حقول المرحلة 0
-  const [orgName, setOrgName] = useState("");
-  const [orgSector, setOrgSector] = useState("التعليم العالي");
-  const [orgGoals, setOrgGoals] = useState("");
 
   // حقول المرحلة 1
   const [srcName, setSrcName] = useState("قاعدة البيانات الرئيسية");
@@ -92,6 +87,8 @@ export function OnboardingWorkspace() {
 
   // حقول المرحلة 2 والذكاء الاصطناعي الاختياري
   const [approveExternalAI, setApproveExternalAI] = useState(false);
+  const [discoverySourceIds, setDiscoverySourceIds] = useState<string[]>([]);
+  const [monitorSourceIds, setMonitorSourceIds] = useState<string[]>([]);
 
   // حقول المرحلة 3 (دمج ونقل)
   const [moveTableRef, setMoveTableRef] = useState("");
@@ -118,12 +115,7 @@ export function OnboardingWorkspace() {
 
   const refreshList = useCallback(async () => {
     try {
-      const [sys, items] = await Promise.all([
-        onboardingApi.getSystemReadiness(),
-        onboardingApi.listOrganizations(false),
-      ]);
-      setSystemReadiness(sys);
-      setOrgs(items);
+      setOrgs(await onboardingApi.listOrganizations(false));
     } catch (err) {
       setErrorMsg(err instanceof OnboardingApiError ? err.message : "تعذر الاتصال بخادم التهيئة.");
     }
@@ -154,6 +146,32 @@ export function OnboardingWorkspace() {
   useEffect(() => {
     void refreshList();
   }, [refreshList]);
+
+  useEffect(() => {
+    if (!selectedOrg) {
+      setDiscoverySourceIds([]);
+      setMonitorSourceIds([]);
+      return;
+    }
+    setDiscoverySourceIds((current) => {
+      const availableIds = new Set(selectedOrg.data_sources.map((source) => source.id));
+      const validCurrent = current.filter((sourceId) => availableIds.has(sourceId));
+      if (validCurrent.length > 0) return validCurrent;
+      const connectedIds = selectedOrg.data_sources
+        .filter((source) => source.status === "connected")
+        .map((source) => source.id);
+      return connectedIds.length > 0 ? connectedIds : selectedOrg.data_sources.map((source) => source.id);
+    });
+    setMonitorSourceIds((current) => {
+      const availableIds = new Set(selectedOrg.data_sources.map((source) => source.id));
+      const validCurrent = current.filter((sourceId) => availableIds.has(sourceId));
+      if (validCurrent.length > 0) return validCurrent;
+      const connectedIds = selectedOrg.data_sources
+        .filter((source) => source.status === "connected")
+        .map((source) => source.id);
+      return connectedIds.length > 0 ? connectedIds : selectedOrg.data_sources.map((source) => source.id);
+    });
+  }, [selectedOrg]);
 
   const runAction = async (label: string, fn: () => Promise<OrganizationDetail | void>) => {
     setBusy(true);
@@ -192,11 +210,11 @@ export function OnboardingWorkspace() {
   }, [selectedOrg]);
 
   return (
-    <AppShell mode="admin" layoutClassName="feature-layout" workspaceClassName="feature-workspace">
+    <AppShell mode="chat" layoutClassName="feature-layout" workspaceClassName="feature-workspace">
       <div className="space-y-6 p-6 text-[#0F172A]" dir="rtl">
         <header className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <h1 className="text-xl font-bold text-[#0A2342]">مركز التهيئة الذكية والمعرفة الدلالية</h1>
+            <h1 className="text-xl font-bold text-[#0A2342]">مصادر المؤسسة ومشاهدها</h1>
             <p className="mt-1 text-sm text-slate-600">
               إدارة المراحل 0–8: الاستلام، الاستبطان الحتمي، النطاقات، المفاهيم، العلاقات، الفهرسة الدلالية في
               pgvector و Catalog v2
@@ -204,18 +222,18 @@ export function OnboardingWorkspace() {
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <Link
-              href={SMART_ONBOARDING_SETTINGS_ENTRY.backFromOnboarding}
+              href="/settings"
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-[#0A2342] shadow-sm hover:bg-slate-50"
             >
               <ArrowRight className="h-3.5 w-3.5" />
               <span>رجوع إلى الإعدادات</span>
             </Link>
             <Link
-              href={PLATFORM_ROUTES.onboardingHistory}
+              href="/settings/audit"
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-[#0A2342] shadow-sm hover:bg-slate-50"
             >
               <History className="h-3.5 w-3.5" />
-              <span>سجل التهيئة والأرشيف</span>
+              <span>سجل التدقيق</span>
             </Link>
             <button
               type="button"
@@ -228,33 +246,8 @@ export function OnboardingWorkspace() {
           </div>
         </header>
         {/* شريط حالة البوابة والنظام */}
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
-          <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 shadow-sm">
-            <div className="text-xs font-medium text-slate-600">مزود LLM الموحد</div>
-            <div className="mt-1 text-sm font-semibold text-[#00636D]">
-              {systemReadiness?.ai_gateway.provider ?? "—"} ({systemReadiness?.ai_gateway.model ?? "—"})
-            </div>
-          </div>
-          <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 shadow-sm">
-            <div className="text-xs font-medium text-slate-600">مزود التضمين (pgvector)</div>
-            <div className="mt-1 text-sm font-semibold text-emerald-700">
-              {systemReadiness?.embedding_provider ?? "—"} / {systemReadiness?.embedding_model ?? "—"}
-            </div>
-          </div>
-          <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 shadow-sm">
-            <div className="text-xs font-medium text-slate-600">عقد الكتالوج النشط</div>
-            <div className="mt-1 text-sm font-semibold text-amber-700">
-              {systemReadiness?.catalog_provider_active ?? "legacy"}
-            </div>
-          </div>
-          <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 shadow-sm">
-            <label className="block text-xs font-medium text-slate-600">المشغل البشري المعتمد</label>
-            <input
-              value={operatorName}
-              onChange={(e) => setOperatorName(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-sm text-[#0F172A] focus:border-[#007681] focus:outline-none"
-            />
-          </div>
+        <div className="rounded-xl border border-[#007681]/20 bg-[#EFFBFC] p-4 text-sm leading-7 text-[#004D54]">
+          تُعرض ملفات مؤسستك فقط. إدارة المصادر والمشاهد لا تمنح حساب الإدارة صلاحية الاستعلام عن بيانات الموظفين.
         </div>
 
         {errorMsg && (
@@ -274,46 +267,10 @@ export function OnboardingWorkspace() {
             <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-sm">
               <h2 className="mb-3 flex items-center gap-2 text-sm font-bold text-[#0A2342]">
                 <Plus className="h-4 w-4 text-[#007681]" />
-                <span>المرحلة 0 — إنشاء ملف استلام جديد</span>
+                <span>ملف المؤسسة</span>
               </h2>
               <div className="space-y-2.5 text-sm">
-                <input
-                  value={orgName}
-                  onChange={(e) => setOrgName(e.target.value)}
-                  placeholder="اسم المؤسسة أو الجهة"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[#0F172A] placeholder:text-slate-400 focus:border-[#007681] focus:outline-none"
-                />
-                <input
-                  value={orgSector}
-                  onChange={(e) => setOrgSector(e.target.value)}
-                  placeholder="القطاع (تعليمي / مالي / لوجستي)"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[#0F172A] placeholder:text-slate-400 focus:border-[#007681] focus:outline-none"
-                />
-                <input
-                  value={orgGoals}
-                  onChange={(e) => setOrgGoals(e.target.value)}
-                  placeholder="أهداف الربط والتحليل المؤسسي"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[#0F172A] placeholder:text-slate-400 focus:border-[#007681] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={busy || orgName.trim().length < 2}
-                  onClick={() =>
-                    void runAction("تم إنشاء ملف الاستلام في المرحلة 0.", async () => {
-                      const created = await onboardingApi.createOrganization({
-                        name: orgName,
-                        sector: orgSector,
-                        goals: orgGoals,
-                        operator_name: operatorName,
-                      });
-                      setOrgName("");
-                      return created;
-                    })
-                  }
-                  className="w-full rounded-lg bg-[#007681] px-3 py-2 text-xs font-bold text-white hover:bg-[#00636D] disabled:opacity-40"
-                >
-                  إنشاء وبدء التهيئة
-                </button>
+                <p className="text-xs leading-6 text-slate-600">إنشاء ملفات المؤسسات متاح لمدير المنصة فقط. استخدم الملف المرتبط بنطاق مؤسستك من القائمة.</p>
               </div>
             </div>
 
@@ -344,7 +301,7 @@ export function OnboardingWorkspace() {
                   </button>
                 ))}
                 {orgs.length === 0 && (
-                  <p className="text-xs text-slate-600">لا توجد مؤسسات مسجلة بعد. أنشئ أول ملف من النموذج أعلاه.</p>
+                  <p className="text-xs leading-6 text-slate-600">لا يوجد ملف تهيئة مرتبط بنطاق مؤسستك. اطلب من مدير المنصة تسجيل الملف وربطه بنطاق المؤسسة القائم.</p>
                 )}
               </div>
             </div>
@@ -354,7 +311,7 @@ export function OnboardingWorkspace() {
           <div className="space-y-4 lg:col-span-8">
             {!selectedOrg ? (
               <div className="flex h-64 items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 text-sm text-slate-600">
-                اختر مؤسسة من القائمة أو أنشئ ملفاً جديداً لإدارة المراحل 0–8.
+                اختر ملف مؤسستك من القائمة لإدارة المصادر والمشاهد والمراحل 0–8.
               </div>
             ) : (
               <>
@@ -560,20 +517,57 @@ export function OnboardingWorkspace() {
                         <span>موافقة صريحة لإثراء النطاقات عبر AI الرسمي</span>
                       </label>
                     </div>
+                    <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs">
+                      <div className="font-bold text-[#0A2342]">اختر مصادر الاكتشاف</div>
+                      <p className="mt-1 text-slate-600">
+                        الاكتشاف يتصل بالمصادر المحددة فقط؛ المصادر غير المحددة تبقى كما هي.
+                      </p>
+                      <div className="mt-2 space-y-2">
+                        {selectedOrg.data_sources.map((source) => (
+                          <label key={source.id} className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2">
+                            <span className="flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={discoverySourceIds.includes(source.id)}
+                                onChange={(e) =>
+                                  setDiscoverySourceIds((prev) =>
+                                    e.target.checked
+                                      ? [...prev, source.id]
+                                      : prev.filter((sourceId) => sourceId !== source.id)
+                                  )
+                                }
+                              />
+                              <span className="font-semibold text-[#0A2342]">{source.name}</span>
+                              <span className="text-slate-500" dir="ltr">{source.host}:{source.port}/{source.database}</span>
+                            </span>
+                            <span className={`rounded-full border px-2 py-0.5 ${statusBadge(source.status)}`}>
+                              {source.status}
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                      {selectedOrg.data_sources.length > 0 && discoverySourceIds.length === 0 && (
+                        <p className="mt-2 text-rose-700">اختر مصدرًا واحدًا على الأقل قبل بدء الاكتشاف.</p>
+                      )}
+                    </div>
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || selectedOrg.data_sources.length === 0 || discoverySourceIds.length === 0}
                       onClick={() =>
-                        void runAction("اكتمل الاكتشاف الفيزيائي الحتمي.", () =>
-                          onboardingApi.startDiscovery(selectedOrg.id, {
+                        void runAction("اكتمل الاكتشاف الفيزيائي الحتمي.", () => {
+                          const selectedPasswords = Object.fromEntries(
+                            discoverySourceIds.map((sourceId) => [sourceId, ephemeralPasswords[sourceId] ?? ""])
+                          );
+                          return onboardingApi.startDiscovery(selectedOrg.id, {
                             operator_name: operatorName,
-                            passwords: ephemeralPasswords,
+                            passwords: selectedPasswords,
+                            source_ids: discoverySourceIds,
                             generate_ai_proposals: approveExternalAI,
                             approve_external_ai: approveExternalAI,
-                          })
-                        )
+                          });
+                        })
                       }
-                      className="inline-flex items-center gap-2 rounded-lg bg-[#007681] px-4 py-2 text-xs font-bold text-white hover:bg-[#00636D]"
+                      className="inline-flex items-center gap-2 rounded-lg bg-[#007681] px-4 py-2 text-xs font-bold text-white hover:bg-[#00636D] disabled:opacity-40"
                     >
                       <Play className="h-3.5 w-3.5" />
                       <span>بدء الاستبطان الحتمي ({selectedOrg.physical_catalog.length} كائن مكتشف)</span>
@@ -600,20 +594,46 @@ export function OnboardingWorkspace() {
                 {/* المرحلة 3 */}
                 {activeStage === "domains" && (
                   <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-4 shadow-sm">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-base font-bold text-[#0A2342]">المرحلة 3: مراجعة واعتماد النطاقات الدلالية</h3>
-                      <button
-                        type="button"
-                        disabled={busy || selectedOrg.domains.length === 0}
-                        onClick={() =>
-                          void runAction("تم اعتماد جميع النطاقات الدلالية.", () =>
-                            onboardingApi.bulkApproveStage(selectedOrg.id, "domains", operatorName)
-                          )
-                        }
-                        className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
-                      >
-                        اعتماد كل النطاقات
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <label className="flex items-center gap-1.5 text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={approveExternalAI}
+                            onChange={(e) => setApproveExternalAI(e.target.checked)}
+                          />
+                          استخدام AI للاقتراحات
+                        </label>
+                        <button
+                          type="button"
+                          disabled={busy || selectedOrg.physical_catalog.length === 0}
+                          onClick={() =>
+                            void runAction("تم توليد اقتراحات النطاقات.", () =>
+                              onboardingApi.analyzeDomains(selectedOrg.id, {
+                                operator_name: operatorName,
+                                use_ai: approveExternalAI,
+                                approve_external_ai: approveExternalAI,
+                              })
+                            )
+                          }
+                          className="rounded-lg bg-[#007681] px-3 py-1.5 font-bold text-white hover:bg-[#00636D] disabled:opacity-40"
+                        >
+                          تحليل النطاقات
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy || selectedOrg.domains.length === 0}
+                          onClick={() =>
+                            void runAction("تم اعتماد جميع النطاقات الدلالية.", () =>
+                              onboardingApi.bulkApproveStage(selectedOrg.id, "domains", operatorName)
+                            )
+                          }
+                          className="rounded-lg bg-emerald-700 px-3 py-1.5 font-bold text-white hover:bg-emerald-800 disabled:opacity-40"
+                        >
+                          اعتماد كل النطاقات
+                        </button>
+                      </div>
                     </div>
                     <div className="space-y-2.5">
                       {selectedOrg.domains.map((dom) => (
@@ -760,7 +780,15 @@ export function OnboardingWorkspace() {
                   <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-4 shadow-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-base font-bold text-[#0A2342]">المرحلة 4: المفاهيم العربية والتصنيف الأمني</h3>
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="flex items-center gap-1.5 text-xs text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={approveExternalAI}
+                            onChange={(e) => setApproveExternalAI(e.target.checked)}
+                          />
+                          استخدام AI للاقتراحات
+                        </label>
                         <button
                           type="button"
                           onClick={() =>
@@ -768,6 +796,8 @@ export function OnboardingWorkspace() {
                               onboardingApi.generateConcepts(selectedOrg.id, {
                                 operator_name: operatorName,
                                 regenerate: true,
+                                use_ai: approveExternalAI,
+                                approve_external_ai: approveExternalAI,
                               })
                             )
                           }
@@ -845,6 +875,14 @@ export function OnboardingWorkspace() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-base font-bold text-[#0A2342]">المرحلة 5: العلاقات الفيزيائية والدلالية</h3>
                       <div className="flex gap-2">
+                        <label className="flex items-center gap-1.5 text-xs text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={approveExternalAI}
+                            onChange={(e) => setApproveExternalAI(e.target.checked)}
+                          />
+                          استخدام AI للاقتراحات
+                        </label>
                         <button
                           type="button"
                           onClick={() =>
@@ -1078,17 +1116,41 @@ export function OnboardingWorkspace() {
                 {/* المرحلتان 7 و 8 */}
                 {(activeStage === "monitoring" || activeStage === "schema") && (
                   <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-4 shadow-sm">
+                    <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs">
+                      <div className="font-bold text-[#0A2342]">اختر مصادر فحص المخطط</div>
+                      <p className="mt-1 text-slate-600">سيُفحص المحدد فقط؛ ترك مصدر قديم دون تحديد لا يوقف الفحص ولا يغيّر سجله.</p>
+                      <div className="mt-2 space-y-2">
+                        {selectedOrg.data_sources.map((source) => (
+                          <label key={source.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2">
+                            <span className="flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={monitorSourceIds.includes(source.id)}
+                                onChange={(e) => setMonitorSourceIds((prev) =>
+                                  e.target.checked ? [...prev, source.id] : prev.filter((id) => id !== source.id)
+                                )}
+                              />
+                              <span className="font-semibold text-[#0A2342]">{source.name}</span>
+                              <span className="text-slate-500" dir="ltr">{source.host}:{source.port}/{source.database}</span>
+                            </span>
+                            <span className={`rounded-full border px-2 py-0.5 ${statusBadge(source.status)}`}>{source.status}</span>
+                          </label>
+                        ))}
+                      </div>
+                      {monitorSourceIds.length === 0 && <p className="mt-2 text-rose-700">اختر مصدرًا واحدًا على الأقل.</p>}
+                    </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-base font-bold text-[#0A2342]">المرحلتان 7 و 8: مراقبة المخطط والمزامنة التزايدية</h3>
                       <div className="flex gap-2">
                         <button
                           type="button"
-                          disabled={busy || selectedOrg.status !== "active"}
+                          disabled={busy || selectedOrg.status !== "active" || monitorSourceIds.length === 0}
                           onClick={() =>
                             void runAction("تم فحص صحة المخطط مقابل خط الأساس.", () =>
                               onboardingApi.monitorSchema(selectedOrg.id, {
                                 operator_name: operatorName,
                                 passwords: ephemeralPasswords,
+                                source_ids: monitorSourceIds,
                               })
                             )
                           }

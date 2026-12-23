@@ -53,6 +53,64 @@ def test_supervisor_builds_analytical_chain_for_uc03_questions():
     assert plan == ["sql_agent", "analyst_agent", "reporter_agent"]
 
 
+def test_chart_request_always_includes_analyst_agent():
+    """طلب رسم بياني يجب أن يمر عبر analyst_agent وإلا لن يُنتج الرسم."""
+    route, plan, _ = build_route_plan("ارسم رسم بياني لعدد الطلاب حسب البرنامج")
+    assert route == "sql_agent"
+    assert "analyst_agent" in plan
+    assert plan == ["sql_agent", "analyst_agent", "reporter_agent"]
+
+
+def test_llm_cannot_drop_analyst_from_chart_request(monkeypatch):
+    fake_settings = SimpleNamespace(llm_provider="ollama")
+    monkeypatch.setattr("app.agents.supervisor.get_settings", lambda: fake_settings)
+
+    class _FakeStructured:
+        def invoke(self, _prompt):
+            return SupervisorRouteDecision(
+                primary_route="sql_agent",
+                hybrid_rag_to_sql=False,
+                reason="سؤال بيانات",
+            )
+
+    class _FakeLLM:
+        def with_structured_output(self, _schema):
+            return _FakeStructured()
+
+    monkeypatch.setattr("app.agents.supervisor.get_llm", lambda _role: _FakeLLM())
+    route, plan, _ = build_route_plan("أعطني مخطط أعمدة لعدد الطلاب في كل برنامج")
+    assert route == "sql_agent"
+    assert plan == ["sql_agent", "analyst_agent", "reporter_agent"]
+
+
+def test_reporter_llm_uses_valid_reporter_role(monkeypatch):
+    from app.agents.reporter_agent import _llm_synthesis
+
+    roles: list[str] = []
+
+    class _Response:
+        content = "إجابة منسقة"
+
+    class _FakeLLM:
+        def invoke(self, _prompt):
+            return _Response()
+
+    def fake_get_llm(role):
+        roles.append(role)
+        return _FakeLLM()
+
+    monkeypatch.setattr("app.agents.reporter_agent.get_llm", fake_get_llm)
+    monkeypatch.setattr(
+        "app.agents.reporter_agent.effective_instructions", lambda _agent: "",
+    )
+    answer = _llm_synthesis(
+        {"question": "كم عدد الطلاب؟", "query_results": [{"student_count": 5}]},
+        "إجابة احتياطية",
+    )
+    assert roles == ["reporter"]
+    assert answer == "إجابة منسقة"
+
+
 def test_supervisor_llm_structured_routing_and_safe_fallback(monkeypatch):
     """التوجيه الذكي عبر LLM يعمل في الوضع الحقيقي ويرتد بأمان عند التعطل."""
     fake_settings = SimpleNamespace(llm_provider="ollama")
@@ -187,7 +245,10 @@ def test_golden_hybrid_flow_passes_policy_context_and_streams_both_outputs(monke
     with client.stream(
         "POST",
         "/api/v1/chat/stream",
-        json={"question": "من الطلاب المتجاوزين لنسبة الغياب المسموحة في اللائحة؟"},
+        json={
+            "question": "من الطلاب المتجاوزين لنسبة الغياب المسموحة في اللائحة؟",
+            "scene_id": "v_student_profile",
+        },
     ) as resp:
         assert resp.status_code == 200
         frames = _parse_sse_frames("".join(resp.iter_text()))

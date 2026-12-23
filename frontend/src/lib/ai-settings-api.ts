@@ -5,6 +5,8 @@ import type {
   AIConnectionTestResult,
   AISettingsUpdate,
   AISettingsView,
+  GeminiSettingsUpdate,
+  TenantAISettingsUpdate,
 } from "@/types/ai-settings";
 
 /**
@@ -172,6 +174,91 @@ export async function updateSettings(payload: AISettingsUpdate): Promise<AISetti
   return parseSettingsView(await response.json().catch(() => null));
 }
 
+async function parseErrorResponse(response: Response, fallbackCode: string): Promise<AiSettingsApiError> {
+  if (response.status === 422) {
+    const raw = (await response.json().catch(() => null)) as {
+      detail?: { code?: unknown; message?: unknown };
+    } | null;
+    const message = raw?.detail?.message;
+    const code = raw?.detail?.code;
+    return new AiSettingsApiError(
+      typeof message === "string" && message.trim()
+        ? message
+        : STATUS_MESSAGES[422],
+      422,
+      typeof code === "string" && code ? code : fallbackCode
+    );
+  }
+  const error = errorForStatus(response.status);
+  return error;
+}
+
+/** قراءة إعدادات النموذج المحفوظة للمؤسسة الحالية (بلا أي مفاتيح). */
+export async function getOrganizationSettings(signal?: AbortSignal): Promise<AISettingsView> {
+  const token = requireToken();
+  const response = await fetchAiSettings(aiSettingsUrl("/organization"), {
+    method: "GET",
+    headers: requestHeaders(token),
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) throw await parseErrorResponse(response, "invalid_settings");
+  return parseSettingsView(await response.json().catch(() => null));
+}
+
+/** تحديث إعدادات النموذج للمؤسسة الحالية، والمفتاح يُرسل مرة واحدة ولا يُعاد. */
+export async function updateOrganizationSettings(
+  payload: TenantAISettingsUpdate
+): Promise<AISettingsView> {
+  const token = requireToken();
+  const response = await fetchAiSettings(aiSettingsUrl("/organization"), {
+    method: "PUT",
+    headers: requestHeaders(token, "application/json"),
+    body: JSON.stringify(payload),
+    cache: "no-store",
+  });
+  if (!response.ok) throw await parseErrorResponse(response, "invalid_settings");
+  return parseSettingsView(await response.json().catch(() => null));
+}
+
+/** فحص اتصال النموذج للمؤسسة الحالية (لا يرسل بيانات مؤسسة). */
+export async function testOrganizationConnection(): Promise<AIConnectionTestResult> {
+  const token = requireToken();
+  const response = await fetchAiSettings(aiSettingsUrl("/organization/test"), {
+    method: "POST",
+    headers: requestHeaders(token),
+    cache: "no-store",
+  });
+  if (!response.ok) throw await parseErrorResponse(response, "invalid_settings");
+  return parseTestResult(await response.json().catch(() => null));
+}
+
+/** تفعيل Gemini وإرسال المفتاح إلى الذاكرة المؤقتة للخادم دون تخزينه. */
+export async function configureGemini(payload: GeminiSettingsUpdate): Promise<AISettingsView> {
+  const token = requireToken();
+  const response = await fetchAiSettings(aiSettingsUrl("/gemini"), {
+    method: "PUT",
+    headers: requestHeaders(token, "application/json"),
+    body: JSON.stringify(payload),
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    if (response.status === 422) {
+      const raw = (await response.json().catch(() => null)) as {
+        detail?: { code?: unknown; message?: unknown };
+      } | null;
+      const message = raw?.detail?.message;
+      throw new AiSettingsApiError(
+        typeof message === "string" && message.trim() ? message : STATUS_MESSAGES[422],
+        422,
+        "invalid_gemini_settings"
+      );
+    }
+    throw errorForStatus(response.status);
+  }
+  return parseSettingsView(await response.json().catch(() => null));
+}
+
 /** فحص حي لاتصال المزوّد والتضمين — يتطلب Bearer لمدير المنصة. */
 export async function testConnection(): Promise<AIConnectionTestResult> {
   const token = requireToken();
@@ -187,5 +274,9 @@ export async function testConnection(): Promise<AIConnectionTestResult> {
 export const aiSettingsApi = {
   getSettings,
   updateSettings,
+  configureGemini,
   testConnection,
+  getOrganizationSettings,
+  updateOrganizationSettings,
+  testOrganizationConnection,
 };

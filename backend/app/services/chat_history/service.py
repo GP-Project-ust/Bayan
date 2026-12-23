@@ -37,15 +37,22 @@ class ChatHistoryService:
     def create_conversation(
         self, *, tenant_id: str, user_id: str, title: str = "",
         conversation_id: str = "",
+        scene_id: str | None = None,
     ) -> dict[str, Any]:
         self._require_scope(tenant_id, user_id)
         cleaned_title = str(title or "").strip()[:_MAX_TITLE_LEN]
-        return self._repository.create_conversation(
+        record = self._repository.create_conversation(
             tenant_id=tenant_id,
             user_id=user_id,
             title=cleaned_title,
             conversation_id=conversation_id or "",
+            scene_id=scene_id,
         )
+        if record.get("scene_id") != scene_id:
+            raise ChatHistoryError(
+                "scene_mismatch", "معرّف المحادثة مرتبط بمشهد آخر أو بسجل قديم غير مصنف."
+            )
+        return record
 
     def append_message(
         self, *,

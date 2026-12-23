@@ -17,6 +17,8 @@ import {
 } from "lucide-react";
 
 import { AppShell } from "@/components/layout";
+import { fetchCurrentUser, type AuthPrincipal } from "@/lib/auth";
+import { hasPermission } from "@/lib/access";
 import { getApiBaseUrl } from "@/lib/chat/sse-client";
 import { onboardingApi } from "@/lib/onboarding-api";
 import { SMART_ONBOARDING_SETTINGS_ENTRY } from "@/lib/settings-navigation";
@@ -48,6 +50,12 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [section, setSection] = useState<SettingsSection>("general");
+  const [user, setUser] = useState<AuthPrincipal | null>(null);
+  const canManageMembers = hasPermission(user, "members.manage");
+  const canManageSources = hasPermission(user, "onboarding.admin");
+  const canReadAudit = hasPermission(user, "audit.read");
+  const canUseDocuments = hasPermission(user, "documents.read") || hasPermission(user, "documents.upload");
+  const canConfigurePlatform = isPlatform && user?.roles.length === 1 && user.roles[0] === "platform_admin";
   const chooseSection = (next: SettingsSection) => setSection(next);
 
   const loadReadiness = useCallback(async () => {
@@ -63,8 +71,22 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
   }, []);
 
   useEffect(() => {
-    void loadReadiness();
-  }, [loadReadiness]);
+    let cancelled = false;
+    fetchCurrentUser().then((principal) => {
+      if (cancelled) return;
+      setUser(principal);
+      if (isPlatform && principal?.roles.length === 1 && ["platform_admin", "onboarding_operator"].includes(principal.roles[0])) {
+        void loadReadiness();
+      }
+    });
+    return () => { cancelled = true; };
+  }, [isPlatform, loadReadiness]);
+
+  useEffect(() => {
+    if (!isPlatform && (section === "ai-provider" || section === "agent-instructions")) {
+      setSection("general");
+    }
+  }, [isPlatform, section]);
 
   return (
     <AppShell
@@ -81,7 +103,7 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
             <p className="mt-1 text-sm text-slate-600">
               {isPlatform
                 ? "نطاق المنصة: بوابة التهيئة الذكية، حالة النظام الحية، ومعلومات التشغيل."
-                : "إعدادات بيان: بوابة التهيئة الذكية للمؤسسات، حالة النظام الحية، ومعلومات الواجهة."}
+                 : "أدوات المؤسسة وأعضاؤها والمستندات المصرح بها لحسابك."}
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
@@ -92,7 +114,7 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
               <Home className="h-3.5 w-3.5" />
               <span>الرئيسية</span>
             </Link>
-            <button
+            {isPlatform && <button
               type="button"
               onClick={() => void loadReadiness()}
               disabled={busy}
@@ -100,7 +122,7 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
             >
               <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />
               <span>تحديث الحالة</span>
-            </button>
+            </button>}
           </div>
         </header>
 
@@ -127,7 +149,7 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
             <ServerCog className="h-4 w-4" aria-hidden="true" />
             <span>الإعدادات العامة</span>
           </button>
-          <button
+          {!isPlatform && canUseDocuments && <button
             type="button"
             id="settings-tab-documents"
             role="tab"
@@ -143,8 +165,8 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
           >
             <FileText className="h-4 w-4" aria-hidden="true" />
             <span>المستندات واللوائح</span>
-          </button>
-          <button
+          </button>}
+          {canConfigurePlatform && <button
             type="button"
             id="settings-tab-ai-provider"
             role="tab"
@@ -159,9 +181,9 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
             }`}
           >
             <Cpu className="h-4 w-4" aria-hidden="true" />
-            <span>مزوّد النموذج</span>
-          </button>
-          <button
+            <span>إعداد Gemini</span>
+          </button>}
+          {canConfigurePlatform && <button
             type="button"
             id="settings-tab-agent-instructions"
             role="tab"
@@ -177,7 +199,7 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
           >
             <Bot className="h-4 w-4" aria-hidden="true" />
             <span>هندسة أوامر الوكلاء</span>
-          </button>
+          </button>}
         </div>
 
         <section
@@ -187,6 +209,12 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
           hidden={section !== "general"}
           className="space-y-6"
         >
+        {!isPlatform && canManageMembers && <nav aria-label="أدوات إدارة المؤسسة" className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-white p-4">
+          <h2 className="font-bold text-[#0A2342]">إدارة المؤسسة</h2>
+          <Link className="font-semibold text-[#00636D] underline" href="/settings/members">إدارة الموظفين</Link>
+          <Link className="font-semibold text-[#00636D] underline" href="/settings/audit">سجل التدقيق</Link>
+        </nav>}
+        {isPlatform && <>{/* حالة النظام وتهيئة المؤسسات متاحة لمشغلي المنصة فقط */}
         {/* شريط حالة النظام الحية من خدمة التهيئة */}
         <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
           <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 shadow-sm">
@@ -302,10 +330,10 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
             </dl>
             <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4">
               <Link
-                href="/chat"
+                href="/platform/onboarding"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-[#0A2342] shadow-sm hover:bg-slate-50"
               >
-                <span>العودة إلى المحادثة</span>
+                <span>متابعة المؤسسات</span>
               </Link>
               <Link
                 href="/"
@@ -315,36 +343,46 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
               </Link>
             </div>
           </section>
-        </div>
+        </div></>}
+
+        {!isPlatform && <section className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-sm">
+          <h2 className="text-base font-bold text-[#0A2342]">إعدادات المؤسسة</h2>
+          <p className="mt-2 text-sm leading-6 text-slate-600">إدارة الأعضاء وسجل التدقيق متاحة لمسؤولي المؤسسة، أما الموظفون فيمكنهم استخدام المشاهد والمحادثات الممنوحة لهم.</p>
+          {canManageMembers ? <div className="mt-4 flex flex-wrap gap-3">
+             <Link href="/settings/members" className="rounded-lg bg-[#007681] px-4 py-2 text-sm font-semibold text-white hover:bg-[#00636D]">إدارة الموظفين والمشاهد</Link>
+             {canManageSources && <Link href="/settings/data" className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-[#0A2342] hover:bg-slate-50">مصادر المؤسسة ومشاهدها</Link>}
+             {canReadAudit && <Link href="/settings/audit" className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-[#0A2342] hover:bg-slate-50">سجل التدقيق</Link>}
+          </div> : <p className="mt-4 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">هذه الإعدادات لا تتطلب إجراءً من حسابك. تواصل مع مسؤول المؤسسة لطلب تغيير الصلاحيات.</p>}
+        </section>}
 
         </section>
 
-        <section
+        {!isPlatform && canUseDocuments && <section
           id="settings-panel-documents"
           role="tabpanel"
           aria-labelledby="settings-tab-documents"
           hidden={section !== "documents"}
         >
           {section === "documents" && <DocumentsSettingsTab />}
-        </section>
+        </section>}
 
-        <section
+        {canConfigurePlatform && <section
           id="settings-panel-ai-provider"
           role="tabpanel"
           aria-labelledby="settings-tab-ai-provider"
           hidden={section !== "ai-provider"}
         >
-          {section === "ai-provider" && <AiProviderTab />}
-        </section>
+          {section === "ai-provider" && <AiProviderTab tenantMode={false} />}
+        </section>}
 
-        <section
+        {canConfigurePlatform && <section
           id="settings-panel-agent-instructions"
           role="tabpanel"
           aria-labelledby="settings-tab-agent-instructions"
           hidden={section !== "agent-instructions"}
         >
           {section === "agent-instructions" && <AgentInstructionsTab />}
-        </section>
+        </section>}
       </div>
     </AppShell>
   );

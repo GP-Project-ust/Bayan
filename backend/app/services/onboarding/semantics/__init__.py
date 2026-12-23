@@ -1,6 +1,8 @@
 """بوابة الذكاء الاصطناعي الدلالي للمراحل 3–8 وإثراء النطاقات والمفاهيم."""
 
 from .ai_gateway import (
+    AIConceptBatchResponse,
+    AIConceptItem,
     AIDomainAssignmentItem,
     AIDomainClassificationResponse,
     AIDomainDefinitionItem,
@@ -19,6 +21,8 @@ from .domain_proposals import (
 )
 
 __all__ = [
+    "AIConceptBatchResponse",
+    "AIConceptItem",
     "AIDomainAssignmentItem",
     "AIDomainClassificationResponse",
     "AIDomainDefinitionItem",

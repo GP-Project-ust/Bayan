@@ -28,14 +28,20 @@ from app.schemas.chat import (
     ChatResponse,
     CitationItem,
     ReportArtifact,
+    ReportDocument,
     TablePayload,
 )
+from app.services.ai_settings.tenant_service import tenant_ai_scope
 from app.services.auth.roles import resolve_allowed_views
+from app.services.auth.security.agent_access import AgentAccess, safe_history
+from app.services.auth.security.masking import redact_text
 from app.services.chat_history.service import (
     ChatHistoryError,
     get_chat_history_service,
 )
+from app.services.onboarding.governance.identity import AuthorizationError
 from app.services.ratelimit import RateLimitExceeded, get_rate_limiter
+from app.services.scenes import resolve_scene_for_principal
 
 router = APIRouter()
 
@@ -49,6 +55,15 @@ def _principal_or_401(http_request: Request):
             detail={"code": "identity_required", "message": "المصادقة مطلوبة."},
         )
     return principal
+
+
+def _require_chat_permission(principal) -> None:
+    """رفض حسابات الخدمة والأدوار التي لا تملك صلاحية استخدام المحادثة."""
+    if "chat.use" not in getattr(principal, "permissions", frozenset()):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "permission_denied", "message": "لا تملك صلاحية استخدام المحادثة."},
+        )
 
 
 def _resolve_tenant_id(http_request: Request) -> str:
@@ -82,9 +97,22 @@ def _enforce_chat_rate_limit(http_request: Request) -> None:
         ) from exc
 
 
+def _resolve_request_scene(principal, scene_id: str | None) -> dict | None:
+    """تحقق من المشهد الصريح؛ عند غيابه تختار البوابة بين المسموح للمستخدم."""
+    if scene_id is None:
+        return None
+    try:
+        return resolve_scene_for_principal(principal, scene_id)
+    except AuthorizationError as exc:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+
+
 def _persist_history(
     *, tenant_id: str, user_id: str, conversation_id: str,
-    question: str, answer: str, agent_route: str, sql_query: str,
+    question: str, answer: str, agent_route: str, sql_query: str, scene_id: str,
 ) -> None:
     """حفظ دورة سؤال/جواب في السجل الخادمي — بأفضل جهد لا يفقد الإجابة."""
     try:
@@ -92,6 +120,7 @@ def _persist_history(
         service.create_conversation(
             tenant_id=tenant_id, user_id=user_id,
             title=question, conversation_id=conversation_id,
+            scene_id=scene_id,
         )
         service.append_message(
             tenant_id=tenant_id, user_id=user_id, conversation_id=conversation_id,
@@ -124,6 +153,14 @@ def _normalize_analysis(raw: dict | AnalysisPayload | None) -> AnalysisPayload |
     return raw if isinstance(raw, AnalysisPayload) else AnalysisPayload.model_validate(raw)
 
 
+def _normalize_report_document(
+    raw: dict | ReportDocument | None,
+) -> ReportDocument | None:
+    if not raw:
+        return None
+    return raw if isinstance(raw, ReportDocument) else ReportDocument.model_validate(raw)
+
+
 def _normalize_chart(raw: dict | ChartPayload | None) -> ChartPayload | None:
     if not raw:
         return None
@@ -140,27 +177,33 @@ def _normalize_report(raw: dict | ReportArtifact | None) -> ReportArtifact | Non
 def chat(request: ChatRequest, http_request: Request) -> ChatResponse:
     """معالجة سؤال عربي عبر سلسلة الوكلاء وإرجاع الإجابة (هوية مطلوبة)."""
     principal = _principal_or_401(http_request)
+    _require_chat_permission(principal)
     _enforce_chat_rate_limit(http_request)
     conversation_id = request.conversation_id or str(uuid.uuid4())
     tenant_id = _resolve_tenant_id(http_request)
     allowed_views = resolve_allowed_views(principal.roles, principal.allowed_views)
-    logger.info(
-        "سؤال وارد [%s] من %s: %s",
-        conversation_id[:8], principal.user_id[:11], request.question,
+    scene = _resolve_request_scene(principal, request.scene_id)
+    access = AgentAccess.from_request(
+        http_request, principal, scene_id=scene["id"] if scene else None,
     )
+    question = redact_text(request.question)
 
-    state = bayan_graph.invoke(
-        {
-            "question": request.question,
-            "conversation_id": conversation_id,
-            "history": [turn.model_dump() for turn in request.history],
-            "tenant_id": tenant_id,
-            "allowed_views": allowed_views,
-            "agent_trace": [],
-            "citations": [],
-        },
-        config={"configurable": {"report_principal": principal}},
-    )
+    with tenant_ai_scope(tenant_id):
+        state = access.invoke(
+            bayan_graph,
+            {
+                "question": question,
+                "conversation_id": conversation_id,
+                "history": safe_history(request.history),
+                "tenant_id": tenant_id,
+                "allowed_views": allowed_views,
+                "scene_id": scene["id"] if scene else None,
+                "scene_name": scene["name_ar"] if scene else None,
+                "scene_tables": scene["table_names"] if scene else [],
+                "agent_trace": [],
+                "citations": [],
+            }
+        )
 
     results = state.get("query_results") or []
     table = (
@@ -172,18 +215,21 @@ def chat(request: ChatRequest, http_request: Request) -> ChatResponse:
     analysis = _normalize_analysis(state.get("analysis"))
     chart = _normalize_chart(state.get("chart"))
     report = _normalize_report(state.get("report"))
-    answer = state.get("answer", "")
+    reports = [ _normalize_report(item) for item in (state.get("reports") or []) ]
+    report_document = _normalize_report_document(state.get("report_document"))
+    answer = redact_text(state.get("answer") or "")
     route = state.get("route", "")
 
     _persist_history(
         tenant_id=tenant_id, user_id=principal.user_id,
-        conversation_id=conversation_id, question=request.question,
+        conversation_id=conversation_id, question=question,
         answer=answer, agent_route=route, sql_query=state.get("sql_query", ""),
+        scene_id=scene["id"] if scene else None,
     )
 
     return ChatResponse(
         conversation_id=conversation_id,
-        question=request.question,
+        question=question,
         answer=answer,
         route=route,
         agent_trace=state.get("agent_trace", []),
@@ -192,4 +238,10 @@ def chat(request: ChatRequest, http_request: Request) -> ChatResponse:
         analysis=analysis,
         chart=chart,
         report=report,
+        reports=[item for item in reports if item is not None],
+        report_document=report_document,
+        report_error=state.get("report_error"),
+        scene_id=scene["id"] if scene else None,
+        scene_name=scene["name_ar"] if scene else None,
+        scene_tables=scene["table_names"] if scene else [],
     )

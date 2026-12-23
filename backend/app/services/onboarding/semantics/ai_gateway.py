@@ -160,6 +160,38 @@ class AISemanticResponse(_StrictModel):
     relationships: List[AISemanticRelationshipItem] = Field(default_factory=list, max_length=120)
 
 
+class AIConceptItem(_StrictModel):
+    """مفهوم دلالي مقترح من النموذج مع مرجع فيزيائي لا يمكن تغييره."""
+
+    physical_ref: str = Field(min_length=3, max_length=600)
+    label_ar: str = Field(min_length=2, max_length=160, pattern=r"[\u0600-\u06FF]")
+    description_ar: str = Field(min_length=4, max_length=800, pattern=r"[\u0600-\u06FF]")
+    synonyms_ar: List[str] = Field(default_factory=list, max_length=12)
+    synonyms_en: List[str] = Field(default_factory=list, max_length=12)
+    semantic_type: Literal[
+        "business_entity",
+        "dimension",
+        "fact",
+        "bridge",
+        "reference",
+        "technical",
+        "descriptive_attribute",
+        "time_attribute",
+        "measure_additive",
+        "measure_semi_additive",
+        "measure_non_additive",
+        "identifier",
+        "foreign_key",
+        "unknown",
+    ]
+    confidence: Optional[float] = Field(default=None, ge=0, le=1)
+    reasoning_ar: Optional[str] = Field(default=None, max_length=800)
+
+
+class AIConceptBatchResponse(_StrictModel):
+    concepts: List[AIConceptItem] = Field(default_factory=list, max_length=500)
+
+
 class AIDomainDefinitionItem(_StrictModel):
     key: str = Field(min_length=2, max_length=120)
     name_ar: str = Field(min_length=2, max_length=160, pattern=r"[\u0600-\u06FF]")
@@ -257,7 +289,18 @@ class OfficialLLMStructuredGateway:
     ) -> GatewayResult:
         settings = get_settings()
         provider = str(settings.llm_provider or "mock").strip().lower()
-        model = self._llm_factory(role)
+        try:
+            model = self._llm_factory(role)
+        except Exception as exc:  # noqa: BLE001 — توحيد أخطاء المزود للـ API
+            from app.core.logging import logger
+
+            logger.error("تعذر تهيئة مزود LLM (%s): %s", role, exc)
+            raise AIServiceError(
+                "ai_provider_unavailable",
+                f"مزود الذكاء الاصطناعي غير متاح: {str(exc)[:220]}",
+                status_code=503,
+                retryable=False,
+            ) from exc
 
         # إذا كان المزود الرسمي في وضع mock أو لا يدعم with_structured_output
         if provider == "mock" or not hasattr(model, "with_structured_output"):

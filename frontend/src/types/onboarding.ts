@@ -25,6 +25,17 @@ export interface OrganizationSummary {
   archived_at?: string | null;
 }
 
+export interface CreatedOrganizationResponse {
+  organization: OrganizationSummary;
+  initial_admin: {
+    user_id: string;
+    email: string;
+    display_name: string;
+    role_label: string;
+    reused_existing: boolean;
+  };
+}
+
 export interface DataSourceProfile {
   id: string;
   name: string;

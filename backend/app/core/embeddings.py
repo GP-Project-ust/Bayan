@@ -27,6 +27,7 @@ import time
 import httpx
 
 from app.core.config import PROVIDER_EMBEDDING_DEFAULTS, get_settings
+from app.services.ai_settings.runtime import current_ai_config, runtime_key
 
 # حد دفعة batchEmbedContents — محافظ عمداً (طلبات أقل أثقل معنىً لحدود المعدل)
 _GEMINI_BATCH_LIMIT = 8
@@ -43,9 +44,10 @@ _OPENAI_BACKOFF_SECONDS = (2.0, 5.0)
 
 
 def _gemini_api_key() -> str:
-    """مفتاح Gemini — من بيئة التشغيل حصراً (لا يُخزَّن أبداً)."""
+    """مفتاح Gemini — من ذاكرة الإعداد أو بيئة التشغيل حصراً (لا يُخزَّن أبداً)."""
     return (
-        os.getenv("GEMINI_API_KEY", "").strip()
+        runtime_key("gemini")
+        or os.getenv("GEMINI_API_KEY", "").strip()
         or os.getenv("GOOGLE_API_KEY", "").strip()
     )
 
@@ -61,13 +63,19 @@ def _openai_credentials() -> tuple[str, str]:
     return api_key, base_url
 
 
-def _gemini_embed_batch(texts: list[str], *, model: str, dimensions: int) -> list[list[float]]:
+def _gemini_embed_batch(
+    texts: list[str],
+    *,
+    model: str,
+    dimensions: int,
+    api_key_override: str = "",
+) -> list[list[float]]:
     """تضمين دفعة عبر REST — بلا أي SDK إضافي (يبقي الحزمة النحيفة نحيفة).
 
     تراجع تصاعدي عند 429/5xx: إعادة الفهرسة الأولى (211 مدخلاً) قد تلامس
     حدود المعدل للطبقة المجانية، فيُعاد الطلب بعد انتظار يتصاعد بدل فشل البناء.
     """
-    api_key = _gemini_api_key()
+    api_key = api_key_override.strip() or _gemini_api_key()
     if not api_key:
         raise ValueError(
             "مزوّد التضمين gemini يتطلب GEMINI_API_KEY أو GOOGLE_API_KEY في البيئة."
@@ -121,13 +129,24 @@ def _gemini_embed_batch(texts: list[str], *, model: str, dimensions: int) -> lis
     return vectors
 
 
-def _openai_embed_batch(texts: list[str], *, model: str, dimensions: int) -> list[list[float]]:
+def _openai_embed_batch(
+    texts: list[str],
+    *,
+    model: str,
+    dimensions: int,
+    api_key_override: str = "",
+    base_url_override: str = "",
+) -> list[list[float]]:
     """تضمين دفعة عبر REST متوافق مع OpenAI (يشمل OpenRouter) — بلا أي SDK.
 
     text-embedding-3-* يدعم معامل dimensions فيقتصر الطول عند المطلوب؛
     أي مزوّد آخر لا يدعمه يجب أن يعيد الأبعاد نفسها وإلا رُفضت النتيجة.
     """
     api_key, base_url = _openai_credentials()
+    if api_key_override.strip():
+        api_key = api_key_override.strip()
+    if base_url_override.strip():
+        base_url = base_url_override.strip().rstrip("/")
     if not api_key:
         raise ValueError("مزوّد التضمين openai يتطلب OPENAI_API_KEY في البيئة.")
     payload = {
@@ -195,15 +214,27 @@ def get_embeddings(texts: list[str]) -> list[list[float]]:
     وmock حتمي تماماً (نفس المدخلات ← نفس المخرجات).
     """
     settings = get_settings()
-    provider = settings.llm_provider.strip().lower()
-    dimensions = settings.embedding_dimensions
-    model = settings.effective_embedding_model
+    override = current_ai_config()
+    if override is not None:
+        provider = override.provider.strip().lower()
+        dimensions = override.embedding_dimensions
+        model = override.embedding_model.strip() or settings.effective_embedding_model
+        ollama_url = override.ollama_base_url.rstrip("/")
+        openai_url = override.openai_base_url.strip().rstrip("/")
+        override_key = override.api_key.strip()
+    else:
+        provider = settings.llm_provider.strip().lower()
+        dimensions = settings.embedding_dimensions
+        model = settings.effective_embedding_model
+        ollama_url = settings.ollama_base_url.rstrip("/")
+        openai_url = ""
+        override_key = ""
 
     if provider == "mock":
         return [_mock_vector(text, dimensions) for text in texts]
 
     if provider == "ollama":
-        base = settings.ollama_base_url.rstrip("/")
+        base = ollama_url
         response = httpx.post(
             f"{base}/api/embed",
             json={"model": model, "input": texts},
@@ -228,7 +259,13 @@ def get_embeddings(texts: list[str]) -> list[list[float]]:
         for start in range(0, len(texts), _OPENAI_BATCH_LIMIT):
             batch = texts[start : start + _OPENAI_BATCH_LIMIT]
             vectors.extend(
-                _openai_embed_batch(batch, model=model, dimensions=dimensions)
+                _openai_embed_batch(
+                    batch,
+                    model=model,
+                    dimensions=dimensions,
+                    api_key_override=override_key,
+                    base_url_override=openai_url,
+                )
             )
         return vectors
 
@@ -243,6 +280,7 @@ def get_embeddings(texts: list[str]) -> list[list[float]]:
                     batch,
                     model=model,
                     dimensions=dimensions,
+                    api_key_override=override_key,
                 )
             )
         return gemini_vectors

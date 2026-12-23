@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, FileText, FolderOpen, Loader2, RefreshCw, ShieldCheck, Trash2, UploadCloud } from "lucide-react";
-import { getStoredUser } from "@/lib/auth";
+import { fetchCurrentUser } from "@/lib/auth";
 import {
   deleteDocument,
   listDocuments,
@@ -55,7 +55,7 @@ export function DocumentsSettingsView({
     <div className={`space-y-6 ${className}`.trim()}>
       <section className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-sm">
         <div className="flex items-start gap-3"><div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#EFFBFC] text-[#007681]"><FolderOpen className="h-5 w-5" aria-hidden="true" /></div><div className="min-w-0"><h2 className="text-base font-bold text-[#0A2342]">المستندات واللوائح</h2><p className="mt-0.5 text-xs font-medium text-[#00636D]">إدارة المستندات المفهرسة ورفع ملفات TXT وDOCX وPDF داخل معرفة المؤسسة</p></div></div>
-        <p className="mt-3 text-sm leading-6 text-slate-700">تُعرض المستندات المصرح بها من الخادم. الرفع والحذف متاحان لمسؤول المنصة فقط، ويظل الخادم المرجع النهائي للصلاحيات وعزل المؤسسة.</p>
+        <p className="mt-3 text-sm leading-6 text-slate-700">تُعرض المستندات المصرح بها من الخادم. تتطلب إدارتها صلاحية رفع المستندات داخل المؤسسة؛ إدارة المنصة لا تمنح هذه الصلاحية.</p>
       </section>
       <div role="status" aria-live="polite" aria-atomic="true" className={`flex items-start gap-2.5 rounded-xl border px-4 py-3 text-sm font-medium ${loadState === "error" ? "border-rose-300 bg-rose-50 text-rose-900" : "border-[#007681]/25 bg-[#EFFBFC] text-[#004D54]"}`}>
         {isLoading ? <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin" aria-hidden="true" /> : loadState === "error" ? <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /> : <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />}
@@ -86,10 +86,14 @@ export function DocumentsSettingsTab({ className = "" }: { className?: string })
   const mounted = useRef(true);
   const activeLoad = useRef<AbortController | null>(null);
   const operationLock = useRef(new DocumentsOperationLock());
-  const userRoles = getStoredUser()?.roles ?? [];
-  const canManage = userRoles.some((role) =>
-    ["platform_admin", "owner", "admin", "analyst"].includes(role)
-  );
+  const [canManage, setCanManage] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    fetchCurrentUser().then(user => {
+      if (!cancelled) setCanManage(Boolean(user?.permissions.includes("documents.upload")));
+    });
+    return () => { cancelled = true; };
+  }, []);
 
   const load = useCallback(async (operationSucceeded?: string): Promise<boolean> => {
     const version = ++requestVersion.current;

@@ -22,6 +22,9 @@ export interface AISettingsView {
   updated_at: string | null;
   updated_by: string | null;
   reindex_required: boolean;
+  /** لا يعيد المفتاح؛ يوضح وجوده فقط. */
+  gemini_configured?: boolean;
+  api_key_configured?: boolean;
 }
 
 /**
@@ -38,17 +41,33 @@ export interface AISettingsUpdate {
   rag_score_threshold?: number;
 }
 
+/** إعداد Gemini من لوحة الإدارة — api_key لا يُخزّن في قاعدة البيانات. */
+export interface GeminiSettingsUpdate {
+  api_key?: string;
+  llm_model?: string;
+  embedding_model?: string;
+  embedding_dimensions?: number;
+}
+
+/** تحديث إعدادات النموذج الخاصة بالمؤسسة، مع مفتاح اختياري لا يُعاد للواجهة. */
+export interface TenantAISettingsUpdate extends AISettingsUpdate {
+  api_key?: string;
+}
+
 /** فحص واحد من فحوص الاتصال الحية للمزوّد. */
 export interface AIConnectionCheck {
   name: string;
   ok: boolean;
   detail: string;
+  category?: string;
 }
 
-/** نتيجة POST /api/v1/ai/settings/test الكاملة. */
+/** نتيجة فحص الاتصال: outcome يميّز النجاح/غياب المفتاح/رفض الاعتماد/تعذر الوصول. */
 export interface AIConnectionTestResult {
   provider: string;
   embedding_model: string;
   checks: AIConnectionCheck[];
   all_ok: boolean;
+  outcome?: string;
+  isolated?: boolean;
 }

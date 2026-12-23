@@ -33,6 +33,7 @@ export function ChatInput({
 }: ChatInputProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [examplesOpen, setExamplesOpen] = useState(false);
+  const canSend = !isStreaming && value.trim().length >= 2;
 
   useEffect(() => {
     if (textareaRef.current) {
@@ -47,7 +48,7 @@ export function ChatInput({
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      if (!isStreaming && value.trim().length >= 2) {
+      if (canSend) {
         onSend();
       }
     }
@@ -153,7 +154,7 @@ export function ChatInput({
                 type="button"
                 className="cx-send"
                 onClick={onSend}
-                disabled={value.trim().length < 2}
+                disabled={!canSend}
               >
                 <Send size={16} aria-hidden="true" />
                 <span>إرسال</span>

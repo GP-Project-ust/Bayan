@@ -194,6 +194,7 @@ export function ChatInterface() {
         conversation_id: currentConversationId,
         // سياق المحادثة السابق — ليفهم المشرف الإحالات والضمائر
         history: buildHistoryTurns(base),
+        // يختار الخادم تلقائياً من المشاهد المسموحة لهذا المستخدم فقط.
       },
       {
         onMeta: (metaData) => {
@@ -238,6 +239,9 @@ export function ChatInterface() {
                 analysis: finalData.analysis || null,
                 chart: finalData.chart || null,
                 report: finalData.report || null,
+                reports: finalData.reports || (finalData.report ? [finalData.report] : []),
+                reportDocument: finalData.report_document || null,
+                reportError: finalData.report_error || null,
                 route: finalData.route,
                 agents: finalData.agents,
                 durationMs: totalDuration,

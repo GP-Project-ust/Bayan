@@ -20,6 +20,17 @@ CREATE TABLE IF NOT EXISTS bayan_ai_settings (
 );
 """
 
+_TENANT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS bayan_tenant_ai_settings (
+    tenant_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, key)
+);
+"""
+
 
 class AISettingsRepository:
     """قراءة/كتابة إعدادات الذكاء في PostgreSQL عبر DSN من إعدادات المنصة."""
@@ -49,7 +60,50 @@ class AISettingsRepository:
             return
         with self._ddl_lock, self._connect() as connection:
             connection.execute(_SCHEMA)
+            connection.execute(_TENANT_SCHEMA)
         self._schema_ready = True
+
+    def load_tenant(self, tenant_id: str) -> dict[str, str]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT key, value FROM bayan_tenant_ai_settings WHERE tenant_id = %s",
+                (tenant_id,),
+            ).fetchall()
+        return {row["key"]: row["value"] for row in rows}
+
+    def load_tenant_meta(self, tenant_id: str) -> dict[str, str]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT updated_at, updated_by FROM bayan_tenant_ai_settings"
+                " WHERE tenant_id = %s ORDER BY updated_at DESC LIMIT 1",
+                (tenant_id,),
+            ).fetchall()
+        if not rows:
+            return {}
+        return {"updated_at": rows[0]["updated_at"], "updated_by": rows[0]["updated_by"]}
+
+    def save_tenant(
+        self, tenant_id: str, values: dict[str, str], *, updated_by: str, updated_at: str,
+    ) -> None:
+        if not values:
+            return
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.executemany(
+                    """
+                    INSERT INTO bayan_tenant_ai_settings
+                        (tenant_id, key, value, updated_at, updated_by)
+                    VALUES (%s, %s, %s, %s, %s)
+                    ON CONFLICT (tenant_id, key) DO UPDATE SET
+                        value = EXCLUDED.value,
+                        updated_at = EXCLUDED.updated_at,
+                        updated_by = EXCLUDED.updated_by
+                    """,
+                    [
+                        (tenant_id, key, value, updated_at, updated_by)
+                        for key, value in values.items()
+                    ],
+                )
 
     def load(self) -> dict[str, str]:
         """قراءة كل الإعدادات المحفوظة (بلا قيم افتراضية)."""
