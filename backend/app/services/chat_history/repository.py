@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS bay_conversations (
     conversation_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
+    scene_id TEXT,
     title TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -40,6 +41,7 @@ CREATE TABLE IF NOT EXISTS bay_messages (
 );
 CREATE INDEX IF NOT EXISTS ix_bay_msg_conv
     ON bay_messages (conversation_id, created_at);
+ALTER TABLE bay_conversations ADD COLUMN IF NOT EXISTS scene_id TEXT;
 """
 
 
@@ -61,7 +63,8 @@ class ChatHistoryRepository(Protocol):
     def ensure_schema(self) -> None: ...
 
     def create_conversation(
-        self, *, tenant_id: str, user_id: str, title: str, conversation_id: str = ""
+        self, *, tenant_id: str, user_id: str, title: str, conversation_id: str = "",
+        scene_id: str | None = None,
     ) -> dict[str, Any]: ...
 
     def append_message(
@@ -115,7 +118,8 @@ class PostgresChatHistoryRepository:
             self._schema_ready = True
 
     def create_conversation(
-        self, *, tenant_id: str, user_id: str, title: str, conversation_id: str = ""
+        self, *, tenant_id: str, user_id: str, title: str, conversation_id: str = "",
+        scene_id: str | None = None,
     ) -> dict[str, Any]:
         self.ensure_schema()
         conv_id = conversation_id or new_conversation_id()
@@ -125,12 +129,12 @@ class PostgresChatHistoryRepository:
                 cur.execute(
                     """
                     INSERT INTO bay_conversations
-                        (conversation_id, tenant_id, user_id, title, created_at,
+                        (conversation_id, tenant_id, user_id, scene_id, title, created_at,
                          updated_at, last_message_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (conversation_id) DO NOTHING
                     """,
-                    (conv_id, tenant_id, user_id, title.strip()[:200], now, now, now),
+                    (conv_id, tenant_id, user_id, scene_id, title.strip()[:200], now, now, now),
                 )
                 created = cur.rowcount > 0
             conn.commit()
@@ -142,6 +146,7 @@ class PostgresChatHistoryRepository:
                 "conversation_id": conv_id,
                 "tenant_id": tenant_id,
                 "user_id": user_id,
+                "scene_id": scene_id,
                 "title": title,
                 "messages": [],
             }
@@ -149,6 +154,7 @@ class PostgresChatHistoryRepository:
             "conversation_id": conv_id,
             "tenant_id": tenant_id,
             "user_id": user_id,
+            "scene_id": scene_id,
             "title": title.strip()[:200],
             "created_at": now,
             "updated_at": now,
@@ -220,11 +226,11 @@ class PostgresChatHistoryRepository:
                 cur.execute(
                     """
                     SELECT conversation_id, title, created_at, updated_at,
-                           last_message_at,
+                            last_message_at, scene_id,
                            (SELECT COUNT(*) FROM bay_messages m
                              WHERE m.conversation_id = c.conversation_id)
                                AS message_count,
-                           (SELECT content FROM bay_messages m
+                            (SELECT content FROM bay_messages m
                              WHERE m.conversation_id = c.conversation_id
                                AND m.role = 'user'
                              ORDER BY m.created_at ASC LIMIT 1)
@@ -244,8 +250,9 @@ class PostgresChatHistoryRepository:
                 "created_at": r[2],
                 "updated_at": r[3],
                 "last_message_at": r[4],
-                "message_count": int(r[5]),
-                "first_question": r[6] or "",
+                "scene_id": r[5],
+                "message_count": int(r[6]),
+                "first_question": r[7] or "",
             }
             for r in rows
         ]
@@ -258,7 +265,7 @@ class PostgresChatHistoryRepository:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT conversation_id, title, created_at, updated_at
+                    SELECT conversation_id, title, created_at, updated_at, scene_id
                     FROM bay_conversations
                     WHERE conversation_id = %s AND tenant_id = %s AND user_id = %s
                     """,
@@ -293,6 +300,7 @@ class PostgresChatHistoryRepository:
             "title": head[1] or "",
             "created_at": head[2],
             "updated_at": head[3],
+            "scene_id": head[4],
             "messages": messages,
         }
 
@@ -326,7 +334,8 @@ class InMemoryChatHistoryRepository:
         return None
 
     def create_conversation(
-        self, *, tenant_id: str, user_id: str, title: str, conversation_id: str = ""
+        self, *, tenant_id: str, user_id: str, title: str, conversation_id: str = "",
+        scene_id: str | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             conv_id = conversation_id or new_conversation_id()
@@ -338,6 +347,7 @@ class InMemoryChatHistoryRepository:
                 "conversation_id": conv_id,
                 "tenant_id": tenant_id,
                 "user_id": user_id,
+                "scene_id": scene_id,
                 "title": title.strip()[:200],
                 "created_at": now,
                 "updated_at": now,
@@ -406,6 +416,7 @@ class InMemoryChatHistoryRepository:
             return {
                 "conversation_id": record["conversation_id"],
                 "title": record.get("title", ""),
+                "scene_id": record.get("scene_id"),
                 "created_at": record["created_at"],
                 "updated_at": record["updated_at"],
                 "messages": [dict(m) for m in self._messages[conversation_id]],

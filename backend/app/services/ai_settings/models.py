@@ -42,6 +42,26 @@ class AISettingsUpdate(BaseModel):
         }
 
 
+class GeminiAPIKeyUpdate(BaseModel):
+    """إعداد Gemini من لوحة الإدارة دون تخزين المفتاح في قاعدة البيانات."""
+
+    api_key: str | None = Field(default=None, min_length=10, max_length=512)
+    llm_model: str | None = Field(default=None, min_length=1, max_length=160)
+    embedding_model: str | None = Field(default=None, max_length=160)
+    embedding_dimensions: int | None = Field(
+        default=None, ge=MIN_DIMENSIONS, le=MAX_DIMENSIONS
+    )
+
+
+class TenantAISettingsUpdate(AISettingsUpdate):
+    """إعدادات النموذج الخاصة بمؤسسة، مع مفتاح اختياري لا يُعاد ولا يُسجَّل."""
+
+    api_key: str | None = Field(default=None, min_length=4, max_length=512)
+
+    def tenant_changes(self) -> dict[str, object]:
+        return self.model_dump(exclude_none=True, exclude={"api_key"})
+
+
 class AISettingsView(BaseModel):
     """العرض الكامل لحالة الإعدادات للقراءة من الواجهات."""
 
@@ -61,4 +81,12 @@ class AISettingsView(BaseModel):
     reindex_required: bool = Field(
         default=False,
         description="تغيّرت هوية التضمين عن آخر حفظ — يلزم إعادة فهرسة المستندات",
+    )
+    gemini_configured: bool = Field(
+        default=False,
+        description="وجود إعداد Gemini دون كشف المفتاح",
+    )
+    api_key_configured: bool = Field(
+        default=False,
+        description="وجود مفتاح للمزوّد الحالي دون كشف قيمته",
     )

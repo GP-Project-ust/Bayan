@@ -439,6 +439,11 @@ def export_docx_to_printable_html(
 
 
 _FONT_CANDIDATES: tuple[tuple[str, str], ...] = (
+    (
+        # خط عربي مؤسسي مرفق داخل الحزمة (IBM Plex Sans Arabic — OFL) — أولوية أولى
+        str(Path(__file__).resolve().parent / "fonts" / "IBMPlexSansArabic-Regular.ttf"),
+        str(Path(__file__).resolve().parent / "fonts" / "IBMPlexSansArabic-Regular.ttf"),
+    ),
     ("C:/Windows/Fonts/tahoma.ttf", "C:/Windows/Fonts/tahomabd.ttf"),
     ("C:/Windows/Fonts/arial.ttf", "C:/Windows/Fonts/arialbd.ttf"),
     (

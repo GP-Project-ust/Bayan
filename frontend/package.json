@@ -2,6 +2,7 @@
   "name": "bayan-frontend",
   "version": "2.1.0",
   "private": true,
+  "type": "module",
   "scripts": {
     "dev": "next dev",
     "test": "vitest run",

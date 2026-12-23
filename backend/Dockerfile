@@ -13,7 +13,7 @@ RUN apt-get update \
 # الاعتماديات أولاً (طبقة تُخزَّن ما دامت requirements لم تتغير)
 # حاوية التطوير المحلية: مجموعة التشغيل + أدوات التطوير (uvicorn/qdrant/pytest)
 COPY requirements.txt requirements-dev.txt ./
-RUN pip install --no-cache-dir -r requirements.txt -r requirements-dev.txt
+RUN pip install --index-url https://pypi.org/simple --timeout 180 --retries 5 --no-cache-dir -r requirements.txt -r requirements-dev.txt
 
 # شيفية التطبيق
 COPY app ./app

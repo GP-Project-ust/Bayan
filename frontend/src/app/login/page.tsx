@@ -13,6 +13,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Lock, LogIn, Mail } from "lucide-react";
 
 import { login } from "@/lib/auth";
+import { loginDestination } from "@/lib/access";
 
 function LoginForm() {
   const router = useRouter();
@@ -22,7 +23,7 @@ function LoginForm() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const nextPath = searchParams.get("next") || "/platform/onboarding";
+  const nextPath = searchParams.get("next");
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -30,8 +31,8 @@ function LoginForm() {
     setError("");
     setBusy(true);
     try {
-      await login(email.trim(), password);
-      router.push(nextPath);
+      const result = await login(email.trim(), password);
+      router.replace(loginDestination(result.principal, nextPath));
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "تعذر تسجيل الدخول — حاول مجدداً."
@@ -120,7 +121,7 @@ export default function LoginPage() {
         <div className="mb-6 text-center">
           <h1 className="text-3xl font-bold text-[#0A2342]">منصة بيان</h1>
           <p className="mt-2 text-sm text-slate-600">
-            دخول مدير التهيئة — التهيئة الذكية والمعرفة الدلالية
+             دخول موحد — مساحة العمل المناسبة لصلاحيات حسابك
           </p>
         </div>
         <Suspense

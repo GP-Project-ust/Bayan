@@ -25,8 +25,14 @@ def _parse_sse_frames(text: str) -> list[tuple[str, dict]]:
 
 
 def test_stream_meta_first_and_final_last(client):
-    with client.stream("POST", "/api/v1/chat/stream",
-                       json={"question": "كم عدد الطلاب في كل برنامج؟"}) as response:
+    with client.stream(
+        "POST",
+        "/api/v1/chat/stream",
+        json={
+            "question": "كم عدد الطلاب في كل برنامج؟",
+            "scene_id": "v_student_profile",
+        },
+    ) as response:
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/event-stream")
         text = "".join(response.iter_text())
@@ -44,8 +50,14 @@ def test_stream_meta_first_and_final_last(client):
 
 
 def test_stream_sql_agent_card_carries_sql_and_rows(client):
-    with client.stream("POST", "/api/v1/chat/stream",
-                       json={"question": "من الطلاب الذين عليهم رسوم متأخرة؟"}) as response:
+    with client.stream(
+        "POST",
+        "/api/v1/chat/stream",
+        json={
+            "question": "من الطلاب الذين عليهم رسوم متأخرة؟",
+            "scene_id": "v_student_profile",
+        },
+    ) as response:
         text = "".join(response.iter_text())
     frames = _parse_sse_frames(text)
 
@@ -58,8 +70,14 @@ def test_stream_sql_agent_card_carries_sql_and_rows(client):
 
 def test_stream_rag_route_for_regulation_question(client):
     """سؤال لوائح يوجه للـ RAG — التوجيه القاعدي يعمل عبر البث أيضًا."""
-    with client.stream("POST", "/api/v1/chat/stream",
-                       json={"question": "ما هي شروط الترقية وفق اللائحة؟"}) as response:
+    with client.stream(
+        "POST",
+        "/api/v1/chat/stream",
+        json={
+            "question": "ما هي شروط الترقية وفق اللائحة؟",
+            "scene_id": "v_student_profile",
+        },
+    ) as response:
         text = "".join(response.iter_text())
     frames = _parse_sse_frames(text)
     final = [d for e, d in frames if e == "final"][0]
@@ -73,7 +91,11 @@ def test_stream_rejects_invalid_question(client):
 
 
 def test_stream_preserves_conversation_id(client):
-    payload = {"question": "كم عدد الطلاب؟", "conversation_id": "fixed-42"}
+    payload = {
+        "question": "كم عدد الطلاب؟",
+        "conversation_id": "fixed-42",
+        "scene_id": "v_student_profile",
+    }
     with client.stream("POST", "/api/v1/chat/stream", json=payload) as response:
         text = "".join(response.iter_text())
     frames = _parse_sse_frames(text)
@@ -81,6 +103,21 @@ def test_stream_preserves_conversation_id(client):
     final = frames[-1][1]
     assert meta["conversation_id"] == "fixed-42"
     assert final["conversation_id"] == "fixed-42"
+
+
+def test_stream_without_manual_scene_selection_finishes_successfully(client):
+    with client.stream(
+        "POST",
+        "/api/v1/chat/stream",
+        json={"question": "كم عدد الطلاب المسجلين في كل برنامج؟"},
+    ) as response:
+        assert response.status_code == 200
+        text = "".join(response.iter_text())
+
+    frames = _parse_sse_frames(text)
+    assert frames[0][0] == "meta"
+    assert frames[-1][0] == "final"
+    assert not any(event == "error" for event, _ in frames)
 
 
 def test_stream_final_table_absent_without_results(client):
@@ -105,8 +142,12 @@ def _database_available() -> bool:
         return False
 
 
-def _stream_question(client, question: str) -> dict:
-    with client.stream("POST", "/api/v1/chat/stream", json={"question": question}) as response:
+def _stream_question(client, question: str, scene_id: str = "v_student_profile") -> dict:
+    with client.stream(
+        "POST",
+        "/api/v1/chat/stream",
+        json={"question": question, "scene_id": scene_id},
+    ) as response:
         text = "".join(response.iter_text())
     frames = _parse_sse_frames(text)
     return [d for e, d in frames if e == "final"][0]
@@ -116,9 +157,23 @@ def _stream_question(client, question: str) -> dict:
     not _database_available(),
     reason="قاعدة الجامعة التجريبية غير متاحة — شغّل make dev-db",
 )
-def test_stream_final_carries_table_with_live_db(client):
+def test_stream_final_carries_table_with_live_db(client, monkeypatch):
     """مع القاعدة الحية: الحدث الختامي يحمل جدول النتائج (عقد تحديث ADR-003)."""
-    final = _stream_question(client, "كم عدد الطلاب في كل برنامج؟")
+    # The shared legacy fixture is a technical bootstrap admin, not an
+    # institutional data consumer. Grant an explicit viewer scope for this
+    # positive SQL-table test without weakening the default role policy.
+    from app.core.config import get_settings
+    from app.main import app
+
+    service = app.state.auth_service
+    token = client.headers["Authorization"].removeprefix("Bearer ")
+    principal = service.validate_token(token)
+    # Explicitly bind the test database to the authenticated fixture tenant.
+    monkeypatch.setattr(get_settings(), "catalog_tenant_id", principal.tenant_id)
+    service._repository._memberships[principal.user_id].update(
+        roles=["viewer"], allowed_views=["v_program_stats"],
+    )
+    final = _stream_question(client, "كم عدد الطلاب في كل برنامج؟", scene_id="v_program_stats")
     table = final["table"]
     assert table is not None
     assert table["columns"][0] == "program_name"

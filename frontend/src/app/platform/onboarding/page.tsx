@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
-import { OnboardingAuthGate, OnboardingWorkspace } from "@/components/onboarding";
+import { OnboardingAuthGate } from "@/components/onboarding";
+import { PlatformOrganizations } from "@/components/onboarding/PlatformOrganizations";
 
 export const metadata: Metadata = {
   title: "التهيئة الذكية والمعرفة الدلالية | بيان",
@@ -9,7 +10,7 @@ export const metadata: Metadata = {
 export default function OnboardingPage() {
   return (
     <OnboardingAuthGate nextPath="/platform/onboarding">
-      <OnboardingWorkspace />
+      <PlatformOrganizations />
     </OnboardingAuthGate>
   );
 }

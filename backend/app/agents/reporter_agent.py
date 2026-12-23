@@ -204,6 +204,8 @@ def reporter_agent_node(
                     "تعذر إصدار ملف التقرير الرسمي القابل للتنزيل لعدم توفر هوية "
                     "الجلسة الموثقة في سياق التنفيذ."
                 ).strip(),
+                # نفس عقد report_error في فرع الفشل أعلاه — الواجهة تعرضه للمستخدم
+                "report_error": "تعذر إصدار التقرير الرسمي لغياب هوية المنشئ الموثقة.",
                 "agent_trace": [
                     {
                         "agent": REPORTER_AGENT_NAME,
@@ -240,6 +242,9 @@ def reporter_agent_node(
             )
             return {
                 "answer": f"{fallback_answer}\n{exc.message}".strip(),
+                # عقد الواجهة (chat/stream/frontend) يعرض «لم يُنشأ الملف: …» من
+                # هذا الحقل — بلاه يسكت خط الفشل كلياً رغم قراءة الطرفين له.
+                "report_error": exc.message,
                 "agent_trace": [
                     {
                         "agent": REPORTER_AGENT_NAME,

@@ -39,6 +39,24 @@ from app.services.onboarding.workflow import (
     synchronize_semantic_catalog,
 )
 from app.services.onboarding.workflow import sync as workflow_sync
+from app.services.onboarding.workflow.models import compute_progress
+
+
+def test_progress_uses_published_sources_not_unselected_stale_sources():
+    org = {
+        "status": "active",
+        "intake": {"approved": True},
+        "data_sources": [
+            {"id": "selected", "status": "connected"},
+            {"id": "stale", "status": "pending"},
+        ],
+        "discovery": {"status": "completed"},
+        "domains": [{"status": "approved"}],
+        "concepts": [{"status": "approved"}],
+        "relationships": [{"status": "approved"}],
+        "activation": {"semantic_publication": {"source_ids": ["selected"]}},
+    }
+    assert compute_progress(org) == 100
 
 
 def _deterministic_test_embedder() -> OfficialEmbeddingService:
@@ -334,6 +352,80 @@ def test_full_stages_0_to_8_with_sqlite_pgvector_and_catalog_v2(
     assert len(manifest["stages"]) == 9
 
 
+def test_discovery_can_target_selected_source_without_touching_other_sources(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    primary_db = tmp_path / "primary.sqlite"
+    extra_db = tmp_path / "extra.sqlite"
+    _create_sample_sqlite(primary_db)
+    with sqlite3.connect(extra_db) as conn:
+        conn.execute("CREATE TABLE extra_table (id INTEGER PRIMARY KEY, title TEXT NOT NULL)")
+    monkeypatch.setenv("BAYAN_SQLITE_ROOT", str(tmp_path))
+
+    service = OnboardingWorkflowService(repository=InMemoryOnboardingStateRepository())
+    org = service.create_organization({"name": "جامعة الاختيار", "sector": "التعليم العالي"})
+    org_id = org["id"]
+    service.approve_intake(org_id, "د. سارة أحمد")
+    org = service.add_data_source(
+        org_id,
+        {
+            "name": "المصدر الأساسي",
+            "engine": "sqlite",
+            "database": primary_db.name,
+            "read_only": True,
+        },
+    )
+    primary_id = org["data_sources"][0]["id"]
+    org = service.add_data_source(
+        org_id,
+        {"name": "مصدر إضافي", "engine": "sqlite", "database": extra_db.name, "read_only": True},
+    )
+    extra_source = next(src for src in org["data_sources"] if src["name"] == "مصدر إضافي")
+    extra_id = extra_source["id"]
+
+    with pytest.raises(ValidationError):
+        service.run_discovery(org_id, operator_name="د. سارة أحمد", source_ids=[])
+    with pytest.raises(OnboardingError):
+        service.run_discovery(org_id, operator_name="د. سارة أحمد", source_ids=["src-missing"])
+
+    org = service.run_discovery(
+        org_id,
+        operator_name="د. سارة أحمد",
+        source_ids=[primary_id],
+    )
+    discovered_names = {item["name"] for item in org["physical_catalog"]}
+    assert "extra_table" not in discovered_names
+    assert "students" in discovered_names
+    extra_after = next(src for src in org["data_sources"] if src["id"] == extra_id)
+    assert extra_after["status"] == "pending"
+    assert extra_after["table_count"] == 0
+    assert org["discovery"]["status"] == "completed"
+
+    # المصدر الإضافي غير المكتشف يبقى pending ولا يعيق التفعيل أو الفهرسة
+    org = service.bulk_approve_stage(org_id, stage="domains", operator_name="د. سارة أحمد")
+    org = service.bulk_approve_stage(org_id, stage="concepts", operator_name="د. سارة أحمد")
+    org = service.bulk_approve_stage(org_id, stage="relationships", operator_name="د. سارة أحمد")
+    readiness = get_activation_readiness(service, org_id)
+    assert readiness["ready"] is True
+    assert readiness["blockers"] == []
+
+    sem_repo = InMemorySemanticRepository(dimensions=8)
+    bridge = SemanticKnowledgeBridge(
+        repository=sem_repo, embedder=_deterministic_test_embedder()
+    )
+    org = activate_organization(service, org_id, operator_name="د. سارة أحمد", bridge=bridge)
+    assert org["status"] == "active"
+    assert org["activation"]["semantic_publication"]["source_ids"] == [primary_id]
+    indexed_sources = {
+        entry.source_id for entry in sem_repo.list_active_views(tenant_id=org["tenant_id"])
+    }
+    assert indexed_sources == {primary_id}
+    extra_after = next(src for src in org["data_sources"] if src["id"] == extra_id)
+    assert extra_after["status"] == "pending"
+    assert extra_after["table_count"] == 0
+
+
 def test_domain_grounding_rejects_hallucinated_refs_and_reset_cascades() -> None:
     tables = [
         {
@@ -489,6 +581,37 @@ def test_activation_does_not_persist_before_semantic_publication(
 
     assert service.organization["status"] == "pending"
     assert "activation" not in service.organization
+
+
+def test_activation_readiness_blocks_when_catalog_source_disconnected() -> None:
+    service = _TransactionalTestService(
+        {
+            "id": "org-test",
+            "status": "pending",
+            "intake": {"approved": True},
+            "data_sources": [
+                {"id": "src-live", "status": "connected"},
+                {"id": "src-extra", "status": "pending"},
+            ],
+            "discovery": {"status": "completed"},
+            "physical_catalog": [
+                {
+                    "name": "students",
+                    "source_id": "src-extra",
+                    "object_type": "table",
+                }
+            ],
+            "domains": [{"id": "d1", "status": "approved"}],
+            "concepts": [{"id": "c1", "status": "approved"}],
+            "relationships": [],
+            "escalations": [],
+        }
+    )
+
+    readiness = get_activation_readiness(service, "org-test")
+
+    assert readiness["ready"] is False
+    assert any(blocker["code"] == "sources_disconnected" for blocker in readiness["blockers"])
 
 
 def test_sync_does_not_persist_before_semantic_publication() -> None:

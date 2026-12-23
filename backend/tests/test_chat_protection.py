@@ -11,12 +11,47 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
 from tests.conftest import _build_auth_service
 
 QUESTION = "كم عدد الطلاب في كل كلية؟"
+PAYLOAD = {"question": QUESTION, "scene_id": "v_student_profile"}
+
+
+@pytest.fixture(autouse=True)
+def approved_scene(monkeypatch):
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    def resolve(principal, scene_id):
+        if scene_id not in principal.allowed_views:
+            raise AuthorizationError("scene_access_denied", "المشهد غير متاح.")
+        return {"id": scene_id, "name_ar": "الطلاب", "table_names": ["students"]}
+
+    monkeypatch.setattr("app.api.v1.endpoints.chat.resolve_scene_for_principal", resolve)
+    monkeypatch.setattr("app.api.v1.endpoints.conversations.resolve_scene_for_principal", resolve)
+
+
+@pytest.fixture()
+def client() -> TestClient:
+    """عميل مؤسسي لاختبارات سلوك المحادثة؛ حساب الخدمة يظل بدور تقني افتراضياً."""
+    app.state.auth_service = _build_auth_service()
+    repository = app.state.auth_service._repository
+    # In-memory bootstrap users are platform_admin by default; grant the test
+    # account an employee role so these tests exercise the allowed chat path.
+    user_id = next(iter(repository._users))
+    repository._memberships[user_id]["roles"] = ["analyst"]
+    repository._memberships[user_id]["allowed_views"] = ["v_student_profile"]
+    with TestClient(app) as test_client:
+        login = test_client.post(
+            "/api/v1/auth/login",
+            json={"email": "tester@bayan.local", "password": "Test1234"},
+        )
+        assert login.status_code == 200
+        test_client.headers.update({"Authorization": f"Bearer {login.json()['token']}"})
+        yield test_client
 
 
 def _login(client: TestClient, email: str, password: str) -> str:
@@ -40,6 +75,26 @@ def test_chat_stream_without_token_is_rejected(bare_client):
     assert response.status_code == 401
 
 
+def test_platform_service_account_cannot_use_chat():
+    """صلاحية تهيئة المنصة لا تمنح وصولاً ضمنياً إلى محادثات المؤسسة."""
+    app.state.auth_service = _build_auth_service()
+    with TestClient(app) as service_client:
+        login = service_client.post(
+            "/api/v1/auth/login",
+            json={"email": "tester@bayan.local", "password": "Test1234"},
+        )
+        assert login.status_code == 200
+        service_client.headers.update({"Authorization": f"Bearer {login.json()['token']}"})
+        for path in ("/api/v1/chat", "/api/v1/chat/stream"):
+            response = service_client.post(path, json={"question": QUESTION})
+            assert response.status_code == 403
+            assert response.json()["detail"]["code"] == "permission_denied"
+        for path in ("/api/v1/conversations", "/api/v1/conversations/old-link"):
+            response = service_client.get(path)
+            assert response.status_code == 403
+            assert response.json()["detail"]["code"] == "permission_denied"
+
+
 def test_chat_with_revoked_token_is_rejected(client):
     token = client.headers["Authorization"].removeprefix("Bearer ")
     client.post("/api/v1/auth/logout")
@@ -61,7 +116,7 @@ def test_conversations_without_token_are_rejected(bare_client):
 # --------------------------------------------------------------------- السجل
 
 def test_chat_persists_to_server_history(client):
-    body = client.post("/api/v1/chat", json={"question": QUESTION}).json()
+    body = client.post("/api/v1/chat", json=PAYLOAD).json()
     conversation_id = body["conversation_id"]
 
     listing = client.get("/api/v1/conversations").json()
@@ -81,16 +136,20 @@ def test_conversation_isolation_between_users():
 
     app.state.auth_service = _build_auth_service()
     repository = app.state.auth_service._repository
-    repository.create_user(
+    user_id = next(iter(repository._users))
+    repository._memberships[user_id]["roles"] = ["analyst"]
+    repository._memberships[user_id]["allowed_views"] = ["v_student_profile"]
+    other_user = repository.create_user(
         email="other@bayan.local",
         password_hash=hash_password("Other1234"),
         display_name="مستخدم ثانٍ",
         tenant_id="test-tenant",
     )
+    repository._memberships[other_user["user_id"]]["roles"] = ["analyst"]
     with TestClient(app) as first:
         token1 = _login(first, "tester@bayan.local", "Test1234")
         first.headers.update({"Authorization": f"Bearer {token1}"})
-        body = first.post("/api/v1/chat", json={"question": QUESTION}).json()
+        body = first.post("/api/v1/chat", json=PAYLOAD).json()
         conversation_id = body["conversation_id"]
     with TestClient(app) as second:
         token2 = _login(second, "other@bayan.local", "Other1234")
@@ -104,9 +163,21 @@ def test_conversation_isolation_between_users():
 
 def test_conversation_delete_by_owner(client):
     conversation_id = client.post(
-        "/api/v1/chat", json={"question": QUESTION}
+        "/api/v1/chat", json=PAYLOAD
     ).json()["conversation_id"]
     assert client.delete(f"/api/v1/conversations/{conversation_id}").status_code == 200
+    assert client.get(f"/api/v1/conversations/{conversation_id}").status_code == 404
+
+
+def test_revoking_scene_hides_saved_conversation(client):
+    conversation_id = client.post(
+        "/api/v1/chat", json=PAYLOAD
+    ).json()["conversation_id"]
+    repository = app.state.auth_service._repository
+    user_id = next(iter(repository._users))
+    repository._memberships[user_id]["allowed_views"] = []
+
+    assert client.get("/api/v1/conversations").json()["conversations"] == []
     assert client.get(f"/api/v1/conversations/{conversation_id}").status_code == 404
 
 
@@ -119,9 +190,9 @@ def test_chat_rate_limit_returns_429(client, monkeypatch):
         "app.api.v1.endpoints.chat.get_settings",
         lambda: Settings(chat_rate_limit_per_minute=2, _env_file=None),
     )
-    assert client.post("/api/v1/chat", json={"question": QUESTION}).status_code == 200
-    assert client.post("/api/v1/chat", json={"question": QUESTION}).status_code == 200
-    response = client.post("/api/v1/chat", json={"question": QUESTION})
+    assert client.post("/api/v1/chat", json=PAYLOAD).status_code == 200
+    assert client.post("/api/v1/chat", json=PAYLOAD).status_code == 200
+    response = client.post("/api/v1/chat", json=PAYLOAD)
     assert response.status_code == 429
     assert response.json()["detail"]["code"] == "rate_limited"
     assert int(response.headers["Retry-After"]) >= 1
@@ -141,21 +212,22 @@ def test_login_rate_limit_returns_429(bare_client):
 # --------------------------------------------------------------------- RBAC
 
 def test_viewer_role_sees_only_allowed_views():
-    """فتحة الأدوار: المالك/المسؤول يريان الكل؛ المحلل/المشاهد على نطاقه."""
+    """فتحة الأدوار: المديرون يَرَون الكتالوج المؤهل؛ الموظف بنطاق منح محدد."""
     from app.services.auth.roles import resolve_allowed_views
 
-    # مالك أو مسؤول: كل المشاهد دائماً
-    assert resolve_allowed_views(["owner"], ["v_student_profile"]) is None
-    assert resolve_allowed_views(["admin"], []) is None
-    # بلا أدوار مؤسسية وبلا نطاق: سلوك ما قبل النظام (الكل)
-    assert resolve_allowed_views(["platform_admin"], []) is None
+    # The tenant boundary remains in force for managers.
+    assert resolve_allowed_views(["owner"], ["v_student_profile"]) == ["v_student_profile"]
+    assert resolve_allowed_views(["admin"], []) == []
+    # Technical onboarding roles do not grant access to institutional SQL views.
+    assert resolve_allowed_views(["platform_admin"], []) == []
     # مشاهد بنطاق صريح: المشاهد المسموحة حصراً (تنظيف الفراغات فقط —
     # وإسقاط الأسماء غير المعروفة مسؤولية get_catalog المجمدة كما صُممت)
     assert resolve_allowed_views(
         ["viewer"], ["v_student_profile", " v_fees_summary "]
     ) == ["v_student_profile", "v_fees_summary"]
-    # مشاهد بلا نطاق مضبوط: حتى الآن كل المشاهد (حتى يضبط المشغّل)
-    assert resolve_allowed_views(["viewer"], []) is None
+    # Missing or empty explicit grants deny all views.
+    assert resolve_allowed_views(["viewer"], []) == []
+    assert resolve_allowed_views(["analyst"], None) == []
 
 
 def test_principal_carries_allowed_views_and_org_permissions():

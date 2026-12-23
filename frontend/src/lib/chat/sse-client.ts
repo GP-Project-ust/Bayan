@@ -219,6 +219,7 @@ export async function streamChat(
         question: trimmed,
         conversation_id: request.conversation_id || null,
         history: (request.history ?? []).slice(-10),
+        ...(request.scene_id ? { scene_id: request.scene_id } : {}),
       }),
       signal: options?.signal,
     });
@@ -239,19 +240,32 @@ export async function streamChat(
         return;
       }
       let detail = "";
+      let detailCode = `http_${response.status}`;
       try {
         const errJson = await response.json();
-        detail = errJson?.detail ? String(errJson.detail) : JSON.stringify(errJson);
+        const rawDetail = errJson?.detail;
+        if (rawDetail && typeof rawDetail === "object") {
+          if (typeof rawDetail.code === "string" && rawDetail.code) detailCode = rawDetail.code;
+          detail =
+            typeof rawDetail.message === "string"
+              ? rawDetail.message
+              : JSON.stringify(rawDetail);
+        } else if (typeof rawDetail === "string") {
+          detail = rawDetail;
+        } else {
+          detail = JSON.stringify(errJson);
+        }
       } catch {
         detail = await response.text().catch(() => "");
       }
 
       callbacks.onError?.({
-        code: `http_${response.status}`,
+        code: detailCode,
         message:
           response.status >= 500
             ? "تعذر إكمال الطلب بسبب خطأ في الخادم (HTTP " + response.status + ")."
-            : "رفض الخادم الطلب (HTTP " + response.status + ")" + (detail ? ` — ${detail}` : "."),
+            : detail ||
+              "رفض الخادم الطلب (HTTP " + response.status + ").",
       });
       return;
     }
