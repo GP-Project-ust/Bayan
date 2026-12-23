@@ -10,7 +10,8 @@ from decimal import Decimal
 from typing import Any, Mapping, Sequence
 
 from app.schemas.chat import ChartPayload
-from app.services.analytics.semantics import additive, excluded, label as column_label, prioritize
+from app.services.analytics.semantics import additive, excluded, prioritize
+from app.services.analytics.semantics import label as column_label
 
 DEFAULT_MAX_POINTS = 50
 _PIE_MAX_SLICES = 8
@@ -193,7 +194,9 @@ def build_chart(
         return None
     safe_rows = list(rows)
     numeric, categorical, temporal = _column_kinds(safe_rows)
-    numeric = prioritize([c for c in numeric if not excluded(c, column_metadata)], question, column_metadata)
+    numeric = prioritize(
+        [c for c in numeric if not excluded(c, column_metadata)], question, column_metadata,
+    )
     categorical = [c for c in categorical if not excluded(c, column_metadata)]
     if any(
         row.get(column) is not None and _number(row.get(column)) is None
@@ -241,7 +244,10 @@ def build_chart(
             is_sum = additive(measure, metadata)
             aggregate = math.fsum if is_sum else statistics.fmean
             values = [aggregate(group_values) for _, group_values in groups]
-            measure_title = measure_name if unique else f"{'مجموع' if is_sum else 'متوسط'} {measure_name}"
+            measure_title = (
+                measure_name if unique
+                else f"{'مجموع' if is_sum else 'متوسط'} {measure_name}"
+            )
             return _payload(
                 chart_type="bar",
                 title=f"{measure_title} حسب {category_name}",

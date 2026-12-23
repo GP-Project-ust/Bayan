@@ -89,7 +89,6 @@ def chat_stream(request: ChatRequest, http_request: Request) -> StreamingRespons
     allowed_views = resolve_allowed_views(principal.roles, principal.allowed_views)
     scene = _resolve_request_scene(principal, request.scene_id)
     from app.llm.provider import active_provider
-    from app.services.ai_settings.runtime import use_ai_config
 
     try:
         effective = tenant_runtime_config(tenant_id)

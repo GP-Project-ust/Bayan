@@ -25,7 +25,12 @@ from app.services.auth.members import (
     MemberValidationError,
 )
 from app.services.auth.repository import AuthSchemaConflictError
-from app.services.auth.schemas import MemberCreate, MemberResponse, MemberUpdate
+from app.services.auth.schemas import (
+    GrantableSceneResponse,
+    MemberCreate,
+    MemberResponse,
+    MemberUpdate,
+)
 from app.services.auth.tenant_scope import TenantContext
 from app.services.onboarding.governance.identity import (
     AuthorizationError,
@@ -137,6 +142,17 @@ def list_members(
         return [
             MemberResponse.from_record(member)
             for member in service.list_members(principal, limit=limit, offset=offset)
+        ]
+
+
+@router.get("/grantable-scenes", response_model=list[GrantableSceneResponse])
+def list_grantable_scenes(
+    principal: MemberPrincipal, service: Members,
+) -> list[GrantableSceneResponse]:
+    with _member_errors():
+        return [
+            GrantableSceneResponse(**scene)
+            for scene in service.list_grantable_views(principal)
         ]
 
 

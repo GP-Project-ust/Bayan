@@ -2,6 +2,7 @@
 
 import csv
 import os
+import re
 import secrets
 import subprocess
 from pathlib import Path
@@ -79,17 +80,29 @@ def run():
         dialog.get_by_label("اسم الموظف").fill("موظف اختبار")
         dialog.get_by_label("البريد الإلكتروني").fill("viewer@bayan.test")
         dialog.get_by_label("كلمة المرور").fill(password)
-        # Invalid view grants must not be saved; the form remains correctable.
-        dialog.get_by_label("المشاهد المسموحة").fill("v_unavailable_for_ui_test")
-        dialog.get_by_role("button", name="حفظ العضوية").click()
-        expect(dialog.get_by_role("alert")).to_contain_text("راجع الحقول")
-        expect(dialog.get_by_label("البريد الإلكتروني")).to_have_value("viewer@bayan.test")
-        dialog.get_by_label("المشاهد المسموحة").fill("v_student_profile")
+        # Only scenes from the tenant's grant authority are offered; the API
+        # still rejects an invalid grant even if a client bypasses the checkboxes.
+        scene = dialog.get_by_role("checkbox", name=re.compile("v_student_profile"))
+        expect(scene).to_have_count(1)
+        expect(dialog.get_by_role(
+            "checkbox", name=re.compile("v_unavailable_for_ui_test")
+        )).to_have_count(0)
+        scene.check()
         dialog.get_by_role("button", name="حفظ العضوية").click()
         member = page.get_by_role("row").filter(has_text="viewer@bayan.test")
         expect(member).to_contain_text("مشاهد")
         expect(member).to_contain_text("v_student_profile")
         owner_token = token_from(page)
+        rejected = page.request.post(
+            API + "/users", headers=bearer(owner_token),
+            data={
+                "display_name": "موظف مرفوض", "email": "invalid@bayan.test",
+                "password": password, "role": "viewer",
+                "allowed_views": ["v_unavailable_for_ui_test"],
+            },
+        )
+        assert rejected.status == 422
+        assert rejected.json()["detail"]["code"] == "invalid_scene_grant"
         viewer = browser.new_page(viewport={"width": 390, "height": 844})
         viewer.goto(ORIGIN + "/settings/members")
         viewer.wait_for_url("**/login?**")
@@ -136,7 +149,9 @@ def run():
                 })
 
         page.on("response", collect_audit_page)
-        page.get_by_role("link", name="سجل التدقيق", exact=True).click()
+        page.get_by_role("navigation", name="إدارة المؤسسة").get_by_role(
+            "link", name="سجل التدقيق", exact=True
+        ).click()
         expect(page.get_by_role("heading", name="سجل التدقيق")).to_be_visible()
         next_page = page.get_by_role("button", name="التالي")
         expect(next_page).to_be_enabled()
@@ -216,7 +231,7 @@ def run():
         # Reactivate the same member with a deliberately empty grant.
         member.get_by_role("button", name="تعديل موظف اختبار").click()
         dialog.get_by_label("دور الموظف").select_option("viewer")
-        dialog.get_by_label("المشاهد المسموحة").fill("")
+        dialog.get_by_role("checkbox", name=re.compile("v_student_profile")).uncheck()
         dialog.get_by_label("تفعيل العضوية").check()
         dialog.get_by_role("button", name="حفظ العضوية").click()
         expect(member).to_contain_text("نشط")
@@ -254,7 +269,9 @@ def run():
         assert res.status == 403
         res = admin.request.get(API + "/users", headers={**admin_headers, "X-Bayan-Tenant-Id": "foreign-tenant"})
         assert res.status == 403
-        admin.get_by_role("link", name="سجل التدقيق", exact=True).click()
+        admin.get_by_role("navigation", name="إدارة المؤسسة").get_by_role(
+            "link", name="سجل التدقيق", exact=True
+        ).click()
         admin.get_by_label("القرار").select_option("denied")
         admin.get_by_role("button", name="تطبيق", exact=True).click()
         expect(admin.locator("details").filter(has_text="تعديل عضوية").first).to_be_visible()
@@ -275,15 +292,22 @@ def token_from(page):
 
 
 def check_limited_role(page, role):
-    expect(page.get_by_role("main").get_by_role("alert")).to_contain_text("هذه المساحة متاحة")
-    expect(page.get_by_role("button", name="إضافة موظف")).to_have_count(0)
-    page.goto(ORIGIN + "/settings/audit")
-    expect(page.get_by_role("main").get_by_role("alert")).to_contain_text("هذه المساحة متاحة")
-    expect(page.get_by_role("button", name="تصدير الصفحة CSV")).to_have_count(0)
+    # Limited roles land on their own workspace after login and cannot enter
+    # institution administration; the shell shows a denial alert instead.
+    page.wait_for_url("**/chat")
     token = token_from(page)
     headers = bearer(token)
     identity = page.request.get(API + "/auth/me", headers=headers)
     assert identity.status == 200 and identity.json()["principal"]["roles"] == [role]
+    for route, admin_button in (
+        ("/settings/members", "إضافة موظف"),
+        ("/settings/audit", "تصدير الصفحة CSV"),
+    ):
+        page.goto(ORIGIN + route)
+        expect(page.get_by_role("main").get_by_role("alert")).to_contain_text(
+            "هذه المساحة غير متاحة"
+        )
+        expect(page.get_by_role("button", name=admin_button)).to_have_count(0)
     for endpoint in ("users", "audit", "audit/export.csv"):
         assert page.request.get(API + "/" + endpoint, headers=headers).status == 403
     return token

@@ -16,7 +16,6 @@ from app.services.auth.authorization import AuthorizationEngine
 from app.services.auth.roles import (
     ORG_ROLES,
     PERMISSION_CHAT_USE,
-    PERMISSION_CONVERSATIONS_EXPORT,
     PERMISSION_DOCUMENTS_READ,
     PERMISSION_DOCUMENTS_UPLOAD,
     PERMISSION_REPORTS_CREATE,

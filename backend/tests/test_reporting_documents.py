@@ -8,7 +8,6 @@ from app.services.reporting.composer import compose_report_document
 from app.services.reporting.documents import render_docx, render_pdf, render_xlsx
 from app.services.reporting.planner import build_report_plan
 
-
 STATE = {
     "question": "تقرير عدد الطلاب",
     "answer": "عدد الطلاب 12",

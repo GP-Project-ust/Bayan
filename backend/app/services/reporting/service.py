@@ -6,8 +6,8 @@ from app.services.auth.security.agent_access import current_agent_access
 from app.services.auth.security.gateway import QueryGateway
 from app.services.onboarding.governance.identity import AuthorizationError
 from app.services.reporting import store
-from app.services.reporting.documents import render_csv, render_docx, render_pdf, render_xlsx
 from app.services.reporting.composer import compose_report_document
+from app.services.reporting.documents import render_csv, render_docx, render_pdf, render_xlsx
 from app.services.reporting.intent import report_format
 from app.services.reporting.planner import build_report_plan
 
@@ -33,7 +33,9 @@ def authorize(access, metadata):
             principal, access.grants, access.resolver, scene_id=metadata.get("scene_id"),
         )
         if gateway.report_scope() != metadata["scope"]:
-            raise AuthorizationError("report_access_changed", "تغيرت صلاحيات البيانات؛ أعد طلب التقرير.")
+            raise AuthorizationError(
+                "report_access_changed", "تغيرت صلاحيات البيانات؛ أعد طلب التقرير.",
+            )
 
 
 def create_report(state: dict, format_name: str | None = None) -> dict:

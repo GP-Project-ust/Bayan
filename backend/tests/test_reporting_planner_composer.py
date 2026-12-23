@@ -8,7 +8,6 @@ from app.services.auth.security.agent_access import AgentAccess
 from app.services.reporting.composer import compose_report_document
 from app.services.reporting.planner import build_report_plan
 
-
 STATE = {
     "question": "أنشئ تقريرًا عن عدد الطلاب حسب البرنامج خلال الفصل الأول 2026",
     "answer": "تم استخراج 2 نتيجة مطابقة من قاعدة البيانات.",

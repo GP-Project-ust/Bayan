@@ -59,7 +59,9 @@ def test_llm_cannot_route_small_talk_to_sql(monkeypatch):
     )
     monkeypatch.setattr(
         "app.agents.supervisor.get_llm",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("LLM must not route small talk")),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("LLM must not route small talk")
+        ),
     )
     route, plan, _ = build_route_plan("كيف الأخبار؟")
     assert route == DIRECT_ROUTE

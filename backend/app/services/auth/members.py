@@ -103,11 +103,11 @@ def _load_tenant_onboarding_organizations(tenant_id: str) -> list[Mapping[str, A
     ]
 
 
-def _approved_onboarding_view_counts(tenant_id: str) -> Counter[str]:
-    """Count approved, eligible scenes in this tenant's onboarding state."""
+def _approved_onboarding_scenes(tenant_id: str) -> list[Mapping[str, Any]]:
+    """Return approved, eligible scenes in this tenant's onboarding state."""
     from app.services.scenes import list_organization_scenes
 
-    counts: Counter[str] = Counter()
+    scenes: list[Mapping[str, Any]] = []
     for organization in _load_tenant_onboarding_organizations(tenant_id):
         for scene in list_organization_scenes(organization):
             name = str(scene.get("id") or "").strip()
@@ -117,8 +117,16 @@ def _approved_onboarding_view_counts(tenant_id: str) -> Counter[str]:
                 and name
                 and classification in _ELIGIBLE_CLASSIFICATIONS
             ):
-                counts[name] += 1
-    return counts
+                scenes.append(scene)
+    return scenes
+
+
+def _approved_onboarding_view_counts(tenant_id: str) -> Counter[str]:
+    """Count approved, eligible scenes in this tenant's onboarding state."""
+    return Counter(
+        str(scene.get("id") or "").strip()
+        for scene in _approved_onboarding_scenes(tenant_id)
+    )
 
 
 def validate_catalog_grants(tenant_id: str, views: tuple[str, ...]) -> None:
@@ -189,6 +197,73 @@ def validate_catalog_grants(tenant_id: str, views: tuple[str, ...]) -> None:
         )
 
 
+def list_grantable_views(tenant_id: str) -> list[dict[str, str]]:
+    """Return exactly the scenes this tenant may grant to a member.
+
+    Uses the same authority as ``validate_catalog_grants``: the static demo
+    catalog in explicit demo mode, otherwise indexed semantic views plus
+    approved onboarding scenes. Ambiguous or foreign names are never offered.
+    """
+    from app.core.config import get_settings
+
+    try:
+        cfg = get_settings()
+        source = str(cfg.catalog_source).strip().lower()
+        if source == "static_v1":
+            if tenant_id != DEFAULT_TENANT_ID or tenant_id != cfg.catalog_tenant_id:
+                raise CatalogScopeUnavailable("Static demo catalog is not tenant authority")
+            from app.agents.sql_catalog import get_catalog
+
+            return [
+                {"id": entry.view, "name_ar": entry.description}
+                for entry in get_catalog(tenant_id=tenant_id)
+            ]
+        if source not in {"auto", "semantic_v2"}:
+            raise CatalogScopeUnavailable("Unknown catalog configuration")
+        from psycopg.errors import UndefinedTable
+
+        from app.services.onboarding.indexing import PgVectorSemanticRepository
+
+        try:
+            entries = PgVectorSemanticRepository().list_active_views(
+                tenant_id=tenant_id,
+                allowed_views=None,
+                allowed_classifications=tuple(sorted(_ELIGIBLE_CLASSIFICATIONS)),
+            )
+        except UndefinedTable:
+            entries = []
+        indexed_counts: Counter[str] = Counter()
+        labels: dict[str, str] = {}
+        for entry in entries:
+            if (
+                entry.tenant_id == tenant_id
+                and entry.entry_type == "view"
+                and entry.indexing_state == "indexed"
+                and entry.classification.lower() in _ELIGIBLE_CLASSIFICATIONS
+            ):
+                indexed_counts[entry.technical_name] += 1
+                labels.setdefault(
+                    entry.technical_name, entry.label_ar or entry.technical_name,
+                )
+        approved_counts: Counter[str] = Counter()
+        for scene in _approved_onboarding_scenes(tenant_id):
+            name = str(scene.get("id") or "").strip()
+            approved_counts[name] += 1
+            labels.setdefault(name, str(scene.get("name_ar") or name))
+        grantable = [
+            {"id": name, "name_ar": labels[name]}
+            for name in labels
+            if indexed_counts[name] <= 1
+            and approved_counts[name] <= 1
+            and (indexed_counts[name] or approved_counts[name])
+        ]
+        return sorted(grantable, key=lambda item: (item["name_ar"], item["id"]))
+    except CatalogScopeUnavailable:
+        raise
+    except Exception as exc:
+        raise CatalogScopeUnavailable("Authoritative catalog unavailable") from exc
+
+
 class MemberService:
     def __init__(
         self,
@@ -209,6 +284,9 @@ class MemberService:
         self, principal: Principal | None, *, limit: int = 50, offset: int = 0,
     ) -> list[MemberRecord]:
         return self._members.list_members(self._context(principal), limit=limit, offset=offset)
+
+    def list_grantable_views(self, principal: Principal | None) -> list[dict[str, str]]:
+        return list_grantable_views(self._context(principal).tenant_id)
 
     def create_member(
         self, principal: Principal | None, *, email: str, display_name: str,

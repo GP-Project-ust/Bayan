@@ -5,7 +5,6 @@ import { Pencil, Plus, RefreshCw, X } from "lucide-react";
 import type { AuthPrincipal } from "@/lib/auth";
 import { canEdit, pageSize, request, roles, viewNames, type Member, type Role } from "@/lib/institution/admin";
 import { Pager } from "./Pager";
-import { onboardingApi } from "@/lib/onboarding-api";
 
 type Props = {user: AuthPrincipal; report: (e: unknown) => string};
 export function MemberPanel({user, report}: Props) {
@@ -64,19 +63,11 @@ function MemberEditor({user, report, member, close, saved}: Props & {
   const allowed = role === "analyst" || role === "viewer";
   useEffect(() => {
     const controller = new AbortController();
-    async function loadScenes() {
-      try {
-        const organizations = await onboardingApi.listOrganizations();
-        const lists = await Promise.all(organizations.map(async org => {
-          const result = await request(`/onboarding/organizations/${encodeURIComponent(org.id)}/scenes`, {signal: controller.signal});
-          return result.json() as Promise<{id: string; name_ar: string; approved: boolean}[]>;
-        }));
-        if (!controller.signal.aborted) setSceneOptions(Array.from(new Map(lists.flat()
-          .filter(scene => scene.approved).map(scene => [scene.id, scene])).values()));
-      } catch (e) { if (!controller.signal.aborted) setSceneError(report(e)); }
-      finally { if (!controller.signal.aborted) setLoadingScenes(false); }
-    }
-    void loadScenes();
+    request("/users/grantable-scenes", {signal: controller.signal})
+      .then(result => result.json() as Promise<{id: string; name_ar: string}[]>)
+      .then(scenes => { if (!controller.signal.aborted) setSceneOptions(scenes); })
+      .catch(e => { if (!controller.signal.aborted) setSceneError(report(e)); })
+      .finally(() => { if (!controller.signal.aborted) setLoadingScenes(false); });
     return () => controller.abort();
   }, [report]);
   useEffect(() => {

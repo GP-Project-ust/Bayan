@@ -35,6 +35,10 @@ def test_chat_rejects_empty_question(client):
 def test_chat_preserves_conversation_id(client):
     body = client.post(
         "/api/v1/chat",
-        json={"question": "كم عدد أعضاء هيئة التدريس؟", "conversation_id": "fixed-id-123", "scene_id": "v_student_profile"},
+        json={
+            "question": "كم عدد أعضاء هيئة التدريس؟",
+            "conversation_id": "fixed-id-123",
+            "scene_id": "v_student_profile",
+        },
     ).json()
     assert body["conversation_id"] == "fixed-id-123"

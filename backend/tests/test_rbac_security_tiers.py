@@ -1081,6 +1081,118 @@ def test_member_grants_accept_approved_onboarding_scenes_before_indexing(monkeyp
     validate("tenant-a", ("v_approved", "v_masked", "v_restricted"))
 
 
+def test_list_grantable_views_returns_only_unambiguous_approved_scenes(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.core.config import get_settings
+    from app.services.auth import members
+    from app.services.onboarding import indexing, persistence
+
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "catalog_source", "auto")
+    monkeypatch.delenv("BAYAN_ENV", raising=False)
+    monkeypatch.delenv("BAYAN_ONBOARDING_STATE_BACKEND", raising=False)
+
+    organizations = {
+        "org-a": _scene_org("org-a", "tenant-a", [
+            ("v_approved", "approved", "public"),
+            ("v_masked", "approved", "masked"),
+            ("v_pending", "pending", "public"),
+            ("v_blacklist", "approved", "blacklist"),
+            ("v_ambiguous", "approved", "public"),
+        ]),
+        "org-a-copy": _scene_org("org-a-copy", "tenant-a", [
+            ("v_ambiguous", "approved", "public"),
+        ]),
+        "org-b": _scene_org("org-b", "tenant-b", [
+            ("v_foreign", "approved", "public"),
+        ]),
+    }
+    snapshot = persistence.StateSnapshot(
+        state={"organizations": organizations}, version=1,
+    )
+
+    class FakeStateRepository:
+        def load_snapshot(self):
+            return snapshot
+
+    monkeypatch.setattr(
+        persistence, "create_state_repository", lambda **_: FakeStateRepository(),
+    )
+
+    class FakeCatalog:
+        def list_active_views(self, **kwargs):
+            assert kwargs["allowed_views"] is None
+            assert set(kwargs["allowed_classifications"]) == {
+                "public", "masked", "restricted",
+            }
+            return [
+                SimpleNamespace(
+                    technical_name="v_indexed", tenant_id="tenant-a",
+                    entry_type="view", indexing_state="indexed",
+                    classification="public", label_ar="عرض مفهرس",
+                ),
+                SimpleNamespace(
+                    technical_name="v_duplicate_index", tenant_id="tenant-a",
+                    entry_type="view", indexing_state="indexed",
+                    classification="public", label_ar="مكرر",
+                ),
+                SimpleNamespace(
+                    technical_name="v_duplicate_index", tenant_id="tenant-a",
+                    entry_type="view", indexing_state="indexed",
+                    classification="public", label_ar="مكرر",
+                ),
+                SimpleNamespace(
+                    technical_name="v_secret", tenant_id="tenant-a",
+                    entry_type="view", indexing_state="indexed",
+                    classification="blacklist", label_ar="سري",
+                ),
+            ]
+
+    monkeypatch.setattr(indexing, "PgVectorSemanticRepository", FakeCatalog)
+
+    scenes = members.list_grantable_views("tenant-a")
+    assert {scene["id"] for scene in scenes} == {
+        "v_approved", "v_masked", "v_indexed",
+    }
+    assert scenes == sorted(scenes, key=lambda item: (item["name_ar"], item["id"]))
+    assert all(scene["name_ar"] for scene in scenes)
+    assert members.list_grantable_views("tenant-b") == [
+        {"id": "v_foreign", "name_ar": "v_foreign"},
+    ]
+
+
+def test_grantable_scenes_api_requires_member_permission_and_tenant_catalog(
+    auth_repo, member_api, monkeypatch,
+):
+    from app.core.config import get_settings
+
+    client, _ = member_api
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "catalog_source", "static_v1")
+    monkeypatch.setattr(cfg, "catalog_tenant_id", "university-demo")
+    _, _, owner_token = _manager(auth_repo, tenant="university-demo")
+    _, _, viewer_token = _manager(
+        auth_repo, tenant="university-demo", role="viewer",
+        views=("v_student_profile",),
+    )
+    url = "/api/v1/users/grantable-scenes"
+    assert client.get(url).status_code == 401
+    denied = client.get(url, headers=_bearer(viewer_token))
+    assert denied.status_code == 403
+    response = client.get(url, headers=_bearer(owner_token))
+    assert response.status_code == 200, response.text
+    scenes = response.json()
+    assert {scene["id"] for scene in scenes} == {
+        "v_student_profile", "v_fees_summary", "v_program_stats",
+    }
+    assert all(scene["name_ar"] for scene in scenes)
+    _, _, foreign_token = _manager(auth_repo, tenant="tenant-b")
+    foreign = client.get(url, headers=_bearer(foreign_token))
+    assert foreign.status_code == 503
+    assert foreign.json()["detail"]["code"] == "member_service_unavailable"
+
+
 def test_member_grants_fail_closed_when_onboarding_state_is_unavailable(monkeypatch):
     from types import SimpleNamespace
 
@@ -2838,13 +2950,15 @@ def test_live_guarded_sql_postgres(pg_dsn, auth_repo, scoped_semantic_repo):
 
     schema = "release_" + uuid4().hex[:12]
     repo = scoped_semantic_repo
-    user, owner, _ = _manager(auth_repo)
+    user, query_ctx, _ = _manager(
+        auth_repo, role="analyst", views=("v_contacts",),
+    )
     _, manager, _ = _manager(auth_repo)
     store = RestrictedGrantStore(auth_repo)
     entry = _contacts(schema=schema, level="restricted")
     _publish(repo, entry)
     gateway = QueryGateway(
-        owner.principal, store,
+        query_ctx.principal, store,
         lambda ctx: QuerySource(ctx.tenant_id, "source-a", repo, lambda: psycopg.connect(pg_dsn)),
     )
     with psycopg.connect(pg_dsn) as conn:

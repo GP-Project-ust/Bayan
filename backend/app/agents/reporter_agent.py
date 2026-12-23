@@ -184,7 +184,9 @@ def reporter_agent_node(state: AgentState) -> dict:
             if isinstance(artifact_title, str) and artifact_title.strip():
                 document = document.model_copy(update={"title": artifact_title})
             output["report_document"] = document.model_dump()
-            output["agent_trace"][0]["note"] = "إنشاء تقارير PDF وWord وExcel من المخرجات المصرح بها"
+            output["agent_trace"][0]["note"] = (
+                "إنشاء تقارير PDF وWord وExcel من المخرجات المصرح بها"
+            )
         except AuthorizationError as exc:
             if exc.code in {"permission_denied", "resource_access_denied"}:
                 output["report_error"] = (

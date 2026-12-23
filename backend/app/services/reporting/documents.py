@@ -182,7 +182,10 @@ def render_docx(state: dict, title: str, document: ReportDocument | None = None)
             parts.append(_paragraph(section_title, bold=True))
             parts.append(_docx_table(
                 ["المؤشر", "القيمة"],
-                [[metric.label, metric.formatted or _format_number(metric.value)] for metric in report.metrics],
+                [
+                    [metric.label, metric.formatted or _format_number(metric.value)]
+                    for metric in report.metrics
+                ],
             ))
         elif kind == "charts" and report.charts:
             parts.append(_paragraph(section_title, bold=True))
@@ -198,7 +201,9 @@ def render_docx(state: dict, title: str, document: ReportDocument | None = None)
                 rows = [[cell for cell in row] for row in table.rows]
                 parts.append(_docx_table(labels, rows))
                 if table.truncated:
-                    parts.append(_paragraph("تنبيه: النتائج مقتطعة؛ الجدول يغطي الصفوف المستلمة فقط."))
+                    parts.append(_paragraph(
+                        "تنبيه: النتائج مقتطعة؛ الجدول يغطي الصفوف المستلمة فقط."
+                    ))
         elif kind == "insights" and report.conclusions:
             parts.append(_paragraph(section_title, bold=True))
             for item in report.conclusions:
@@ -233,13 +238,19 @@ def render_docx(state: dict, title: str, document: ReportDocument | None = None)
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("[Content_Types].xml", (
             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            '<Default Extension="rels" '
+            'ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Override PartName="/word/document.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.'
+            'wordprocessingml.document.main+xml"/>'
             '</Types>'
         ))
         archive.writestr("_rels/.rels", (
-            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
+            'relationships">'
+            '<Relationship Id="rId1" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+            'officeDocument" Target="word/document.xml"/>'
             '</Relationships>'
         ))
         archive.writestr("word/document.xml", body)
@@ -323,14 +334,18 @@ def render_xlsx(rows: list[dict], document: ReportDocument | None = None) -> byt
     sheet.freeze_panes = "A2"
     for index, column in enumerate(columns, start=1):
         letter = sheet.cell(row=1, column=index).column_letter
-        sheet.column_dimensions[letter].width = max(14, min(42, len(_plain(column_label(column))) + 6))
+        width = max(14, min(42, len(_plain(column_label(column))) + 6))
+        sheet.column_dimensions[letter].width = width
 
     if document is not None and document.metrics:
         metrics_sheet = workbook.create_sheet("المؤشرات")
         metrics_sheet.sheet_view.rightToLeft = True
         metrics_sheet.append(["المؤشر", "القيمة"])
         for metric in document.metrics:
-            value = metric.value if isinstance(metric.value, (int, float)) and not isinstance(metric.value, bool) else _plain(metric.value)
+            numeric_value = isinstance(metric.value, (int, float)) and not isinstance(
+                metric.value, bool,
+            )
+            value = metric.value if numeric_value else _plain(metric.value)
             metrics_sheet.append([_plain(metric.label), value])
         _style_sheet(metrics_sheet, [38, 20])
 
@@ -428,7 +443,10 @@ def _render_pdf_document(state: dict, title: str, document: ReportDocument | Non
             for label, value in points:
                 if pdf.get_y() > pdf.h - pdf.b_margin - 14:
                     pdf.add_page()
-                write_line(5.4, _plain(f"{label}: {_format_number(value)}"), size=9, color=(51, 65, 85))
+                write_line(
+                    5.4, _plain(f"{label}: {_format_number(value)}"),
+                    size=9, color=(51, 65, 85),
+                )
                 bar = max(1.5, abs(value) / peak * max_bar)
                 y = pdf.get_y() + 0.2
                 pdf.set_fill_color(0, 118, 129) if value >= 0 else pdf.set_fill_color(180, 75, 56)
@@ -441,11 +459,17 @@ def _render_pdf_document(state: dict, title: str, document: ReportDocument | Non
         pdf.set_y(14)
         write_line(11, _plain(report.title), size=18, color=(10, 35, 66))
         write_line(6.5, _plain(report.description), size=9.5, color=(71, 85, 105))
-        write_line(6, _plain(f"تاريخ الإنشاء: {_generated_label(report.generated_at)}"), size=9, color=(100, 116, 139))
+        write_line(
+            6, _plain(f"تاريخ الإنشاء: {_generated_label(report.generated_at)}"),
+            size=9, color=(100, 116, 139),
+        )
         if report.period:
             write_line(6, _plain(f"الفترة الزمنية: {report.period}"), size=9, color=(100, 116, 139))
         if report.status != "ready":
-            write_line(6, _plain(f"حالة التقرير: {_status_label(report.status)}"), size=9, color=(180, 83, 9))
+            write_line(
+                6, _plain(f"حالة التقرير: {_status_label(report.status)}"),
+                size=9, color=(180, 83, 9),
+            )
 
         for kind, section_title in _ordered_sections(report):
             if kind == "summary" and report.summary:
@@ -463,15 +487,26 @@ def _render_pdf_document(state: dict, title: str, document: ReportDocument | Non
             elif kind == "table" and report.tables:
                 for table in report.tables:
                     heading(table.title or section_title)
-                    labels = table.column_labels or [column_label(column) for column in table.columns]
+                    labels = table.column_labels or [
+                        column_label(column) for column in table.columns
+                    ]
                     for row in table.rows:
-                        cells = [
-                            f"{_plain(labels[index] if index < len(labels) else table.columns[index] if index < len(table.columns) else '')}: {_format_number(value)}"
-                            for index, value in enumerate(row)
-                        ]
+                        cells = []
+                        for index, value in enumerate(row):
+                            label_text = (
+                                labels[index] if index < len(labels)
+                                else table.columns[index] if index < len(table.columns)
+                                else ""
+                            )
+                            cells.append(f"{_plain(label_text)}: {_format_number(value)}")
                         write_line(6, " | ".join(cells), size=9, color=(51, 65, 85))
                     if table.truncated:
-                        write_line(6, "تنبيه: النتائج مقتطعة؛ الجدول يغطي الصفوف المستلمة فقط.", size=9, color=(180, 83, 9))
+                        write_line(
+                            6,
+                            "تنبيه: النتائج مقتطعة؛ الجدول يغطي الصفوف المستلمة فقط.",
+                            size=9,
+                            color=(180, 83, 9),
+                        )
             elif kind == "insights" and report.conclusions:
                 heading(section_title)
                 for item in report.conclusions:
@@ -489,7 +524,8 @@ def _render_pdf_document(state: dict, title: str, document: ReportDocument | Non
         pdf.ln(2)
         write_line(
             5.5,
-            "حدود التقرير: تقرير آلي من البيانات المصرح بها، لا يثبت السببية ولا يضيف بيانات خارج المخرجات المتاحة.",
+            "حدود التقرير: تقرير آلي من البيانات المصرح بها، لا يثبت السببية "
+            "ولا يضيف بيانات خارج المخرجات المتاحة.",
             size=8.5,
             color=(100, 116, 139),
         )

@@ -27,7 +27,10 @@ _TREND = re.compile(
     r"اتجاه|تطور|نمو|تراجع|انخفاض|ارتفاع|شهري|سنوي|ربع\s+سنوي|زمني|خلال\s+الفترة|عبر\s+الزمن",
     re.I,
 )
-_DETAILED = re.compile(r"تفصيلي|تفصيلية|قائمة|أسماء|اسماء|اذكر|اعرض|كل\s+الطلاب|كل\s+السجلات|تفاصيل", re.I)
+_DETAILED = re.compile(
+    r"تفصيلي|تفصيلية|قائمة|أسماء|اسماء|اذكر|اعرض|كل\s+الطلاب|كل\s+السجلات|تفاصيل",
+    re.I,
+)
 _EXPLICIT_PERIOD = re.compile(
     r"(?P<lead>خلال|منذ|في)\s+(?:الفترة\s+)?(?P<phrase>[^،,.؟?!\n]{2,60})", re.I
 )
@@ -116,7 +119,9 @@ def _period(rows: Sequence[Mapping[str, Any]], question: str) -> str | None:
         ):
             days = [day for day in parsed if day is not None]
             start, end = min(days), max(days)
-            return start.isoformat() if start == end else f"من {start.isoformat()} إلى {end.isoformat()}"
+            if start == end:
+                return start.isoformat()
+            return f"من {start.isoformat()} إلى {end.isoformat()}"
     return None
 
 

@@ -184,6 +184,37 @@ def select_label(page: ChromePage, label_text: str, value: str):
     fill_label(page, label_text, value)
 
 
+def set_scene_checkbox(page: ChromePage, scene_id: str, checked: bool):
+    scene = json.dumps(scene_id)
+    wanted = json.dumps(checked)
+    page.wait(f"""[...document.querySelectorAll('dialog[open] label')].some(n =>
+      n.innerText.includes({scene}) && n.querySelector('input[type=checkbox]'))""")
+    ok = page.evaluate(f"""(() => {{
+      const label = [...document.querySelectorAll('dialog[open] label')].find(n =>
+        n.innerText.includes({scene}) && n.querySelector('input[type=checkbox]'));
+      const field = label?.querySelector('input[type=checkbox]');
+      if (!field) return false;
+      if (field.checked !== {wanted}) field.click();
+      return field.checked === {wanted};
+    }})()""")
+    assert ok, f"Could not set scene {scene_id!r} to {checked}; page text: {page.text()[:500]}"
+
+
+def check_limited_role_cdp(page: ChromePage, role: str, token: str):
+    # Limited roles land on /chat and see a denial alert on admin routes.
+    page.wait("location.pathname === '/chat'", 15)
+    status, _, body = api_request("GET", "/auth/me", token)
+    assert status == 200 and json.loads(body)["principal"]["roles"] == [role]
+    for endpoint in ("/users", "/audit", "/audit/export.csv"):
+        status, _, _ = api_request("GET", endpoint, token)
+        assert status == 403, (endpoint, status)
+    for route in ("/settings/members", "/settings/audit"):
+        page.navigate(ORIGIN + route)
+        wait_text(page, "هذه المساحة غير متاحة")
+        text = page.text()
+        assert "إضافة موظف" not in text and "تصدير الصفحة CSV" not in text
+
+
 def run_chrome_cdp(password: str):
     if not CHROME.exists():
         raise RuntimeError(f"Chrome executable not found: {CHROME}")
@@ -233,30 +264,31 @@ def run_chrome_cdp(password: str):
         wait_text(page, "إدارة الموظفين")
         wait_text(page, "owner@bayan.test")
 
-        # Create the viewer through the UI and verify grant validation is correctable.
+        # Create the viewer through the UI and verify only grantable scenes are offered.
         click_text(page, "إضافة موظف")
         page.wait("document.querySelector('dialog[open]') !== null")
         fill_label(page, "اسم الموظف", "موظف اختبار")
         fill_label(page, "البريد الإلكتروني", "viewer@bayan.test")
         fill_label(page, "كلمة المرور", password)
-        fill_label(page, "المشاهد المسموحة", "v_unavailable_for_ui_test")
-        click_text(page, "حفظ العضوية")
-        wait_text(page, "راجع الحقول")
-        fill_label(page, "المشاهد المسموحة", "v_student_profile")
+        set_scene_checkbox(page, "v_student_profile", True)
+        assert "v_unavailable_for_ui_test" not in page.text()
         click_text(page, "حفظ العضوية")
         wait_text(page, "viewer@bayan.test")
         wait_text(page, "v_student_profile")
+        status, _, body = api_request("POST", "/users", owner_token, {
+            "display_name": "موظف مرفوض",
+            "email": "invalid@bayan.test",
+            "password": password,
+            "role": "viewer",
+            "allowed_views": ["v_unavailable_for_ui_test"],
+        })
+        assert status == 422, (status, body)
+        assert json.loads(body)["detail"]["code"] == "invalid_scene_grant"
 
         viewer = chrome_target(ORIGIN + "/settings/members")
         pages.append(viewer)
         viewer_token = login(viewer, "viewer@bayan.test", password)
-        wait_text(viewer, "هذه المساحة متاحة")
-        viewer_status, _, _ = api_request("GET", "/auth/me", viewer_token)
-        assert viewer_status == 200
-        for route in ("/users", "/audit", "/audit/export.csv"):
-            status, _, _ = api_request("GET", route, viewer_token)
-            assert status == 403, (route, status)
-        assert "إضافة موظف" not in viewer.text() and "تصدير الصفحة CSV" not in viewer.text()
+        check_limited_role_cdp(viewer, "viewer", viewer_token)
         owner_token = login(page, "owner@bayan.test", password)
 
         # Revoke the viewer's active session by changing its role; verify the old token is dead.
@@ -430,21 +462,17 @@ def run_chrome_cdp(password: str):
         analyst_page = chrome_target(ORIGIN + "/settings/members")
         pages.append(analyst_page)
         analyst_token = login(analyst_page, "viewer@bayan.test", password)
-        wait_text(analyst_page, "هذه المساحة متاحة")
-        assert api_request("GET", "/users", analyst_token)[0] == 403
-        assert api_request("GET", "/audit", analyst_token)[0] == 403
-        assert api_request("GET", "/audit/export.csv", analyst_token)[0] == 403
-        assert "إضافة موظف" not in analyst_page.text()
+        check_limited_role_cdp(analyst_page, "analyst", analyst_token)
         owner_token = login(page, "owner@bayan.test", password)
         page.evaluate("location.href='/settings/members'")
         wait_text(page, "viewer@bayan.test")
         click_member_edit(page, "viewer@bayan.test", "موظف اختبار")
-        fill_label(page, "تفعيل العضوية", "") if False else None
+        page.wait("document.querySelector('dialog[open]') !== null")
         page.evaluate("""(() => {
           const checkbox = [...document.querySelectorAll('label')].find(l => l.innerText.includes('تفعيل العضوية'))?.querySelector('input[type=checkbox]');
           if (checkbox?.checked) checkbox.click();
         })()""")
-        fill_label(page, "المشاهد المسموحة", "")
+        set_scene_checkbox(page, "v_student_profile", False)
         fill_label(page, "دور الموظف", "viewer")
         click_text(page, "حفظ العضوية")
         page.wait("!document.querySelector('dialog[open]')")
@@ -459,7 +487,6 @@ def run_chrome_cdp(password: str):
           const checkbox = [...document.querySelectorAll('label')].find(l => l.innerText.includes('تفعيل العضوية'))?.querySelector('input[type=checkbox]');
           if (checkbox && !checkbox.checked) checkbox.click();
         })()""")
-        fill_label(page, "المشاهد المسموحة", "")
         click_text(page, "حفظ العضوية")
         page.wait("""!document.querySelector('dialog[open]') &&
           [...document.querySelectorAll('.in-table tbody tr')].some(row =>
@@ -468,7 +495,7 @@ def run_chrome_cdp(password: str):
         fresh = chrome_target(ORIGIN + "/settings/members")
         pages.append(fresh)
         fresh_token = login(fresh, "viewer@bayan.test", password)
-        assert api_request("GET", "/auth/me", fresh_token)[0] == 200
+        check_limited_role_cdp(fresh, "viewer", fresh_token)
         owner_token = login(page, "owner@bayan.test", password)
 
         # Add an admin from the owner UI; verify admin cannot edit owner/admin or

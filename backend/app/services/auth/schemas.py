@@ -39,6 +39,11 @@ class MemberUpdate(BaseModel):
         return self
 
 
+class GrantableSceneResponse(BaseModel):
+    id: str
+    name_ar: str
+
+
 class MemberResponse(BaseModel):
     user_id: str
     membership_id: str

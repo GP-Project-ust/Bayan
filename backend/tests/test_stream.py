@@ -25,8 +25,14 @@ def _parse_sse_frames(text: str) -> list[tuple[str, dict]]:
 
 
 def test_stream_meta_first_and_final_last(client):
-    with client.stream("POST", "/api/v1/chat/stream",
-                       json={"question": "كم عدد الطلاب في كل برنامج؟", "scene_id": "v_student_profile"}) as response:
+    with client.stream(
+        "POST",
+        "/api/v1/chat/stream",
+        json={
+            "question": "كم عدد الطلاب في كل برنامج؟",
+            "scene_id": "v_student_profile",
+        },
+    ) as response:
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/event-stream")
         text = "".join(response.iter_text())
@@ -44,8 +50,14 @@ def test_stream_meta_first_and_final_last(client):
 
 
 def test_stream_sql_agent_card_carries_sql_and_rows(client):
-    with client.stream("POST", "/api/v1/chat/stream",
-                       json={"question": "من الطلاب الذين عليهم رسوم متأخرة؟", "scene_id": "v_student_profile"}) as response:
+    with client.stream(
+        "POST",
+        "/api/v1/chat/stream",
+        json={
+            "question": "من الطلاب الذين عليهم رسوم متأخرة؟",
+            "scene_id": "v_student_profile",
+        },
+    ) as response:
         text = "".join(response.iter_text())
     frames = _parse_sse_frames(text)
 
@@ -58,8 +70,14 @@ def test_stream_sql_agent_card_carries_sql_and_rows(client):
 
 def test_stream_rag_route_for_regulation_question(client):
     """سؤال لوائح يوجه للـ RAG — التوجيه القاعدي يعمل عبر البث أيضًا."""
-    with client.stream("POST", "/api/v1/chat/stream",
-                       json={"question": "ما هي شروط الترقية وفق اللائحة؟", "scene_id": "v_student_profile"}) as response:
+    with client.stream(
+        "POST",
+        "/api/v1/chat/stream",
+        json={
+            "question": "ما هي شروط الترقية وفق اللائحة؟",
+            "scene_id": "v_student_profile",
+        },
+    ) as response:
         text = "".join(response.iter_text())
     frames = _parse_sse_frames(text)
     final = [d for e, d in frames if e == "final"][0]
@@ -73,7 +91,11 @@ def test_stream_rejects_invalid_question(client):
 
 
 def test_stream_preserves_conversation_id(client):
-    payload = {"question": "كم عدد الطلاب؟", "conversation_id": "fixed-42", "scene_id": "v_student_profile"}
+    payload = {
+        "question": "كم عدد الطلاب؟",
+        "conversation_id": "fixed-42",
+        "scene_id": "v_student_profile",
+    }
     with client.stream("POST", "/api/v1/chat/stream", json=payload) as response:
         text = "".join(response.iter_text())
     frames = _parse_sse_frames(text)
@@ -121,7 +143,11 @@ def _database_available() -> bool:
 
 
 def _stream_question(client, question: str, scene_id: str = "v_student_profile") -> dict:
-    with client.stream("POST", "/api/v1/chat/stream", json={"question": question, "scene_id": scene_id}) as response:
+    with client.stream(
+        "POST",
+        "/api/v1/chat/stream",
+        json={"question": question, "scene_id": scene_id},
+    ) as response:
         text = "".join(response.iter_text())
     frames = _parse_sse_frames(text)
     return [d for e, d in frames if e == "final"][0]

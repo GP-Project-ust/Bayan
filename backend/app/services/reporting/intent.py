@@ -2,7 +2,11 @@
 
 import re
 
-_REPORT = re.compile(r"تقر[يى]ر|تقارير|ملخص شامل|صيغة رسمية|\breport\b|\bpdf\b|\bexcel\b|\bxlsx\b|\bcsv\b|\bdocx\b", re.I)
+_REPORT = re.compile(
+    r"تقر[يى]ر|تقارير|ملخص شامل|صيغة رسمية|"
+    r"\breport\b|\bpdf\b|\bexcel\b|\bxlsx\b|\bcsv\b|\bdocx\b",
+    re.I,
+)
 
 
 def report_requested(question: str) -> bool:

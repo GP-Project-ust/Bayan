@@ -89,7 +89,9 @@ def test_refusal_node_answers_explicitly_in_channel():
 def test_stream_refuses_destructive_question_in_channel(client):
     """نهاية إلى نهاية: سؤال #24 يصل المستخدم برفض صريح لا برسالة هيكلية."""
     with client.stream(
-        "POST", "/api/v1/chat/stream", json={"question": ISSUE_24_QUESTION, "scene_id": "v_student_profile"}
+        "POST",
+        "/api/v1/chat/stream",
+        json={"question": ISSUE_24_QUESTION, "scene_id": "v_student_profile"},
     ) as response:
         assert response.status_code == 200
         text = "".join(response.iter_text())

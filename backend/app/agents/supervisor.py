@@ -180,7 +180,11 @@ _DATA_SEEKING_HINTS = re.compile(
 
 def is_general_consultation(question: str) -> bool:
     """هل السؤال استشارة عامة يجيب عنها المشرف مباشرة؟ (بوابة حتمية قابلة للاختبار)."""
-    if _GREETING_ONLY.match(question) or _THANKS_ONLY.match(question) or _SMALL_TALK.match(question):
+    if (
+        _GREETING_ONLY.match(question)
+        or _THANKS_ONLY.match(question)
+        or _SMALL_TALK.match(question)
+    ):
         return True
     candidate = question.strip()
     if (

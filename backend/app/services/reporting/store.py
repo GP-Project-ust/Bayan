@@ -10,8 +10,8 @@ import os
 import sqlite3
 import tempfile
 import time
-from pathlib import Path
 from contextlib import closing
+from pathlib import Path
 from uuid import uuid4
 
 TTL_SECONDS = 3600
@@ -64,6 +64,9 @@ def load(principal, report_id: str) -> tuple[dict, bytes] | None:
         row = connection.execute(
             "SELECT metadata, content FROM reports "
             "WHERE id=? AND tenant=? AND owner=? AND membership=? AND expires>?",
-            (report_id, principal.tenant_id, principal.user_id, principal.membership_id, time.time()),
+            (
+                report_id, principal.tenant_id, principal.user_id,
+                principal.membership_id, time.time(),
+            ),
         ).fetchone()
     return (json.loads(row[0]), row[1]) if row else None

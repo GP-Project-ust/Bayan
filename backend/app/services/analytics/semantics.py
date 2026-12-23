@@ -51,4 +51,7 @@ def additive(column: str, metadata: Mapping | None = None) -> bool:
 
 def prioritize(columns: list[str], question: str, metadata: Mapping | None = None) -> list[str]:
     text = (question or "").casefold()
-    return sorted(columns, key=lambda c: -(int(c.casefold() in text) + int(label(c, metadata) in text)))
+    return sorted(
+        columns,
+        key=lambda c: -(int(c.casefold() in text) + int(label(c, metadata) in text)),
+    )

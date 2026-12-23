@@ -29,7 +29,7 @@ class _TestAuthRepository(InMemoryAuthRepository):
     def find_valid_session(self, token):
         session = super().find_valid_session(token)
         if session and session["email"] == "reader@example.test":
-            return {**session, "roles": ["onboarding_operator"]}
+            return {**session, "roles": ["viewer"]}
         return session
 
 
@@ -63,6 +63,10 @@ def documents_api(monkeypatch, tmp_path, pg_dsn, pg_repository):
             display_name=name,
             tenant_id=tenant,
         )
+        # Document management is permission-based: managers need upload/read,
+        # the reader only needs read.
+        if name != "reader":
+            auth_repository._memberships[user["user_id"]]["roles"] = ["admin"]
         session = auth_repository.create_session(
             user_id=user["user_id"],
             tenant_id=tenant,

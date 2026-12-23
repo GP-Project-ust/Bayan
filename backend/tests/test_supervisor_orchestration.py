@@ -245,7 +245,10 @@ def test_golden_hybrid_flow_passes_policy_context_and_streams_both_outputs(monke
     with client.stream(
         "POST",
         "/api/v1/chat/stream",
-        json={"question": "من الطلاب المتجاوزين لنسبة الغياب المسموحة في اللائحة؟", "scene_id": "v_student_profile"},
+        json={
+            "question": "من الطلاب المتجاوزين لنسبة الغياب المسموحة في اللائحة؟",
+            "scene_id": "v_student_profile",
+        },
     ) as resp:
         assert resp.status_code == 200
         frames = _parse_sse_frames("".join(resp.iter_text()))

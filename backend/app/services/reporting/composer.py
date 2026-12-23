@@ -81,7 +81,8 @@ def _metric_rank(key: str) -> int:
 
 
 def _metrics(analysis: Mapping[str, Any]) -> list[ReportMetric]:
-    labels = analysis.get("metric_labels") if isinstance(analysis.get("metric_labels"), Mapping) else {}
+    metric_labels = analysis.get("metric_labels")
+    labels = metric_labels if isinstance(metric_labels, Mapping) else {}
     raw = analysis.get("metrics") if isinstance(analysis.get("metrics"), Mapping) else {}
     ordered = sorted(raw.items(), key=lambda item: _metric_rank(str(item[0])))
     result: list[ReportMetric] = []

@@ -180,8 +180,10 @@ def _analysis(
             start_date = ordered[0][0].isoformat()
             end_date = ordered[-1][0].isoformat()
             trend = (
-                f"{direction} في {label(numeric[0], column_metadata)} بين {start_date} و{end_date}، "
-                f"اعتمادًا على {'مجموع' if additive(numeric[0], column_metadata) else 'متوسط'} كل تاريخ."
+                f"{direction} في {label(numeric[0], column_metadata)} بين "
+                f"{start_date} و{end_date}، "
+                f"اعتمادًا على {'مجموع' if additive(numeric[0], column_metadata) else 'متوسط'} "
+                "كل تاريخ."
             )
             metrics["trend.period_count"] = len(ordered)
             descriptions.append(trend)
