@@ -48,11 +48,38 @@ class AgentAccess:
             request_id=request_id, started=started, agent_trace=tuple(steps), rows_count=count,
         )
 
+    def _graph_config(self, config=None) -> dict:
+        """هوية الـ Principal تمرر إلى الرسم عبر config الموثوق.
+
+        وكيل التقارير يقرأ الهوية من ``configurable["report_principal"]``
+        (عقد Sprint 3)؛ بدونها لا يستطيع إصدار ملف رسمي. الدمج أسقط حقنها
+        من نقاط النهاية، فحوّلناه إلى حد الثقة هنا ليعمّ invoke وstream معاً
+        ولا يُنسى عند إضافة نقطة اتصال جديدة.
+        """
+        cfg = dict(config or {})
+        configurable = dict(cfg.get("configurable") or {})
+        configurable.setdefault("report_principal", self.principal)
+        cfg["configurable"] = configurable
+        return cfg
+
+    def _invoke_graph(self, ctx, graph, state, config=None):
+        """تشغيل الرسم مع تمرير هوية Principal عبر config الموثوق.
+
+        وكيل التقارير يقرأ الهوية من ``configurable["report_principal"]``
+        (عقد Sprint 3). اختبارات الوكلاء قد تمرر رسوماً زائفة لا تقبل
+        وسيط config — لها نرجع للاستدعاء الموضعي القديم.
+        """
+        cfg = self._graph_config(config)
+        try:
+            return ctx.run(graph.invoke, state, config=cfg)
+        except TypeError:
+            return ctx.run(graph.invoke, state)
+
     def invoke(self, graph, state):
         started = perf_counter()
         ctx = self._context()
         try:
-            result = ctx.run(graph.invoke, state)
+            result = self._invoke_graph(ctx, graph, state)
         except Exception:
             self._record("chat.invoke", "failed", ctx[_request_id], started)
             raise
@@ -72,7 +99,9 @@ class AgentAccess:
         outcome = "failed"
         iterator = None
         try:
-            iterator = ctx.run(graph.stream, state, config=config)
+            iterator = ctx.run(
+                graph.stream, state, config=self._graph_config(config)
+            )
             while True:
                 update = ctx.run(next, iterator, None)
                 if update is None:
