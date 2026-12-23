@@ -977,12 +977,57 @@ def _build_api_client_for_principal(principal, report_service):
     from fastapi.testclient import TestClient
 
     from app.main import app
-    from app.services.auth import AuthService, InMemoryAuthRepository
+    from app.services.auth import AuthService, InMemoryAuthRepository, hash_password
 
     class _StubAuthService(AuthService):
+        """خدمة مصادقة تجريبية بجلسة حية كاملة عبر InMemoryAuthRepository.
+
+        بوابة الوكلاء (AgentAccess/RestrictedGrantStore) تتحقق من عضوية حية
+        وربطها بجلسة سارية عند كل استعلام — لهذا لا يكفي زرع العضوية يدوياً،
+        بل ننشئ مستخدماً حقيقياً وندخل به دخولاً فعلياً ثم نعيد Principal
+        المتوقعة من الجلسة كي تبقى هوية الاختبار متطابقة مع صاحب الجلسة.
+        """
+
         def __init__(self, target_principal):
             super().__init__(repository=InMemoryAuthRepository(), session_ttl_minutes=60)
             self._target = target_principal
+            if target_principal is not None:
+                # مستخدم حقيقي بمعرّف داخلي؛ ننقل العضوية والجلسة بعد ذلك
+                # إلى معرّف الـ Principal الاختبارية كي تتطابق الهوية عبر البوابة.
+                self._repository.create_user(
+                    email=f"{target_principal.user_id}@bayan.test",
+                    password_hash=hash_password("Test1234", iterations=1000),
+                    display_name="مختبر التقارير",
+                    tenant_id=target_principal.tenant_id,
+                )
+                created_user = self._repository.find_user_by_email(
+                    f"{target_principal.user_id}@bayan.test"
+                )
+                internal_id = created_user["user_id"]
+                membership = self._repository._memberships[internal_id]
+                # مطابقة معرّف العضوية مع ما يحمله الـ Principal الاختبارية
+                membership["membership_id"] = target_principal.membership_id
+                membership_id = target_principal.membership_id
+                # نقل العضوية إلى معرّف الـ Principal (تفرد العضوية النشطة)
+                self._repository._memberships[target_principal.user_id] = membership
+                del self._repository._memberships[internal_id]
+                membership.update(
+                    user_id=target_principal.user_id,
+                    roles=list(target_principal.roles),
+                    allowed_views=list(target_principal.allowed_views or ()),
+                )
+                self._repository._users[target_principal.user_id] = created_user
+                del self._repository._users[internal_id]
+                # جلسة حية يحمل معرّفَها الـ Principal نفسه (تطلبها require_live)
+                created = self._repository.create_session(
+                    user_id=target_principal.user_id,
+                    tenant_id=target_principal.tenant_id,
+                    ttl_minutes=60,
+                    membership_id=membership_id,
+                )
+                self._repository._sessions[created["token"]]["session_id"] = (
+                    target_principal.session_id
+                )
 
         def validate_token(self, token: str):
             if token == "valid-token":
@@ -1520,18 +1565,44 @@ def test_phase4_rest_and_sse_with_real_graph_and_bounded_sql_boundary(monkeypatc
     )
 
     monkeypatch.setenv("LLM_PROVIDER", "mock")
+    # بوابة الوكلاء (AgentAccess) تعمل على كتالوج static_v1 لمستأجر الاختبار —
+    # بلاها يرفض configured_source كل استعلام لأن tenant-a ليس مستأجر النشر.
+    monkeypatch.setenv("CATALOG_SOURCE", "static_v1")
+    monkeypatch.setenv("CATALOG_TENANT_ID", "tenant-a")
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
     repo = InMemoryReportRepository()
     svc = ReportService(repository=repo)
     monkeypatch.setattr(reporter_agent, "get_report_service", lambda: svc)
 
-    # استبدال حد تنفيذ SQL الخارجي فقط مع إبقاء المخطط الحقيقي bayan_graph وreporter_agent
+    # استبدال حد تنفيذ SQL الخارجي فقط مع إبقاء المخطط الحقيقي bayan_graph وreporter_agent.
+    # بوابة الوكلاء (QueryGateway) تقرأ عبر gateway._read لا عبر execute_readonly،
+    # لذا نستبدل نقطة القراءة الفعلية داخل البوابة بنتائج حتمية بلا قاعدة بيانات.
+    from app.services.auth.security import gateway as _gateway
+
     monkeypatch.setattr(
         sql_agent,
         "execute_readonly",
         lambda sql: ([{"program": "علوم الحاسوب", "students_count": 42}], 0.01),
     )
 
-    principal = _make_principal(user_id="usr-e2e", tenant_id="tenant-a", roles=("analyst",))
+    def _fake_read(source, plan):
+        return _gateway.ReleasedQuery(
+            rows=[{"program": "علوم الحاسوب", "students_count": 42}],
+            truncated=False,
+            preview=getattr(plan, "sql", "") or "",
+            report_scope=None,
+        )
+
+    monkeypatch.setattr(_gateway, "_read", _fake_read)
+
+    principal = _make_principal(
+        user_id="usr-e2e",
+        tenant_id="tenant-a",
+        roles=("analyst",),
+        allowed_views=("v_student_profile",),
+    )
 
     # محاكاة تمرير Principal الموثقة عبر LangGraph RunnableConfig عند حدود REST/SSE
     class _PrincipalBoundGraph:

@@ -333,6 +333,10 @@ def _build_analysis(raw_analysis: Any) -> tuple[ReportAnalysis | None, bool]:
 def _build_chart(raw_chart: Any) -> tuple[ReportChart | None, bool]:
     if not raw_chart:
         return None, False
+    # محلل Sprint 3 قد يمرر ChartPayload (نموذج pydantic) لا قاموساً خاماً —
+    # نطبّعه عند حدود المحرك كي يقبل العقد المجمد شكليه معاً.
+    if hasattr(raw_chart, "model_dump") and not isinstance(raw_chart, Mapping):
+        raw_chart = raw_chart.model_dump()
     if not isinstance(raw_chart, Mapping):
         raise ReportContextError("invalid_chart", "صيغة الرسم البياني غير صالحة.")
 
