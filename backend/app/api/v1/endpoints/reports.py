@@ -13,7 +13,6 @@ from __future__ import annotations
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
-from starlette.concurrency import run_in_threadpool
 
 from app.services.audit.repository import AuditUnavailable
 from app.services.auth.roles import PERMISSION_CONVERSATIONS_EXPORT
