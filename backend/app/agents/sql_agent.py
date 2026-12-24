@@ -291,19 +291,24 @@ def sql_agent_node(state: AgentState) -> dict:
             pass
         llm = get_llm("sql")
         scene_name = state.get("scene_name") or ""
+        last_reject_hint = "راجع المشاهد والأعمدة المسموحة واستخدم SELECT بسيط بلا استعلامات فرعية."
         for attempt in range(1, MAX_ATTEMPTS + 1):
             if active_provider(get_settings()) == "mock":
                 query = gateway.mock_scene_sql(question, maximum)
             else:
                 if attempt > 1:
-                    messages.append(
-                        build_repair_message("راجع المشاهد والأعمدة المسموحة.", attempt)
-                    )
+                    messages.append(build_repair_message(last_reject_hint, attempt))
                 response = llm.invoke(messages)
                 query = _extract_sql_from_response(getattr(response, "content", response))
             try:
                 result = gateway.execute(query, maximum)
-            except ProjectionRejected:
+            except ProjectionRejected as exc:
+                reason = str(exc).strip()
+                if reason and len(reason) <= 120:
+                    last_reject_hint = (
+                        f"رُفض الاستعلام السابق ({reason}). اكتب SELECT واحدًا بسيطًا "
+                        "بأسماء الأعمدة الصريحة دون SELECT * أو استعلامات فرعية."
+                    )
                 continue
             rows = result.rows
             lines = [f"عدد النتائج: {len(rows)}" if rows else "لم يتم العثور على صفوف مطابقة."]

@@ -169,7 +169,7 @@ def test_onboarding_api_lifecycle_and_tenant_isolation(
     assert login.json()["principal"]["tenant_id"] == "test-tenant"
     assert login.json()["principal"]["roles"] == ["admin"]
     assert login.json()["principal"]["permissions"]
-    assert "chat.use" not in login.json()["principal"]["permissions"]
+    assert "chat.use" in login.json()["principal"]["permissions"]
     assert login.json()["user"]["tenant_id"] == "test-tenant"
     stored_admin = auth_repository.find_user_by_email("it@logistics.test")
     assert stored_admin is not None

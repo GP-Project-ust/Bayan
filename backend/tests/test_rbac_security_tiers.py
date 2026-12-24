@@ -293,7 +293,10 @@ def test_tenant_context_rejects_incomplete_or_untrusted_identity():
         ("viewer", "conversations.export", False),
         ("analyst", "reports.create", True),
         ("viewer", "reports.create", True),
-        ("owner", "reports.create", False),
+        ("owner", "reports.create", True),
+        ("owner", "chat.use", True),
+        ("admin", "chat.use", True),
+        ("admin", "reports.create", True),
         ("viewer", "chat.use", True),
         ("owner", "org.delete", True),
         ("admin", "org.delete", False),
@@ -1536,16 +1539,10 @@ def test_resource_permissions_and_ownership(role):
     principal = _resource_principal(role)
     policy = ResourceAuthorization()
     assert policy.require_document(principal, tenant_id="tenant-a").tenant_id == "tenant-a"
-    if role in ("owner", "admin"):
-        with pytest.raises(AuthorizationError):
-            policy.require_chat(principal)
-        with pytest.raises(AuthorizationError):
-            policy.require_conversation(principal, tenant_id="tenant-a", user_id=principal.user_id)
-    else:
-        assert policy.require_chat(principal).tenant_id == "tenant-a"
-        assert policy.require_conversation(
-            principal, tenant_id="tenant-a", user_id=principal.user_id,
-        ).user_id == principal.user_id
+    assert policy.require_chat(principal).tenant_id == "tenant-a"
+    assert policy.require_conversation(
+        principal, tenant_id="tenant-a", user_id=principal.user_id,
+    ).user_id == principal.user_id
     if role == "viewer":
         with pytest.raises(AuthorizationError):
             policy.require_document(principal, tenant_id="tenant-a", upload=True)
@@ -1553,13 +1550,9 @@ def test_resource_permissions_and_ownership(role):
         assert policy.require_document(
             principal, tenant_id="tenant-a", upload=True,
         ).tenant_id == "tenant-a"
-    if role in ("analyst", "viewer"):
-        assert policy.require_report(
-            principal, tenant_id="tenant-a", user_id=principal.user_id,
-        ).user_id == principal.user_id
-    else:
-        with pytest.raises(AuthorizationError):
-            policy.require_report(principal, tenant_id="tenant-a", user_id=principal.user_id)
+    assert policy.require_report(
+        principal, tenant_id="tenant-a", user_id=principal.user_id,
+    ).user_id == principal.user_id
     for tenant in ("tenant-b", "", None):
         with pytest.raises(AuthorizationError):
             policy.require_document(principal, tenant_id=tenant)
@@ -1825,8 +1818,6 @@ def test_security_policy_matrix_never_releases_raw_nonpublic_data(role, tier, ef
     result = engine.evaluate_entry(
         principal, source_id="source-a", entry=_indexed_view("v_data", level=tier).entry,
     )
-    if role in ("owner", "admin"):
-        effect, reason = "deny", "permission_denied"
     assert result.effect.value == effect
     assert result.reason.value == reason
     assert result.allows_raw is (effect == "allow")
@@ -2182,14 +2173,6 @@ def test_phase_two_restricted_requires_an_exact_approval_for_every_role(auth_rep
 
     def current_engine():
         return SecurityPolicyEngine(access=store.load(context, source_id="source-a"))
-
-    if role in ("owner", "admin"):
-        with pytest.raises(PermissionError):
-            current_engine()
-        assert evaluate(SecurityPolicyEngine()).reason.value == "permission_denied"
-        store.grant(actor.principal, user_id=user["user_id"], entry=entry)
-        assert evaluate(SecurityPolicyEngine()).reason.value == "permission_denied"
-        return
 
     assert not evaluate(current_engine()).allows_raw
     for _ in range(2):

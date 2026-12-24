@@ -278,6 +278,12 @@ class SetupService:
             record["db_password_enc"] = encrypt_secret(payload.password, aad=aad)
         record["db_configured"] = True
         saved = self._repository.save(record)
+        try:
+            from app.services.auth.security.gateway import invalidate_setup_schema_cache
+
+            invalidate_setup_schema_cache(actor.tenant_id)
+        except Exception:  # noqa: BLE001
+            pass
         has_pw = bool(saved.get("db_password_enc"))
         return SetupDatabaseView(
             configured=True,

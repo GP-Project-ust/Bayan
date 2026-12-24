@@ -440,6 +440,11 @@ def build_route_plan(question: str, history: list | None = None) -> tuple[str, l
     # Do not let a probabilistic router turn greetings or small talk into SQL.
     if is_general_consultation(question):
         return DIRECT_ROUTE, [DIRECT_ROUTE], "استشارة عامة — إجابة مباشرة من المشرف"
+    # مسار سريع حتمي لتحويل نتيجة سابقة إلى Word/PDF/Excel دون استدعاء LLM للتوجيه
+    follow_up_intent = detect_official_report_intent(question)
+    if history and _is_report_follow_up(question, follow_up_intent):
+        route, plan = _infer_follow_up_route_plan(history)
+        return route, plan, "توجيه سريع لتحويل نتيجة سابقة إلى تقرير رسمي"
 
     settings = get_settings()
     if active_provider(settings) != "mock":
