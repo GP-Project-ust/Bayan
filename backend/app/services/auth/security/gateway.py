@@ -135,7 +135,7 @@ def configured_source(context: TenantContext) -> QuerySource:
     if cfg.catalog_source == "static_v1" and context.tenant_id == cfg.catalog_tenant_id:
         return QuerySource(
             context.tenant_id, "static_v1", None,
-            partial(psycopg.connect, cfg.odoo_database_url, connect_timeout=3),
+            partial(psycopg.connect, _active_university_dsn(cfg), connect_timeout=3),
         )
     tenant = os.getenv("BAYAN_QUERY_TENANT_ID")
     source_id = os.getenv("BAYAN_QUERY_SOURCE_ID")
@@ -449,3 +449,11 @@ class QueryGateway:
             raise denied() from None
         self._record("allowed", started, len(result.rows), plan)
         return replace(result, report_scope=self._report_scope(source, views))
+
+def _active_university_dsn(cfg) -> str:
+    from app.services.setup.service import resolve_active_database_url
+
+    try:
+        return resolve_active_database_url()
+    except Exception:  # noqa: BLE001
+        return cfg.odoo_database_url

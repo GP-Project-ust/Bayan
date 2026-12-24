@@ -52,7 +52,9 @@ def _check_database() -> bool:
 def _check_university_database() -> bool:
     """فحص الاتصال بقاعدة بيانات الجامعة — الاعتماد الحرج لوكيل SQL."""
     try:
-        with psycopg.connect(get_settings().odoo_database_url, connect_timeout=2):
+        from app.services.setup.service import resolve_active_database_url
+
+        with psycopg.connect(resolve_active_database_url(), connect_timeout=2):
             return True
     except Exception:  # noqa: BLE001 — أي فشل اتصال يعني "غير جاهز"
         return False

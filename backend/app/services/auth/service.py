@@ -236,6 +236,30 @@ class AuthService:
             password_hash=passwords.hash_password(password),
         )
 
+    def count_users(self) -> int:
+        """عدد المستخدمين المسجلين في النسخة — لتحديد هل النسخة جديدة (0 مستخدمين)."""
+        self._repository.ensure_schema()
+        return self._repository.count_users()
+
+    def bootstrap_first_owner(
+        self, *, tenant_id: str, email: str, display_name: str, password: str,
+    ) -> dict[str, Any]:
+        """إنشاء أول حساب مالك (IT Admin) لنسخة جديدة تماماً وتسجيل دخوله فوراً.
+
+        مقفل ذرياً: يرفض بـ AuthenticationError فور وجود أي مستخدم سابق في النسخة.
+        """
+        passwords.validate_password_policy(password)
+        self._repository.ensure_schema()
+        if self._repository.count_users() > 0:
+            raise AuthenticationError("تم إعداد حساب المالك مسبقاً — مسار التهيئة مغلق.")
+        user = self._repository.create_institution_admin(
+            email=email,
+            password_hash=passwords.hash_password(password),
+            display_name=display_name,
+            tenant_id=tenant_id,
+        )
+        return self.login(email=user["email"], password=password)
+
     def account_exists(self, email: str) -> bool:
         """Preflight a globally unique email before provisioning side effects."""
         return self._repository.find_user_by_email(email) is not None

@@ -90,6 +90,10 @@ class Settings(BaseSettings):
     admin_initial_password: str = ""
     admin_tenant_id: str = "university-demo"
 
+    # ---------- التهيئة الأولية للنسخة المؤسسية الواحدة وتشفير الاعتمادات ----------
+    bayan_master_key: str = ""  # مفتاح AEAD (AES-256-GCM) لتشفير اعتمادات قاعدة البيانات
+    setup_token: str = ""  # رمز تهيئة اختياري لحماية أول دخول لمسؤول IT في الإنتاج
+
     # ---------- أدوات التطوير ----------
     # واجهة الاختبار الموحدة (/dev/playground) — تعطَّل في بيئة الإنتاج لاحقاً
     enable_playground: bool = True
