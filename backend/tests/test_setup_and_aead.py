@@ -15,11 +15,13 @@ from app.core.crypto import (
     mask_secret,
 )
 from app.main import app
+from app.services.ai_settings.tenant_service import clear_tenant_keys
 from app.services.auth import AuthService, InMemoryAuthRepository
 from app.services.setup import InMemorySetupRepository, SetupService
 
 
 def _isolated_client(monkeypatch, *, setup_token: str = ""):
+    clear_tenant_keys()
     auth_repo = InMemoryAuthRepository()
     auth_service = AuthService(repository=auth_repo)
     setup_repo = InMemorySetupRepository()
@@ -38,6 +40,7 @@ def _isolated_client(monkeypatch, *, setup_token: str = ""):
     )
     monkeypatch.setattr("app.services.setup.service.get_settings", lambda: fake_settings)
     monkeypatch.setattr("app.core.crypto.get_settings", lambda: fake_settings)
+    monkeypatch.setattr("app.services.ai_settings.service._repository", lambda: None)
 
     app.state.auth_service = auth_service
     app.state.setup_service = setup_service
@@ -187,3 +190,50 @@ def test_fresh_instance_full_setup_flow_and_lockout(monkeypatch):
     assert final_st["setup_completed"] is True
     assert final_st["db_configured"] is True
     assert "UltraSecretDbPassword" not in str(final_st)
+
+
+def test_setup_database_accepts_neon_dsn_and_encrypts_password(monkeypatch):
+    """لصق رابط PostgreSQL/Neon DSN كامل يستخرج كلمة المرور ويشفّرها بـ AEAD."""
+    client, setup_service, setup_repo = _isolated_client(monkeypatch)
+    owner = client.post(
+        "/api/v1/setup/owner",
+        json={
+            "display_name": "مسؤول التقنية",
+            "email": "admin@college.edu",
+            "password": "StrongPassword!2026",
+        },
+    )
+    assert owner.status_code == 201
+    headers = {"Authorization": f"Bearer {owner.json()['token']}"}
+
+    # إعداد نموذج محلي (Ollama) أثناء التهيئة
+    ai_res = client.put(
+        "/api/v1/setup/ai",
+        headers=headers,
+        json={
+            "llm_provider": "ollama",
+            "llm_model": "qwen2.5:14b",
+            "ollama_base_url": "http://localhost:11434",
+        },
+    )
+    assert ai_res.status_code == 200
+    assert ai_res.json()["setup"]["ai_configured"] is True
+
+    # ربط قاعدة بيانات عامة عبر لصق رابط Neon DSN مباشر
+    dsn = "postgresql://bayan_ro:NeonPass!99@ep-square-123.us-east-2.aws.neon.tech:5432/college_db?sslmode=require"
+    db_res = client.put("/api/v1/setup/database", headers=headers, json={"dsn": dsn})
+    assert db_res.status_code == 200
+    view = db_res.json()
+    assert view["host"] == "ep-square-123.us-east-2.aws.neon.tech"
+    assert view["database"] == "college_db"
+    assert view["username"] == "bayan_ro"
+    assert view["sslmode"] == "require"
+    assert "NeonPass" not in str(view)
+
+    stored = setup_repo.load()
+    assert stored["db_password_enc"].startswith("v1:")
+    assert "NeonPass" not in stored["db_password_enc"]
+
+    resolved = setup_service.resolve_active_database_url(tenant_id="inst-single")
+    assert "ep-square-123.us-east-2.aws.neon.tech:5432/college_db" in resolved
+    assert "sslmode=require" in resolved

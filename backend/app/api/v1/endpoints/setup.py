@@ -5,10 +5,12 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 
 from app.api.v1.endpoints.auth import _get_auth_service, _require_principal
-from app.services.ai_settings.models import AISettingsUpdate
+from app.services.ai_settings.models import TenantAISettingsUpdate
 from app.services.ai_settings.service import AISettingsError
-from app.services.ai_settings.service import test_connection as test_ai_connection
-from app.services.ai_settings.service import update as update_ai_settings
+from app.services.ai_settings.tenant_service import (
+    test_tenant_connection,
+    update_for_tenant,
+)
 from app.services.auth import AuthenticationError
 from app.services.setup import (
     SetupDatabaseRequest,
@@ -81,13 +83,15 @@ def setup_institution(
 
 
 @router.put("/ai")
-def setup_ai(payload: AISettingsUpdate, request: Request) -> dict:
+def setup_ai(payload: TenantAISettingsUpdate, request: Request) -> dict:
     """ضبط مزود الذكاء الاصطناعي أثناء التهيئة (أو لاحقاً من الإعدادات)."""
     principal = _require_principal(request)
     setup_service = _get_setup_service(request)
     try:
         setup_service.get_database_view(principal)  # تحقق صلاحية المالك/المسؤول قبل التعديل
-        settings_view = update_ai_settings(payload, actor=principal.user_id)
+        settings_view = update_for_tenant(
+            principal.tenant_id, payload, actor=principal.user_id
+        )
         status_after = setup_service.mark_ai_configured(principal, True)
         return {"ai": settings_view.model_dump(), "setup": status_after.model_dump()}
     except SetupError as exc:
@@ -114,7 +118,7 @@ def setup_ai_test(request: Request) -> dict:
             status_code=exc.status_code,
             detail={"code": exc.code, "message": exc.message},
         ) from exc
-    result = test_ai_connection()
+    result = test_tenant_connection(principal.tenant_id)
     return result.model_dump() if hasattr(result, "model_dump") else dict(result)
 
 
