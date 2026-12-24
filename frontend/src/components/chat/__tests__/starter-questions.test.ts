@@ -26,4 +26,15 @@ describe("ChatInput — الأسئلة الافتتاحية المعتمدة", (
     expect(source).toContain("disabled={isStreaming}");
     expect(source).toContain('dir="rtl"');
   });
+
+  it("لا يطلب اختيار مشهد يدوي قبل إرسال السؤال", () => {
+    expect(source).not.toContain("اختر المشهد");
+    expect(source).not.toContain("bayan-scene-select");
+    const chatInterface = readFileSync(
+      resolve(process.cwd(), "src/components/chat/ChatInterface.tsx"),
+      "utf8"
+    );
+    expect(chatInterface).not.toContain("selectedSceneId");
+    expect(chatInterface).not.toContain("scene_id:");
+  });
 });

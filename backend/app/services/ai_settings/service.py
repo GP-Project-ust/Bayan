@@ -3,11 +3,13 @@
 النموذج: إعدادات البيئة (‎.env) هي الخط الأساس، وأي قيمة حُفظت من الواجهة
 تتجاوزها عند الإقلاع وبعد كل حفظ ناجح. التطبيق يجري على النسخة المشتركة من
 ``get_settings()`` تحت قفل واحد — فترى كل الطلبات اللاحقة القيم الجديدة فوراً
-دون إعادة تشغيل. المفاتيح السحابية تبقى في بيئة التشغيل حصراً (لا تُدار هنا).
+دون إعادة تشغيل. مفاتيح السحابة لا تُحفظ في قاعدة البيانات؛ ويدعم Gemini
+مفتاحًا مؤقتًا من لوحة الإدارة يبقى في ذاكرة عملية الـ API فقط.
 """
 
 from __future__ import annotations
 
+import os
 import threading
 from datetime import datetime, timezone
 from typing import Any
@@ -20,11 +22,16 @@ from app.core.config import (
     get_settings,
 )
 from app.core.logging import logger
-from app.services.ai_settings.models import AISettingsUpdate, AISettingsView
+from app.services.ai_settings.models import (
+    AISettingsUpdate,
+    AISettingsView,
+    GeminiAPIKeyUpdate,
+)
 from app.services.ai_settings.repository import AISettingsRepository
 from app.services.ingestion.runtime import is_postgres_platform, normalize_postgres_dsn
 
 _APPLY_LOCK = threading.RLock()
+_RUNTIME_GEMINI_KEY = ""
 
 # الحقول القابلة للإدارة من الواجهة — لا شيء غيرها يُطبَّق أو يُخزَّن
 _MANAGED_FIELDS = (
@@ -229,6 +236,12 @@ def describe(persisted_identity: str | None = None) -> AISettingsView:
         reindex_required=(
             persisted_identity is not None and persisted_identity != current_identity
         ),
+        gemini_configured=bool(_gemini_api_key()),
+        api_key_configured=(
+            bool(_gemini_api_key())
+            if settings.llm_provider.strip().lower() == "gemini"
+            else bool(_provider_has_api_key(settings.llm_provider.strip().lower()))
+        ),
     )
 
 
@@ -284,6 +297,58 @@ def update(payload: AISettingsUpdate, *, actor: str) -> AISettingsView:
             new_identity,
         )
     return view
+
+
+def _gemini_api_key() -> str:
+    """قراءة مفتاح Gemini مع أولوية المفتاح المُدخل من لوحة الإدارة."""
+    return _RUNTIME_GEMINI_KEY or os.getenv("GEMINI_API_KEY", "").strip() or os.getenv(
+        "GOOGLE_API_KEY", ""
+    ).strip()
+
+
+def configure_gemini(payload: GeminiAPIKeyUpdate, *, actor: str) -> AISettingsView:
+    """تفعيل Gemini وإعداداته مع إبقاء المفتاح خارج PostgreSQL.
+
+    المفتاح المدخل من المتصفح يبقى في ذاكرة عملية الـ API فقط، ويُفقد عند
+    إعادة التشغيل ما لم يكن موجودًا أصلًا في بيئة التشغيل.
+    """
+    global _RUNTIME_GEMINI_KEY
+
+    supplied_key = (payload.api_key or "").strip()
+    api_key = supplied_key or _gemini_api_key()
+    if not api_key:
+        raise AISettingsError(
+            "أدخل مفتاح Gemini API أو اضبط GEMINI_API_KEY/GOOGLE_API_KEY في بيئة التشغيل"
+        )
+
+    changes: dict[str, Any] = {
+        "llm_provider": "gemini",
+        "llm_model": payload.llm_model.strip()
+        if payload.llm_model is not None
+        else "gemini-2.5-flash",
+        "embedding_model": payload.embedding_model.strip()
+        if payload.embedding_model is not None
+        else "",
+    }
+    if payload.embedding_dimensions is not None:
+        changes["embedding_dimensions"] = payload.embedding_dimensions
+
+    # تحقق وحفظ الإعدادات غير السرية أولًا؛ لا يترك المفتاح أثرًا إذا فشل الحفظ.
+    view = update(AISettingsUpdate(**changes), actor=actor)
+    _RUNTIME_GEMINI_KEY = api_key
+    from app.services.ai_settings.runtime import set_runtime_key
+
+    set_runtime_key("gemini", api_key)
+    return view.model_copy(update={"gemini_configured": True, "api_key_configured": True})
+
+
+def clear_runtime_gemini_key() -> None:
+    """مساعدة الاختبارات لمسح مفتاح الذاكرة دون لمس ملف البيئة."""
+    global _RUNTIME_GEMINI_KEY
+    _RUNTIME_GEMINI_KEY = ""
+    from app.services.ai_settings.runtime import clear_runtime_key
+
+    clear_runtime_key("gemini")
 
 
 # -------------------------------------------------------------- فحص الاتصال
@@ -344,13 +409,43 @@ def test_connection() -> dict[str, Any]:
                 _check_result("ollama", False, f"تعذر الوصول إلى Ollama ({type(exc).__name__})")
             )
     else:  # openai / gemini — فحص وجود المفتاح في البيئة (لا تُكشف قيمته أبداً)
-        has_key = _provider_has_api_key(provider)
+        has_key = (
+            bool(_gemini_api_key())
+            if provider == "gemini"
+            else _provider_has_api_key(provider)
+        )
         detail = (
             "المفتاح مضبوط في بيئة التشغيل"
             if has_key
             else f"مفتاح {provider.upper()} غير مضبوط في البيئة — الدردشة والتضمين سيفشلان"
         )
         checks.append(_check_result(f"{provider}_api_key", has_key, detail))
+
+    if provider == "gemini" and _gemini_api_key():
+        try:
+            from app.llm.provider import get_llm
+
+            response = get_llm("supervisor").invoke(
+                "Return only the word OK. Do not include any other text."
+            )
+            content = getattr(response, "content", "")
+            checks.append(
+                _check_result(
+                    "gemini_chat",
+                    bool(str(content).strip()),
+                    "اتصال Gemini للمحادثة يعمل"
+                    if str(content).strip()
+                    else "أعاد Gemini استجابة فارغة",
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 — الفحص يعرض الحالة دون كشف السر
+            checks.append(
+                _check_result(
+                    "gemini_chat",
+                    False,
+                    f"تعذر اختبار محادثة Gemini ({type(exc).__name__})",
+                )
+            )
 
     # فحص التضمين الحي: تضمين جملة قصيرة والتحقق من الأبعاد
     try:

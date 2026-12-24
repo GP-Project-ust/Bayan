@@ -11,16 +11,19 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Home, BookOpen, Settings, Clock3, MessageSquare, PlusCircle, GraduationCap, BookOpenCheck, X,
-  Sparkles,
+  Sparkles, Users, ShieldCheck, Database, Building2,
 } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode, type Ref } from "react";
 import { isSettingsTrailRoute } from "@/lib/settings-navigation";
 import { getApiBaseUrl } from "@/lib/chat/sse-client";
 import { getStoredToken } from "@/lib/auth-token";
+import type { AuthPrincipal } from "@/lib/auth";
+import { hasPermission, homeFor } from "@/lib/access";
 
 export type Screen = "chat" | "admin";
 
 type SidebarProps = {
+  principal: AuthPrincipal;
   mode: Screen; onNewChat?: () => void; activeChat?: string;
   compact?: boolean; menuOpen?: boolean; onClose?: () => void; onNavigate?: () => void;
   asideRef?: Ref<HTMLElement>;
@@ -122,8 +125,10 @@ function ServerHistoryList({ activeChat, onNavigate }: { activeChat?: string; on
   );
 }
 
-export default function Sidebar({ mode, onNewChat, activeChat, compact=false, menuOpen=false, onClose, onNavigate, asideRef }: SidebarProps) {
+export default function Sidebar({ mode, principal, onNewChat, activeChat, compact=false, menuOpen=false, onClose, onNavigate, asideRef }: SidebarProps) {
   const path = usePathname();
+  const canChat = hasPermission(principal, "chat.use");
+  const canManage = hasPermission(principal, "members.manage");
   return (
     <aside ref={asideRef} id="bayan-primary-sidebar" tabIndex={-1} className="app-sidebar"
       data-open={menuOpen ? "true" : "false"} role={compact && menuOpen ? "dialog" : undefined}
@@ -136,21 +141,24 @@ export default function Sidebar({ mode, onNewChat, activeChat, compact=false, me
       <div className="sidebar-rule" />
       {mode === "chat" ? (
         <>
-          <button type="button" className="new-chat-button" onClick={onNewChat}><PlusCircle size={25}/> المحادثة الجديدة</button>
+          {canChat && <button type="button" className="new-chat-button" onClick={() => { onNavigate?.(); if (path === "/chat" && onNewChat) onNewChat(); else window.location.href = "/chat"; }}><PlusCircle size={25}/> المحادثة الجديدة</button>}
           <nav className="side-navigation">
-            <NavigationLink onNavigate={onNavigate} href="/" icon={<Home/>} selected={path === "/"}>الرئيسية</NavigationLink>
-            <NavigationLink onNavigate={onNavigate} href="/sources" icon={<BookOpen/>} selected={path.startsWith("/sources")}>المصادر والمراجع</NavigationLink>
+            <NavigationLink onNavigate={onNavigate} href={homeFor(principal)} icon={<Home/>} selected={path === homeFor(principal)}>مساحة عملي</NavigationLink>
+            {canManage && <NavigationLink onNavigate={onNavigate} href="/settings/members" icon={<Users/>} selected={path === "/settings/members"}>الموظفون والصلاحيات</NavigationLink>}
+            {hasPermission(principal, "onboarding.admin") && <NavigationLink onNavigate={onNavigate} href="/settings/data" icon={<Database/>} selected={path === "/settings/data"}>مصادر المؤسسة ومشاهدها</NavigationLink>}
+            {(hasPermission(principal, "documents.read") || hasPermission(principal, "documents.upload")) && <NavigationLink onNavigate={onNavigate} href="/sources" icon={<BookOpen/>} selected={path.startsWith("/sources")}>المستندات واللوائح</NavigationLink>}
+            {hasPermission(principal, "audit.read") && <NavigationLink onNavigate={onNavigate} href="/settings/audit" icon={<ShieldCheck/>} selected={path === "/settings/audit"}>سجل التدقيق</NavigationLink>}
             <NavigationLink onNavigate={onNavigate} href="/settings" icon={<Settings/>} selected={path === "/settings"}>الإعدادات</NavigationLink>
           </nav>
-          <div className="sidebar-rule history-rule" />
+          {canChat && <><div className="sidebar-rule history-rule" />
           <Link href="/conversations" className="history-title" onClick={onNavigate} aria-label="فتح سجل المحادثات السابقة"><Clock3 size={24}/> المحادثات السابقة</Link>
-          <ServerHistoryList activeChat={activeChat} onNavigate={onNavigate} />
+          <ServerHistoryList activeChat={activeChat} onNavigate={onNavigate} /></>}
         </>
       ) : (
         <nav className="side-navigation admin-navigation">
-          <NavigationLink onNavigate={onNavigate} href="/" icon={<Home/>}>الرئيسية</NavigationLink>
-          <NavigationLink onNavigate={onNavigate} href="/platform/onboarding" icon={<Sparkles/>} selected={path.startsWith("/platform/onboarding")}>مركز التهيئة الذكية</NavigationLink>
-          <NavigationLink onNavigate={onNavigate} href="/platform/settings" icon={<Settings/>} selected={isSettingsTrailRoute(path)}>الإعدادات</NavigationLink>
+          <NavigationLink onNavigate={onNavigate} href="/platform" icon={<Home/>} selected={path === "/platform"}>نظرة عامة</NavigationLink>
+          <NavigationLink onNavigate={onNavigate} href="/platform/onboarding" icon={<Building2/>} selected={path.startsWith("/platform/onboarding")}>المؤسسات والتهيئة</NavigationLink>
+          {principal.roles.length === 1 && principal.roles[0] === "platform_admin" && <NavigationLink onNavigate={onNavigate} href="/platform/settings" icon={<Settings/>} selected={isSettingsTrailRoute(path)}>إعدادات المنصة</NavigationLink>}
         </nav>
       )}
       {mode === "admin" && <div className="sidebar-rule admin-bottom-rule" />}

@@ -14,10 +14,13 @@
   - اختبارات القاعدة الحية تتخطى تلقائياً (نمط test_playground_and_sql.py).
 """
 
+from types import SimpleNamespace
+
 import psycopg
 import pytest
 
 from app.agents.sql_agent import (
+    _academic_outcomes_unavailable,
     _extract_sql_from_response,
     _select_candidate_views,
     execute_readonly,
@@ -31,6 +34,15 @@ from app.core.config import get_settings
 _CATALOG = get_catalog()
 _ALLOWED_VIEWS = [entry.view for entry in _CATALOG]
 _MAX_ROWS = 1000
+
+
+def test_academic_outcome_questions_do_not_fall_back_to_unrelated_views():
+    fees_only_schema = "v_student_profile (roll_number text)\nv_fees_summary (outstanding numeric)"
+    assert _academic_outcomes_unavailable("تقرير للطلاب الناجحين والراسبين", fees_only_schema)
+    assert not _academic_outcomes_unavailable(
+        "تقرير للطلاب الناجحين والراسبين",
+        fees_only_schema + "\nv_exam_results (grade numeric, result text)",
+    )
 
 
 # ===========================================================================
@@ -243,13 +255,37 @@ class TestConceptMatching:
 # § 5 — اختبار العقدة مع Mock LLM
 # ===========================================================================
 
+@pytest.fixture
+def run_sql_node():
+    """Exercise real request binding with an isolated, authenticated demo reader."""
+    from types import SimpleNamespace
+
+    from app.services.auth import AuthService, InMemoryAuthRepository, hash_password
+    from app.services.auth.security.agent_access import AgentAccess
+
+    repo = InMemoryAuthRepository()
+    tenant = get_settings().catalog_tenant_id
+    user = repo.create_user(
+        email="reader@example.test", password_hash=hash_password("Test1234", iterations=1000),
+        display_name="Reader", tenant_id=tenant,
+    )
+    repo._memberships[user["user_id"]].update(
+        roles=["viewer"], allowed_views=_ALLOWED_VIEWS,
+    )
+    service = AuthService(repository=repo)
+    login = service.login(email=user["email"], password="Test1234")
+    access = AgentAccess(login["principal"], service.restricted_grants())
+    graph = SimpleNamespace(invoke=sql_agent_node)
+    return lambda state: access.invoke(graph, {**state, "tenant_id": tenant})
+
+
 class TestAgentNodeWithMock:
     """اختبارات العقدة الكاملة عبر MockChatModel (LLM_PROVIDER=mock افتراضي)."""
 
-    def test_node_returns_required_keys(self):
+    def test_node_returns_required_keys(self, run_sql_node):
         """العقدة ترجع المفاتيح المطلوبة في AgentState."""
         state = {"question": "كم عدد الطلاب في الجامعة؟"}
-        result = sql_agent_node(state)
+        result = run_sql_node(state)
         # المفاتيح المطلوبة حسب ADR-004
         assert "sql_query" in result
         assert "query_results" in result
@@ -257,19 +293,19 @@ class TestAgentNodeWithMock:
         assert isinstance(result["agent_trace"], list)
         assert len(result["agent_trace"]) > 0
 
-    def test_node_trace_has_required_fields(self):
+    def test_node_trace_has_required_fields(self, run_sql_node):
         """كل trace entry يحوي agent + status + prompt_version."""
         state = {"question": "اعطني قائمة الطلاب"}
-        result = sql_agent_node(state)
+        result = run_sql_node(state)
         trace = result["agent_trace"][0]
         assert trace["agent"] == "sql_agent"
         assert "status" in trace
         assert "prompt_version" in trace
 
-    def test_node_handles_empty_question(self):
+    def test_node_handles_empty_question(self, run_sql_node):
         """السؤال الفارغ لا يُسقط العقدة."""
         state = {"question": ""}
-        result = sql_agent_node(state)
+        result = run_sql_node(state)
         assert "agent_trace" in result
 
 
@@ -280,7 +316,7 @@ class TestAgentNodeWithMock:
 class TestSelfHealingLoop:
     """اختبارات دورة الإصلاح الذاتي عبر كعوب محلية (دون المساس بـ mock.py)."""
 
-    def test_self_healing_succeeds_on_second_attempt(self, monkeypatch):
+    def test_self_healing_succeeds_on_second_attempt(self, monkeypatch, run_sql_node):
         """فشل مصطنع في المحاولة 1 يُصلح في المحاولة 2."""
         call_count = 0
 
@@ -294,17 +330,21 @@ class TestSelfHealingLoop:
                 # محاولة 2: استعلام سليم
                 return "SELECT * FROM v_student_profile LIMIT 10"
 
+        monkeypatch.setattr(
+            "app.agents.sql_agent.get_settings",
+            lambda: SimpleNamespace(llm_provider="ollama", sql_max_rows=_MAX_ROWS),
+        )
         monkeypatch.setattr("app.agents.sql_agent.get_llm", lambda role="sql": StubLLM())
 
         state = {"question": "كم عدد الطلاب؟"}
-        result = sql_agent_node(state)
+        result = run_sql_node(state)
 
         # تحققات النجاح
         assert call_count == 2
         trace = result["agent_trace"][0]
         assert trace["attempts"] == 2
 
-    def test_self_healing_exhausts_three_attempts(self, monkeypatch):
+    def test_self_healing_exhausts_three_attempts(self, monkeypatch, run_sql_node):
         """استنفاد 3 محاولات فاشلة → اعتذار عربي + error + عداد 3 في الأثر."""
         call_count = 0
 
@@ -315,10 +355,14 @@ class TestSelfHealingLoop:
                 # إرجاع استعلام يرفضه AST في كل محاولة
                 return f"DROP TABLE v_student_profile_{call_count}"
 
+        monkeypatch.setattr(
+            "app.agents.sql_agent.get_settings",
+            lambda: SimpleNamespace(llm_provider="ollama", sql_max_rows=_MAX_ROWS),
+        )
         monkeypatch.setattr("app.agents.sql_agent.get_llm", lambda role="sql": AlwaysFailingLLM())
 
         state = {"question": "كم عدد الطلاب؟"}
-        result = sql_agent_node(state)
+        result = run_sql_node(state)
 
         assert call_count == 3
         assert result["query_results"] == []

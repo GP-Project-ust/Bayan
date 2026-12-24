@@ -1,0 +1,451 @@
+"""One server-selected source and one checked, masked result per SQL operation."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field, replace
+from functools import partial
+from time import perf_counter
+from uuid import UUID, uuid4
+
+import psycopg
+
+from app.agents.sql_catalog import get_catalog
+from app.core.config import get_settings
+from app.services.auth.resource_scope import ResourceAuthorization
+from app.services.auth.roles import resolve_allowed_views
+from app.services.auth.tenant_scope import TenantContext, _valid_identifier
+from app.services.onboarding.governance.identity import Principal
+from app.services.onboarding.indexing import PgVectorSemanticRepository, SemanticIndexRepository
+
+from .catalog_guard import GuardedView, guarded_catalog
+from .classification import classify_field
+from .grants import RestrictedGrantStore
+from .masking import DataMaskingEngine, OutputField, denied, redact_text
+from .policy import SecurityPolicyEngine
+from .sql_projection import Projection, plan_projection
+
+
+def _normalized_arabic_tokens(text: str) -> set[str]:
+    """Normalize Arabic spelling so intent matching never depends on diacritics.
+
+    ``ة`` folds to ``ه`` and ``ى`` to ``ي``; a leading ``ال`` is dropped so
+    ``الرسوم`` and ``رسوم`` match the same term. Punctuation is a separator,
+    not part of a token.
+    """
+    cleaned = re.sub(r"[\u064B-\u065F\u0670\u0640]", "", str(text or "").casefold())
+    cleaned = cleaned.translate(
+        str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ى": "ي", "ة": "ه"})
+    )
+    tokens = {
+        token
+        for token in re.split(r"[\s.,،؛:!?؟()\[\]{}\"'«»]+", cleaned)
+        if token
+    }
+    stems = set()
+    for token in tokens:
+        for prefix in ("وال", "فال", "بال", "كال", "لل"):
+            if token.startswith(prefix) and len(token) > len(prefix) + 2:
+                token = token[len(prefix):]
+                break
+        if token.startswith("ال") and len(token) > 4:
+            token = token[2:]
+        # Preposition "لـ" attached to a word: «لعدد» → «عدد».
+        if token.startswith("ل") and len(token) > 3:
+            token = token[1:]
+        stems.add(token)
+    return stems
+
+
+_FINANCE_TERMS = frozenset({
+    "رسوم", "سداد", "مسدد", "مدفوع", "متاخر", "متاخرين", "متاخره", "مديون",
+    "مديونين", "مديونيه", "مالي", "ماليه", "متبقي", "مستحقات", "فواتير",
+    "outstanding", "fees", "fee", "payment", "payments",
+})
+_GENDER_TERMS = frozenset({
+    "ذكر", "ذكور", "انثي", "اناث", "انثيين", "جنس", "male", "males", "female",
+    "females", "gender",
+})
+_STUDENT_TERMS = frozenset({"طالب", "طلاب", "طالبه", "طلبه", "student", "students"})
+_COUNT_TERMS = frozenset({
+    "عدد", "كم", "احصاء", "احصائي", "احصائيه", "تعداد", "نسبه", "اجمالي",
+    "count", "total",
+})
+_PROGRAM_TERMS = frozenset({
+    "برنامج", "برامج", "كليه", "كليات", "تخصص", "تخصصات", "program", "programs",
+})
+# Quantifiers such as «كل برنامج» describe scope, never a program name.
+_SCOPE_TERMS = frozenset({
+    "كل", "لكل", "بكل", "الكل", "جميع", "لجميع", "بجميع", "جميعا",
+    "كافه", "لكافه", "بكافه", "كافة", "all", "every", "each",
+})
+
+
+def _escape_like(value: str) -> str:
+    return (
+        value.replace("\\", "\\\\").replace("'", "''")
+        .replace("%", "\\%").replace("_", "\\_")
+    )
+
+
+def _program_filter(question: str, *, student_pattern: bool = False) -> str:
+    """Extract a program name without ever treating a gender/count word as one."""
+    pattern = (
+        r"(?:الطلاب|طلاب|الطالب|طالب)\s+(?:(?:في|قسم|برنامج|تخصص)\s+)?(.+)$"
+        if student_pattern
+        else r"(?:في|داخل|ضمن)\s+(?:(?:قسم|برنامج|تخصص|كلية)\s+)?(.+)$"
+    )
+    match = re.search(pattern, question.strip())
+    if not match:
+        return ""
+    value = match.group(1).strip(" \t\r\n،,؛:.؟?!")
+    if not value:
+        return ""
+    value = re.sub(r"^(?:في|قسم|برنامج|تخصص|التخصص)\s+", "", value).strip()
+    if not value:
+        return ""
+    value_tokens = _normalized_arabic_tokens(value)
+    if value_tokens & _SCOPE_TERMS:
+        return ""
+    if value_tokens & (_GENDER_TERMS | _COUNT_TERMS | _FINANCE_TERMS):
+        return ""
+    return _escape_like(value)
+
+
+_log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class QuerySource:
+    """Returned only by the trusted tenant connector, never by graph state or HTTP."""
+
+    tenant_id: str
+    source_id: str
+    repository: SemanticIndexRepository | None = field(repr=False)
+    connect: Callable[[], psycopg.Connection] = field(repr=False)
+
+
+def configured_source(context: TenantContext) -> QuerySource:
+    """Single-tenant deployment. Multi-tenant applications supply their own resolver."""
+    cfg = get_settings()
+    if cfg.catalog_source == "static_v1" and context.tenant_id == cfg.catalog_tenant_id:
+        return QuerySource(
+            context.tenant_id, "static_v1", None,
+            partial(psycopg.connect, cfg.odoo_database_url, connect_timeout=3),
+        )
+    tenant = os.getenv("BAYAN_QUERY_TENANT_ID")
+    source_id = os.getenv("BAYAN_QUERY_SOURCE_ID")
+    reader = os.getenv("BAYAN_QUERY_READER_DSN")
+    if (
+        cfg.catalog_source not in {"auto", "semantic_v2"} or tenant != context.tenant_id
+        or not _valid_identifier(source_id) or not reader or reader == cfg.database_url
+    ):
+        raise denied()
+    return QuerySource(
+        tenant, source_id, PgVectorSemanticRepository(),
+        partial(psycopg.connect, reader, connect_timeout=3),
+    )
+
+
+def _demo(context: TenantContext, source: QuerySource) -> tuple[GuardedView, ...]:
+    cfg = get_settings()
+    if (
+        source.source_id != "static_v1" or cfg.catalog_source != "static_v1"
+        or context.tenant_id != cfg.catalog_tenant_id
+    ):
+        raise denied()
+    allowed = resolve_allowed_views(context.roles, context.allowed_views)
+    return tuple(
+        GuardedView(
+            "public." + entry.view, entry,
+            tuple(OutputField(c.name, classify_field({"name": c.name}).kind)
+                  for c in entry.columns),
+            False, "static_v1",
+        )
+        for entry in get_catalog(allowed, tenant_id=context.tenant_id)
+        if entry.source == "static_v1"
+    )
+
+
+@dataclass(frozen=True)
+class ReleasedQuery:
+    rows: list[dict] = field(repr=False)
+    truncated: bool
+    preview: str
+    report_scope: str = field(default="", repr=False)
+
+
+def _read(source: QuerySource, plan: Projection) -> ReleasedQuery:
+    with source.connect() as conn, conn.cursor() as cur:
+        cur.execute("SET TRANSACTION READ ONLY")
+        cur.execute("SET LOCAL statement_timeout = '5s'")
+        cur.execute("SET LOCAL search_path = pg_catalog")
+        for relation in plan.relations:
+            cur.execute(
+                """
+                SELECT c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = %s AND c.relname = %s
+                """, tuple(relation.split(".")),
+            )
+            if cur.fetchone() not in (("v",), ("m",)):
+                raise denied()
+        cur.execute(plan.statement)
+        names = tuple(column.name for column in cur.description)
+        rows = cur.fetchmany(plan.max_rows + 1)
+        safe = DataMaskingEngine.release(plan.fields, names, rows[:plan.max_rows])
+        return ReleasedQuery(safe, len(rows) > plan.max_rows, plan.preview)
+
+
+class ProjectionRejected(ValueError):
+    """Only a rejected SQL proposal can trigger regeneration."""
+
+
+class QueryGateway:
+    def __init__(
+        self, principal: Principal, grants: RestrictedGrantStore,
+        resolver: Callable[[TenantContext], QuerySource] = configured_source,
+        *, request_id: UUID | None = None, scene_id: str | None = None,
+    ):
+        self.context = ResourceAuthorization().require_chat(principal)
+        self._request_id = request_id or uuid4()
+        self._grants = grants
+        self._resolver = resolver
+        self._prompt_scope = None
+        self.scene_id = scene_id
+
+    def _snapshot(self) -> tuple[QuerySource, tuple[GuardedView, ...]]:
+        source = self._resolver(self.context)
+        if not isinstance(source, QuerySource) or not _valid_identifier(source.source_id):
+            raise denied()
+        self.context.require_tenant(source.tenant_id)
+        access = self._grants.load(self.context, source_id=source.source_id)
+        if source.repository is None:
+            views = _demo(self.context, source)
+        else:
+            views = guarded_catalog(
+                self.context, source_id=source.source_id, repository=source.repository,
+                engine=SecurityPolicyEngine(access=access), masking=True,
+            )
+        if not views:
+            raise denied()
+        if self.scene_id is not None:
+            views = tuple(view for view in views if view.catalog.view == self.scene_id)
+            if not views:
+                raise denied()
+        return source, views
+
+    def mock_scene_sql(self, question: str, max_rows: int) -> str:
+        """توليد استعلام حتمي من المشاهد المسموحة في وضع المزوّد التجريبي.
+
+        لا يُستخدم في مزوّد حقيقي؛ يضمن أن اختبار الواجهة بمزوّد mock يمرّ
+        عبر بوابة الصلاحيات والتقنيع نفسها بدل إجابة ثابتة لمشهد آخر.
+        """
+        _, views = self._snapshot()
+        if not views:
+            raise denied()
+        tokens = _normalized_arabic_tokens(question)
+
+        def names_of(view) -> set[str]:
+            return {column.name.casefold() for column in view.catalog.columns}
+
+        def find_view(*required: str, exclude: frozenset[str] = frozenset()):
+            for candidate in views:
+                names = names_of(candidate)
+                if set(required).issubset(names) and not names.intersection(exclude):
+                    return candidate
+            return None
+
+        has_student = bool(tokens & _STUDENT_TERMS)
+        has_finance = bool(tokens & _FINANCE_TERMS)
+        has_gender = bool(tokens & _GENDER_TERMS)
+
+        # A financial breakdown by gender needs a join the authorized views do
+        # not expose. Refuse instead of returning one side as if it were both.
+        if has_finance and has_gender:
+            raise ProjectionRejected("Financial breakdown by gender is unavailable")
+
+        # 1) Demographic totals. Counts are public; the gender column itself is
+        # protected, so only aggregate count columns are queried.
+        if has_gender:
+            stats = find_view("male_count", "female_count")
+            if stats is not None:
+                program = _program_filter(question)
+                where = (
+                    f" WHERE program_name ILIKE '%{program}%'"
+                    if program and "program_name" in names_of(stats) else ""
+                )
+                return (
+                    "SELECT COALESCE(SUM(male_count), 0) AS male_students, "
+                    "COALESCE(SUM(female_count), 0) AS female_students, "
+                    "ROUND(100.0 * SUM(female_count) / "
+                    "COALESCE(SUM(male_count) + SUM(female_count), 1), 2) "
+                    "AS female_percentage "
+                    f"FROM {stats.catalog.view}{where}"
+                )
+            raise ProjectionRejected("No authorized view exposes gender counts")
+
+        # 2) Financial questions. ``إجمالي`` is a total word, not ``مالي``;
+        # intent uses normalized tokens so it can never trigger this branch.
+        if has_finance:
+            fees = find_view("outstanding")
+            if fees is None:
+                raise ProjectionRejected("No authorized view exposes outstanding amounts")
+            names = names_of(fees)
+            program = _program_filter(question)
+            clauses = ["outstanding > 0"]
+            if program and "program_name" in names:
+                clauses.append(f"program_name ILIKE '%{program}%'")
+            where = " WHERE " + " AND ".join(clauses)
+            if has_student and tokens & {"عدد", "كم", "count"}:
+                return (
+                    f"SELECT COUNT(*) AS overdue_students FROM {fees.catalog.view}{where}"
+                )
+            if tokens & {"اجمالي", "مجموع", "total", "sum"}:
+                return (
+                    "SELECT COALESCE(SUM(outstanding), 0) AS total_outstanding "
+                    f"FROM {fees.catalog.view}{where}"
+                )
+            selected = [
+                name for name in ("roll_number", "student_name", "program_name", "outstanding")
+                if name in names
+            ]
+            return (
+                f"SELECT {', '.join(selected)} FROM {fees.catalog.view}{where} "
+                f"ORDER BY outstanding DESC LIMIT {max_rows}"
+            )
+
+        # 3) Student counts grouped by program.
+        if has_student and tokens & _COUNT_TERMS:
+            stats = find_view("student_count", "program_name")
+            if stats is not None:
+                program = _program_filter(question, student_pattern=True)
+                where = f" WHERE program_name ILIKE '%{program}%'" if program else ""
+                return (
+                    "SELECT program_name, SUM(student_count) AS student_count "
+                    f"FROM {stats.catalog.view}{where} GROUP BY program_name "
+                    f"ORDER BY program_name LIMIT {max_rows}"
+                )
+
+        # 4) Student lists must never borrow the fees view merely because it
+        # also carries student names and programs.
+        if has_student:
+            profile = find_view(
+                "student_name", "program_name",
+                exclude=frozenset({"total_amount", "total_paid", "outstanding"}),
+            )
+            if profile is not None:
+                names = names_of(profile)
+                program = _program_filter(question, student_pattern=True)
+                where = (
+                    f" WHERE program_name ILIKE '%{program}%'"
+                    if program and "program_name" in names else ""
+                )
+                selected = [
+                    name for name in ("roll_number", "student_name", "program_name")
+                    if name in names
+                ]
+                return (
+                    f"SELECT {', '.join(selected)} FROM {profile.catalog.view}"
+                    f"{where} LIMIT {max_rows}"
+                )
+
+        # 5) Program and specialty names.
+        if tokens & _PROGRAM_TERMS:
+            stats = find_view("program_name", "student_count")
+            if stats is not None:
+                # GROUP BY is accepted by the projection gate; SELECT DISTINCT is not.
+                return (
+                    f"SELECT program_name FROM {stats.catalog.view} "
+                    f"GROUP BY program_name ORDER BY program_name LIMIT {max_rows}"
+                )
+
+        # Never guess by choosing the first authorized view in mock mode.
+        raise ProjectionRejected("No deterministic intent matched an authorized view")
+
+    @staticmethod
+    def _report_scope(source, views) -> str:
+        return json.dumps(
+            {"source": source.source_id, "views": [asdict(view) for view in views]},
+            ensure_ascii=False, sort_keys=True, default=str,
+        )
+
+    def report_scope(self) -> str:
+        """Live policy snapshot for downloads; never queries business data."""
+        source, views = self._snapshot()
+        return self._report_scope(source, views)
+
+    def prompt(self, question: str, max_rows: int) -> list[dict[str, str]]:
+        started = perf_counter()
+        try:
+            source, views = self._snapshot()
+            self._prompt_scope = (source.source_id, views)
+            question_folded = question.casefold()
+            question_tokens = _normalized_arabic_tokens(question)
+            matching_views = tuple(
+                view for view in views
+                if any(
+                    concept.casefold() in question_folded
+                    or bool(_normalized_arabic_tokens(concept) & question_tokens)
+                    for concept in view.catalog.concepts
+                )
+            )
+            prompt_views = matching_views or views
+            schema = "\n".join(
+                v.qualified + " (" + ", ".join(
+                    f"{c.name} {c.type}" for c in v.catalog.columns
+                ) + ")" for v in prompt_views
+            )
+            if redact_text(schema) != schema:
+                raise denied()
+            return [
+                {"role": "system", "content": (
+                    "اكتب استعلام PostgreSQL SELECT واحدًا فقط من المشاهد المحددة. "
+                    "استخدم أسماء الأعمدة صراحة. يُسمح بـ WITH غير التكرارية وUNION ALL. "
+                    "استخدم UNION للأعمدة العامة فقط. تجنب الاستعلامات المتداخلة. "
+                    f"حد الصفوف {max_rows}. لا تضف شرحًا.\n{schema}"
+                )},
+                {"role": "user", "content": redact_text(question)},
+            ]
+        except Exception:
+            self._record("denied", started)
+            raise denied() from None
+
+    def _record(self, decision: str, started: float, count: int = 0, plan=None) -> None:
+        self._grants.audit.record(
+            self.context, "sql.query", decision, request_id=self._request_id,
+            plan=plan, rows_count=count, started=started,
+        )
+        # The application logger receives only server IDs and counters.
+        _log.info(
+            "sql_access tenant=%s actor=%s decision=%s rows=%d",
+            self.context.tenant_id, self.context.user_id, decision, count,
+        )
+
+    def execute(self, sql: str, max_rows: int) -> ReleasedQuery:
+        started = perf_counter()
+        try:
+            source, views = self._snapshot()
+            if self._prompt_scope is not None and self._prompt_scope != (source.source_id, views):
+                raise denied()
+            try:
+                plan = plan_projection(sql, views, max_rows)
+            except PermissionError:
+                raise ProjectionRejected("Unsupported projection") from None
+            result = _read(source, plan)
+            # Recheck even after a successful read. Never release results on a stale
+            # session, revocation, source switch or a changed authorization snapshot.
+            current, latest = self._snapshot()
+            if source.source_id != current.source_id or views != latest:
+                raise denied()
+        except ProjectionRejected:
+            self._record("rejected", started)
+            raise
+        except Exception:
+            self._record("denied", started)
+            raise denied() from None
+        self._record("allowed", started, len(result.rows), plan)
+        return replace(result, report_scope=self._report_scope(source, views))

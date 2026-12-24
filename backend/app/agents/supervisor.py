@@ -21,7 +21,9 @@ from pydantic import BaseModel, Field
 from app.agents.state import AgentState
 from app.core.config import get_settings
 from app.core.logging import logger
-from app.llm.provider import get_llm
+from app.llm.content import response_text
+from app.llm.provider import active_provider, get_llm
+from app.services.reports.intent import detect_official_report_intent
 
 SUPERVISOR_NAME = "supervisor"
 
@@ -46,8 +48,29 @@ _HYBRID_DATA_HINTS = re.compile(
     r"من\s+الطلاب|الطلاب\s+الذين|الطلاب\s+المتجاوزين|المتجاوزين|المخالفين|"
     r"المستحقين|المتأخرين|قائمة\s+الطلاب|كم\s+عدد\s+الطلاب|اعرض\s+الطلاب|أظهر\s+الطلاب"
 )
-ANALYST_KEYWORDS = re.compile(r"قارن|مقارنة|تحليل|حلّل|اتجاه|نسبة|أعلى|أقل|لماذا|السبب")
-REPORTER_KEYWORDS = re.compile(r"تقرير|ملخص شامل|اعرض.*جدول|صيغة رسمية")
+ANALYST_KEYWORDS = re.compile(
+    r"قارن|مقارنة|تحليل|حلّل|اتجاه|نسبة|أعلى|أقل|لماذا|السبب|"
+    r"رسم(?:\s+بياني)?|رسم\s+بياني|مخطط|مخططات|chart|plot|graph|visuali[sz]e",
+    re.IGNORECASE,
+)
+CHART_KEYWORDS = re.compile(
+    r"رسم(?:\s+بياني)?|رسم\s+بياني|مخطط|مخططات|chart|plot|graph|visuali[sz]e",
+    re.IGNORECASE,
+)
+REPORTER_KEYWORDS = re.compile(
+    r"تقرير|ملخص شامل|اعرض.*جدول|صيغة رسمية|"
+    r"تصدير|صدّر|\bصدر\b|"
+    r"\bword\b|وورد|\bdocx\b|\bpdf\b|\bexcel\b|إكسل|\bxlsx\b",
+    re.IGNORECASE,
+)
+# طلب متابعة لتحويل نتيجة سابقة إلى ملف رسمي (Word / PDF / Excel)
+_REPORT_FOLLOW_UP_RE = re.compile(
+    r"(?:حوّل|حول|اجعل|ضع|صغ|صدّر|صدر)\s*"
+    r"(?:ها|ه|ذلك|هذه|النتائج|الإجابة|البيانات|التحليل|الجدول)?\s+"
+    r"(?:إلى|الى|في|بصيغة|على\s+شكل|كـ?)\s*"
+    r"(?:ملف\s+)?(?:word|وورد|docx|pdf|excel|إكسل|xlsx|تقرير\s+رسمي|مستند\s+رسمي)",
+    re.IGNORECASE,
+)
 
 # ---------------------------------------------------------------------------
 # كشف الاستشارات العامة — التحيات وأسئلة الهوية/القدرات والشكر (إجابة مباشرة)
@@ -61,6 +84,11 @@ _GREETING_ONLY = re.compile(
 )
 _THANKS_ONLY = re.compile(
     r"^\s*(?:شكرا[ًا]?|جزاك\s+الله\s+خيرا[ًا]?|ألف\s+شكر|مشكور|thanks|thank\s+you)\s*[!،.,؟?\s]*$",
+    re.IGNORECASE,
+)
+_SMALL_TALK = re.compile(
+    r"^\s*(?:كيف\s+(?:الأخبار|الاخبار|الحال|أحوالك)|كيفك|ما\s+(?:الأخبار|الاخبار))"
+    r"\s*[!،.,؟?\s]*$",
     re.IGNORECASE,
 )
 # سؤال عن هوية النظام أو قدراته — سؤال قصير لا يحمل طلب بيانات
@@ -165,7 +193,11 @@ _DATA_SEEKING_HINTS = re.compile(
 
 def is_general_consultation(question: str) -> bool:
     """هل السؤال استشارة عامة يجيب عنها المشرف مباشرة؟ (بوابة حتمية قابلة للاختبار)."""
-    if _GREETING_ONLY.match(question) or _THANKS_ONLY.match(question):
+    if (
+        _GREETING_ONLY.match(question)
+        or _THANKS_ONLY.match(question)
+        or _SMALL_TALK.match(question)
+    ):
         return True
     candidate = question.strip()
     if (
@@ -199,9 +231,10 @@ _DIRECT_ANSWER_SYSTEM = """\
 - استعلامات حية من قاعدة بيانات الجامعة (أعداد الطلاب، الرسوم، البرامج) — للقراءة فقط.
 - إجابات موثقة عن اللوائح والسياسات (القبول، الغياب، الترقية) من المستندات المعتمدة.
 - المسار الهجين: استخراج معيار لائحي ثم تطبيقه على بيانات الطلاب.
+- التحليل الإحصائي وإنتاج الرسوم البيانية وإصدار التقارير الرسمية (Word / PDF / Excel).
 - عرض النتائج في جدول مع ذكر المصادر.
 
-لا تَعِد بقدرات غير موجودة (لا كتابة ولا تعديل بيانات ولا رسوم بيانية)،
+لا تَعِد بقدرات غير موجودة (لا كتابة ولا حذف ولا تعديل بيانات)،
 وإذا احتاج سؤال المستخدم بيانات أو لوائح فاطلب منه صياغته استفسارًا محددًا.
 اجعل إجابتك من ثلاث جمل أو أقل ما لم يطلب المستخدم التفصيل."""
 
@@ -224,14 +257,14 @@ def _llm_direct_answer(question: str, history: list | None) -> str:
 
     llm = get_llm(SUPERVISOR_NAME)
     response = llm.invoke(messages)
-    text = str(response.content if hasattr(response, "content") else response).strip()
+    text = response_text(response)
     return text or _deterministic_direct_answer(question)
 
 
 def direct_answer(question: str, history: list | None = None) -> str:
     """الإجابة المباشرة للاستشارة العامة — حتمية في mock ولغوية في الوضع الحقيقي."""
     fallback = _deterministic_direct_answer(question)
-    if get_settings().llm_provider.strip().lower() == "mock":
+    if active_provider(get_settings()) == "mock":
         return fallback
     try:
         return _llm_direct_answer(question, history)
@@ -252,20 +285,52 @@ def decide_route(question: str) -> str:
         return REFUSAL_ROUTE
     if _RAG_KEYWORDS.search(question):
         return "rag_agent"
+    # التقرير الرسمي قبل المحلل: كلمة «رسم» داخل «تقرير رسمي» تلتقطها
+    # أنماط المحلل خطأً فيسبق المحللُ وكيلَ التقارير إن لم يُفحص أولاً.
+    if REPORTER_KEYWORDS.search(question) or detect_official_report_intent(
+        question
+    ).is_official_report:
+        return "reporter_agent"
     if ANALYST_KEYWORDS.search(question):
         return "analyst_agent"
-    if REPORTER_KEYWORDS.search(question):
-        return "reporter_agent"
     # الافتراضي: أسئلة البيانات والأرقام — قلب حالة الاستخدام الأولى
     return "sql_agent"
 
 
-def _deterministic_route_plan(question: str) -> tuple[str, list[str]]:
-    """خطة التوجيه القاعدية الحتمية (تدعم المسار الأحادي، التحليلي، والهجين)."""
+def _is_report_follow_up(question: str, intent=None) -> bool:
+    """هل السؤال طلب متابعة لتحويل نتيجة سابقة إلى ملف/تقرير رسمي (مثل «حوّلها إلى Word»)؟"""
+    resolved = intent if intent is not None else detect_official_report_intent(question)
+    if resolved.is_follow_up:
+        return True
+    if resolved.matched_rule in ("explicit_negation", "meta_inquiry"):
+        return False
+    return bool(_REPORT_FOLLOW_UP_RE.search(question))
+
+
+def _infer_follow_up_route_plan(history: list | None) -> tuple[str, list[str]]:
+    """تحديد مسار طلب المتابعة التقريري استناداً إلى آخر سؤال للمستخدم في المحادثة."""
+    turns = [t for t in (history or []) if isinstance(t, dict) and t.get("role") == "user"]
+    if turns:
+        last_q = str(turns[-1].get("content", "")).strip()
+        if _RAG_KEYWORDS.search(last_q) and _HYBRID_DATA_HINTS.search(last_q):
+            return "rag_agent", ["rag_agent", "sql_agent", "analyst_agent", "reporter_agent"]
+        if _RAG_KEYWORDS.search(last_q):
+            return "rag_agent", ["rag_agent", "reporter_agent"]
+    return "sql_agent", ["sql_agent", "analyst_agent", "reporter_agent"]
+
+
+def _deterministic_route_plan(
+    question: str,
+    history: list | None = None,
+) -> tuple[str, list[str]]:
+    """خطة التوجيه القاعدية الحتمية (تدعم المسار الأحادي، التحليلي، والهجين، والمتابعة)."""
     if is_general_consultation(question):
         return DIRECT_ROUTE, [DIRECT_ROUTE]
     if _DESTRUCTIVE_KEYWORDS.search(question):
         return REFUSAL_ROUTE, [REFUSAL_ROUTE]
+    report_intent = detect_official_report_intent(question)
+    if _is_report_follow_up(question, report_intent):
+        return _infer_follow_up_route_plan(history)
     if _RAG_KEYWORDS.search(question) and _HYBRID_DATA_HINTS.search(question):
         return "rag_agent", ["rag_agent", "sql_agent", "reporter_agent"]
     route = decide_route(question)
@@ -273,8 +338,11 @@ def _deterministic_route_plan(question: str) -> tuple[str, list[str]]:
         return "sql_agent", ["sql_agent", "reporter_agent"]
     if route == "rag_agent":
         return "rag_agent", ["rag_agent", "reporter_agent"]
-    if route in ("analyst_agent", "reporter_agent"):
+    if route == "analyst_agent":
         # السلسلة التحليلية المعتمدة في الوثيقة (UC-03): استخراج البيانات ثم التحليل ثم الصياغة
+        return "sql_agent", ["sql_agent", "analyst_agent", "reporter_agent"]
+    if route == "reporter_agent":
+        # Reports always get deterministic analysis/chart evidence when data is returned.
         return "sql_agent", ["sql_agent", "analyst_agent", "reporter_agent"]
     return route, [route]
 
@@ -289,8 +357,11 @@ def _llm_route_plan(question: str, history: list | None = None) -> tuple[str, li
         "- rag_agent: أسئلة عن اللوائح والسياسات والشروط والأنظمة الجامعية.\n"
         "- hybrid_rag_to_sql=true مع primary_route=rag_agent: إذا جمع السؤال بين قاعدة لائحية "
         "(مثل نسبة الغياب المسموحة أو شروط الترقية) وطلب بيانات/أسماء طلاب من القاعدة.\n"
-        "- analyst_agent: طلبات مقارنة إحصائية أو تحليل اتجاهات.\n"
-        "- reporter_agent: طلب تقرير شامل بصيغة رسمية.\n"
+        "- analyst_agent: طلبات مقارنة إحصائية أو تحليل اتجاهات أو رسم بياني/مخطط.\n"
+        "- reporter_agent: طلب تقرير رسمي أو تصدير (Word / PDF / Excel) "
+        "أو طلب متابعة لتحويل نتيجة سابقة (مثل «حوّلها إلى Word»).\n"
+        "مهم: أي طلب يتضمن «رسم بياني» أو «مخطط» يجب أن يمر عبر analyst_agent "
+        "لإنتاج الرسم، وليس sql_agent مباشرة.\n"
         "إن كان السؤال متابعة لسياق سابق (ضمائر أو إحالات) فخُذ السياق في الحسبان.\n"
         f"{_render_history_for_prompt(history)}"
         f"السؤال: {question}"
@@ -300,18 +371,65 @@ def _llm_route_plan(question: str, history: list | None = None) -> tuple[str, li
     primary = decision.primary_route
     if primary not in _ALLOWED_PRIMARY_ROUTES:
         raise ValueError(f"مسار غير معتمد: {primary}")
+    wants_chart = bool(CHART_KEYWORDS.search(question))
+    report_intent = detect_official_report_intent(question)
+    is_follow_up_report = _is_report_follow_up(question, report_intent)
+    wants_report = (
+        report_intent.is_official_report
+        or is_follow_up_report
+        or bool(REPORTER_KEYWORDS.search(question))
+    )
     if primary == DIRECT_ROUTE:
+        if wants_chart:
+            return "sql_agent", ["sql_agent", "analyst_agent", "reporter_agent"], (
+                "طلب رسم بياني — توجيه إلزامي عبر المحلل"
+            )
+        if report_intent.is_official_report or is_follow_up_report:
+            route, plan = (
+                _infer_follow_up_route_plan(history)
+                if is_follow_up_report
+                else ("sql_agent", ["sql_agent", "analyst_agent", "reporter_agent"])
+            )
+            return route, plan, "طلب تقرير/تصدير رسمي — توجيه إلزامي عبر وكيل التقارير"
         reason = decision.reason or "استشارة عامة — إجابة مباشرة من المشرف"
         return DIRECT_ROUTE, [DIRECT_ROUTE], reason
+    if (
+        wants_chart and primary == "rag_agent" and not _RAG_KEYWORDS.search(question)
+    ):
+        return "sql_agent", ["sql_agent", "analyst_agent", "reporter_agent"], (
+            "طلب رسم بياني من بيانات — توجيه إلزامي عبر المحلل"
+        )
     is_hybrid = decision.hybrid_rag_to_sql or (
         primary == "rag_agent" and bool(_HYBRID_DATA_HINTS.search(question))
     )
     if is_hybrid:
-        return "rag_agent", ["rag_agent", "sql_agent", "reporter_agent"], decision.reason
-    if primary in ("analyst_agent", "reporter_agent"):
+        plan = ["rag_agent", "sql_agent"]
+        if wants_chart or wants_report:
+            plan.append("analyst_agent")
+        plan.append("reporter_agent")
+        return "rag_agent", plan, decision.reason
+    if primary == "analyst_agent":
         return "sql_agent", ["sql_agent", "analyst_agent", "reporter_agent"], decision.reason
-    if primary in ("sql_agent", "rag_agent"):
-        return primary, [primary, "reporter_agent"], decision.reason
+    if primary == "reporter_agent":
+        if is_follow_up_report:
+            route, plan = _infer_follow_up_route_plan(history)
+            return route, plan, decision.reason or "طلب متابعة لتحويل نتيجة سابقة إلى تقرير رسمي"
+        plan = ["sql_agent"]
+        if wants_chart or wants_report or ANALYST_KEYWORDS.search(question):
+            plan.append("analyst_agent")
+        return "sql_agent", plan + ["reporter_agent"], decision.reason
+    if primary == "sql_agent":
+        plan = ["sql_agent"]
+        if wants_chart or wants_report:
+            plan.append("analyst_agent")
+        plan.append("reporter_agent")
+        return "sql_agent", plan, decision.reason
+    if primary == "rag_agent":
+        plan = ["rag_agent"]
+        if wants_chart:
+            plan.extend(["sql_agent", "analyst_agent"])
+        plan.append("reporter_agent")
+        return "rag_agent", plan, decision.reason
     return primary, [primary], decision.reason
 
 
@@ -319,9 +437,12 @@ def build_route_plan(question: str, history: list | None = None) -> tuple[str, l
     """تحديد المسار وخطة الخطوات مع بوابة رفض إلزامية وارتداد آمن."""
     if _DESTRUCTIVE_KEYWORDS.search(question):
         return REFUSAL_ROUTE, [REFUSAL_ROUTE], "كشف نية كتابة/حذف — رفض صريح (النظام للقراءة فقط)"
+    # Do not let a probabilistic router turn greetings or small talk into SQL.
+    if is_general_consultation(question):
+        return DIRECT_ROUTE, [DIRECT_ROUTE], "استشارة عامة — إجابة مباشرة من المشرف"
 
     settings = get_settings()
-    if settings.llm_provider.strip().lower() != "mock":
+    if active_provider(settings) != "mock":
         try:
             route, plan, reason = _llm_route_plan(question, history)
             note = reason or f"توجيه ذكي إلى {' ← '.join(plan)}"
@@ -329,7 +450,7 @@ def build_route_plan(question: str, history: list | None = None) -> tuple[str, l
         except Exception as exc:  # noqa: BLE001 — ارتداد آمن للتوجيه القاعدي
             logger.warning("تعذر توجيه المشرف عبر LLM (%s) — ارتداد للقاعدي", type(exc).__name__)
 
-    route, plan = _deterministic_route_plan(question)
+    route, plan = _deterministic_route_plan(question, history)
     if route == DIRECT_ROUTE:
         note = "استشارة عامة — إجابة مباشرة من المشرف"
     elif plan == ["rag_agent", "sql_agent", "reporter_agent"]:

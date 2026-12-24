@@ -44,6 +44,10 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        # ترويسات مخصصة تقرؤها الواجهة من جافاسكربت؛ بلا كشفها يحجبها المتصفح
+        # في بنية الأصول المنفصلة (web/API) فتسقط الواجهة لقيمة occurred_at
+        # المتحركة وينكسر عقد اللقطة الثابتة لسجل التدقيق.
+        expose_headers=["X-Audit-As-Of", "Cache-Control", "X-Content-Type-Options"],
     )
 
     @app.middleware("http")

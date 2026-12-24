@@ -54,7 +54,7 @@ router = APIRouter(
 )
 
 _CONTENT_TYPES = UploadDocumentLoader.media_types
-_DOCUMENT_MANAGER_ROLES = frozenset({"platform_admin", "owner", "admin", "analyst"})
+_DOCUMENT_READ_PERMISSION = "documents.read"
 _DOCUMENT_UPLOAD_PERMISSION = "documents.upload"
 _MANAGED_LEVELS = PUBLIC_SECURITY_LEVELS | {UPLOAD_SECURITY_LEVEL}
 # تصنيفات الرفع المتاحة للمشغل: عام (يستجيب في المحادثة) أو داخلي (إداري فقط)
@@ -62,10 +62,7 @@ _UPLOAD_LEVELS = frozenset({"عام", UPLOAD_SECURITY_LEVEL})
 
 
 def _can_manage_documents(principal: Principal) -> bool:
-    return bool(
-        principal.roles & _DOCUMENT_MANAGER_ROLES
-        or _DOCUMENT_UPLOAD_PERMISSION in principal.permissions
-    )
+    return _DOCUMENT_UPLOAD_PERMISSION in principal.permissions
 
 
 def _document_scope(
@@ -73,6 +70,8 @@ def _document_scope(
     principal: Annotated[Principal, Depends(_require_principal)],
 ) -> TenantScope:
     try:
+        if _DOCUMENT_READ_PERMISSION not in principal.permissions:
+            raise AuthorizationError("permission_denied", "لا تملك صلاحية قراءة المستندات.")
         levels = PUBLIC_SECURITY_LEVELS
         if _can_manage_documents(principal):
             levels = _MANAGED_LEVELS

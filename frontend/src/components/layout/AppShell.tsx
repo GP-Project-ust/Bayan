@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
+import { fetchCurrentUser, type AuthPrincipal } from "@/lib/auth";
+import { canVisit, homeFor, isPlatformOperator } from "@/lib/access";
 import Sidebar from "@/components/Sidebar";
 import TopBar from "@/components/TopBar";
 
@@ -33,6 +35,20 @@ export function AppShell({
   renderSidebar,
 }: AppShellProps) {
   const pathname = usePathname();
+  const router = useRouter();
+  const [principal, setPrincipal] = useState<AuthPrincipal | null>(null);
+  const [checking, setChecking] = useState(true);
+  useEffect(() => {
+    let cancelled = false;
+    setChecking(true);
+    fetchCurrentUser().then(user => {
+      if (cancelled) return;
+      setPrincipal(user);
+      setChecking(false);
+      if (!user) router.replace("/login?next=" + encodeURIComponent(pathname));
+    });
+    return () => { cancelled = true; };
+  }, [pathname, router]);
   const [compact, setCompact] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const sidebarRef = useRef<HTMLElement>(null);
@@ -95,8 +111,21 @@ export function AppShell({
   }, [compact, menuOpen]);
 
   const closeMenu = () => setMenuOpen(false);
+  if (checking || !principal) {
+    return <main dir="rtl" className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-600" role="status">جارٍ التحقق من صلاحيات مساحة العمل…</main>;
+  }
+  if (!canVisit(principal, pathname)) {
+    return <main dir="rtl" className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
+      <section className="max-w-lg rounded-2xl border border-amber-200 bg-white p-7 shadow-sm" role="alert">
+        <h1 className="text-xl font-bold text-slate-900">هذه المساحة غير متاحة لحسابك</h1>
+        <p className="mt-3 text-sm leading-7 text-slate-600">استخدم مساحة العمل المرتبطة بصلاحياتك. دور الإدارة لا يمنح قراءة بيانات الموظفين أو محادثاتهم.</p>
+        <a className="mt-5 inline-flex rounded-lg bg-[#007681] px-4 py-2 text-sm font-bold text-white" href={homeFor(principal)}>فتح مساحة عملي</a>
+      </section>
+    </main>;
+  }
+  const shellMode = isPlatformOperator(principal) ? "admin" : "chat";
   return (
-    <div className={`app-layout ${layoutClassName}`} dir="rtl" data-bayan-shell={mode}>
+    <div className={`app-layout ${layoutClassName}`} dir="rtl" data-bayan-shell={shellMode}>
       <a className="bayan-skip-link" href="#bayan-main-content">الانتقال إلى المحتوى الرئيسي</a>
       {compact && menuOpen && (
         <button className="bayan-mobile-scrim" type="button" aria-label="إغلاق القائمة الجانبية" onClick={closeMenu} tabIndex={-1} />
@@ -111,7 +140,7 @@ export function AppShell({
         })
       ) : (
         <Sidebar
-          mode={mode} asideRef={sidebarRef} compact={compact} menuOpen={menuOpen}
+          mode={shellMode} principal={principal} asideRef={sidebarRef} compact={compact} menuOpen={menuOpen}
           onClose={closeMenu} onNavigate={closeMenu}
           onNewChat={() => { closeMenu(); onNewChat?.(); }}
           activeChat={activeChat}
@@ -119,7 +148,7 @@ export function AppShell({
       )}
       <main ref={workspaceRef} className={`workspace ${workspaceClassName}`} id="bayan-main-content" tabIndex={-1}>
         <TopBar
-          admin={mode === "admin"} userLabel={userLabel}
+          admin={shellMode === "admin"} userLabel={userLabel ?? principal.display_name}
           menuOpen={menuOpen} onMenuToggle={() => setMenuOpen(open => !open)}
           menuButtonRef={menuButtonRef}
         />

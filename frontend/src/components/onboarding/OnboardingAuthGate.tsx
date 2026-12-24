@@ -33,7 +33,11 @@ export function OnboardingAuthGate({
       if (cancelled) return;
       if (result) {
         setPrincipal(result);
-        setState("ready");
+        // مساحة التهيئة تخص مشغلي المنصة فقط. صلاحية onboarding.admin وحدها
+        // لا تكفي هنا لأنها قد تُمنح لمسؤول مؤسسة ضمن نطاق مؤسسته.
+        const platformOperator = result.roles.length === 1 &&
+          ["platform_admin", "onboarding_operator"].includes(result.roles[0]);
+        setState(platformOperator ? "ready" : "denied");
       } else {
         window.location.href = `/login?next=${encodeURIComponent(nextPath)}`;
       }
@@ -43,7 +47,7 @@ export function OnboardingAuthGate({
     };
   }, [nextPath]);
 
-  if (state !== "ready") {
+  if (state === "checking") {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC]">
         <div className="rounded-2xl border border-[#E2E8F0] bg-white px-8 py-6 shadow-sm">
@@ -56,11 +60,26 @@ export function OnboardingAuthGate({
     );
   }
 
+  if (state === "denied") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] px-4" dir="rtl">
+        <div className="w-full max-w-lg rounded-2xl border border-amber-200 bg-white px-8 py-7 shadow-sm">
+          <ShieldCheck className="h-8 w-8 text-amber-700" aria-hidden="true" />
+          <h1 className="mt-3 text-lg font-bold text-slate-900">هذه المساحة لمشغلي المنصة</h1>
+          <p className="mt-2 text-sm leading-6 text-slate-600">
+            إدارة مؤسستك متاحة من إعدادات المؤسسة. لا تتيح هذه الصفحة الوصول إلى مؤسسات أخرى.
+          </p>
+          <a href="/settings" className="mt-5 inline-flex rounded-lg bg-[#007681] px-4 py-2 text-sm font-semibold text-white hover:bg-[#00636D]">
+            العودة إلى مساحة المؤسسة
+          </a>
+        </div>
+      </div>
+    );
+  }
+
   const user = getStoredUser();
   const displayName = user?.display_name || principal?.display_name || "مدير المنصة";
-  const roleLabel = principal?.roles?.includes("platform_admin")
-    ? "مدير منصة"
-    : "مشغل تهيئة";
+  const roleLabel = principal?.roles?.includes("platform_admin") ? "مدير منصة" : "مشغل تهيئة";
 
   return (
     <div>

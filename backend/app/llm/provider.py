@@ -25,10 +25,13 @@
 (ADR-008) يشترط مزوّداً واحداً يخدم الدردشة والتضمين معاً.
 """
 
+import os
+
 from langchain_core.language_models.chat_models import BaseChatModel
 
 from app.core.config import get_settings
 from app.llm.mock import MockChatModel
+from app.services.ai_settings.runtime import current_ai_config, runtime_key
 
 # خرائط الأدوار: نموذج افتراضي لكل دور + درجة حرارة مناسبة لمهمته.
 # (النموذج الفعلي يُستبدل من LLM_MODEL عند الرغبة — الأدوار تبقى ثابتة)
@@ -49,6 +52,22 @@ _SDK_PACKAGES = {
 }
 
 
+def _provider_has_key(provider: str, override_key: str = "") -> bool:
+    """Whether a cloud provider has any usable API key configured."""
+    if str(override_key or "").strip():
+        return True
+    if runtime_key(provider):
+        return True
+    if provider == "gemini":
+        return bool(
+            os.getenv("GOOGLE_API_KEY", "").strip()
+            or os.getenv("GEMINI_API_KEY", "").strip()
+        )
+    if provider == "openai":
+        return bool(os.getenv("OPENAI_API_KEY", "").strip())
+    return True
+
+
 def get_llm(role: str = DEFAULT_ROLE) -> BaseChatModel:
     """إرجاع نموذج محادثة مضبوطاً بالدور المطلوب وفق مزوّد البيئة.
 
@@ -59,17 +78,34 @@ def get_llm(role: str = DEFAULT_ROLE) -> BaseChatModel:
         raise ValueError(f"دور غير معروف: {role!r} (المعتمد: {sorted(ROLE_TEMPERATURES)})")
 
     settings = get_settings()
-    provider = settings.llm_provider.strip().lower()
+    override = current_ai_config()
+    if override is not None:
+        provider = override.provider.strip().lower()
+        model_name = override.llm_model.strip() or settings.llm_model
+        ollama_url = override.ollama_base_url or settings.ollama_base_url
+        openai_url = override.openai_base_url
+        override_key = override.api_key.strip()
+    else:
+        provider = settings.llm_provider.strip().lower()
+        model_name = settings.llm_model
+        ollama_url = settings.ollama_base_url
+        openai_url = settings.openai_base_url
+        override_key = ""
 
     if provider == "mock":
+        return MockChatModel(role=role)
+
+    if provider in ("openai", "gemini") and not _provider_has_key(provider, override_key):
+        # Fail safe to the deterministic mock instead of crashing every query
+        # after a restart that cleared the in-memory API key.
         return MockChatModel(role=role)
 
     if provider == "ollama":
         from langchain_ollama import ChatOllama
 
         return ChatOllama(
-            model=settings.llm_model,
-            base_url=settings.ollama_base_url,
+            model=model_name,
+            base_url=ollama_url,
             temperature=ROLE_TEMPERATURES[role],
         )
 
@@ -80,19 +116,29 @@ def get_llm(role: str = DEFAULT_ROLE) -> BaseChatModel:
                 from langchain_openai import ChatOpenAI
 
                 base_url = (
-                    settings.openai_base_url.strip().rstrip("/") or None
+                    openai_url.strip().rstrip("/") or None
                 )  # فارغ = نقطة OpenAI الرسمية
+                extra = {"base_url": base_url} if base_url else {}
+                if override_key:
+                    extra["api_key"] = override_key
                 return ChatOpenAI(
-                    model=settings.llm_model,
+                    model=model_name,
                     temperature=ROLE_TEMPERATURES[role],
                     max_tokens=settings.llm_max_tokens,
-                    **({"base_url": base_url} if base_url else {}),
+                    **extra,
                 )
             from langchain_google_genai import ChatGoogleGenerativeAI
 
+            api_key = (
+                override_key
+                or runtime_key("gemini")
+                or os.getenv("GOOGLE_API_KEY", "").strip()
+                or os.getenv("GEMINI_API_KEY", "").strip()
+            )
             return ChatGoogleGenerativeAI(
-                model=settings.llm_model,
+                model=model_name,
                 temperature=ROLE_TEMPERATURES[role],
+                **({"google_api_key": api_key} if api_key else {}),
             )
         except ImportError as exc:  # pragma: no cover — يعتمد على بيئة العضو
             raise ValueError(
@@ -111,3 +157,24 @@ def get_llm(role: str = DEFAULT_ROLE) -> BaseChatModel:
         f"مزوّد غير مدعوم: {provider!r} "
         "(المعتمد: mock / ollama / openai / gemini)"
     )
+
+
+def active_provider(settings=None) -> str:
+    """Return the provider effective for this request, including tenant scope.
+
+    ``settings`` is passed explicitly by callers so tests can inject a local
+    settings object through their module's ``get_settings`` binding.
+    """
+    override = current_ai_config()
+    if override is not None:
+        provider = override.provider.strip().lower()
+        if provider in ("openai", "gemini") and not _provider_has_key(
+            provider, override.api_key.strip(),
+        ):
+            return "mock"
+        return provider
+    base = settings if settings is not None else get_settings()
+    provider = base.llm_provider.strip().lower()
+    if provider in ("openai", "gemini") and not _provider_has_key(provider):
+        return "mock"
+    return provider

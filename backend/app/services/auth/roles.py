@@ -25,14 +25,18 @@ ROLE_ANALYST = "analyst"
 ROLE_VIEWER = "viewer"
 
 ORG_ROLES = (ROLE_OWNER, ROLE_ADMIN, ROLE_ANALYST, ROLE_VIEWER)
+ORG_ADMIN_ROLES = frozenset({ROLE_OWNER, ROLE_ADMIN})
 
 # الصلاحيات الدلالية الجديدة فوق صلاحيات التهيئة القائمة (onboarding.*)
 PERMISSION_CHAT_USE = "chat.use"
 PERMISSION_DOCUMENTS_READ = "documents.read"
 PERMISSION_DOCUMENTS_UPLOAD = "documents.upload"
 PERMISSION_CONVERSATIONS_EXPORT = "conversations.export"
+PERMISSION_REPORTS_CREATE = "reports.create"
 PERMISSION_MEMBERS_MANAGE = "members.manage"
 PERMISSION_SETTINGS_MANAGE = "settings.manage"
+PERMISSION_AUDIT_READ = "audit.read"
+PERMISSION_AUDIT_EXPORT = "audit.export"
 PERMISSION_ORG_DELETE = "org.delete"
 
 ROLE_DEFINITIONS: dict[str, dict[str, Any]] = {
@@ -40,11 +44,12 @@ ROLE_DEFINITIONS: dict[str, dict[str, Any]] = {
         "label_ar": "المالك",
         "description_ar": "كل شيء: إدارة المؤسسة والأعضاء والأدوار والمصادر",
         "permissions": [
-            PERMISSION_CHAT_USE,
             PERMISSION_DOCUMENTS_READ,
             PERMISSION_DOCUMENTS_UPLOAD,
-            PERMISSION_CONVERSATIONS_EXPORT,
             PERMISSION_MEMBERS_MANAGE,
+            PERMISSION_CONVERSATIONS_EXPORT,
+            PERMISSION_AUDIT_READ,
+            PERMISSION_AUDIT_EXPORT,
             PERMISSION_SETTINGS_MANAGE,
             PERMISSION_ORG_DELETE,
             "onboarding.admin",
@@ -53,17 +58,18 @@ ROLE_DEFINITIONS: dict[str, dict[str, Any]] = {
         ],
     },
     ROLE_ADMIN: {
-        "label_ar": "مسؤول المنصة",
+        "label_ar": "مسؤول تقنية المعلومات",
         "description_ar": (
             "الأعضاء والأدوار وإعدادات المزوّد وإدارة المصادر والمستندات "
             "وأسئلة الجاهزية — دون حذف المؤسسة"
         ),
         "permissions": [
-            PERMISSION_CHAT_USE,
             PERMISSION_DOCUMENTS_READ,
             PERMISSION_DOCUMENTS_UPLOAD,
-            PERMISSION_CONVERSATIONS_EXPORT,
             PERMISSION_MEMBERS_MANAGE,
+            PERMISSION_CONVERSATIONS_EXPORT,
+            PERMISSION_AUDIT_READ,
+            PERMISSION_AUDIT_EXPORT,
             PERMISSION_SETTINGS_MANAGE,
             "onboarding.admin",
             "onboarding.catalog.read",
@@ -80,14 +86,16 @@ ROLE_DEFINITIONS: dict[str, dict[str, Any]] = {
             PERMISSION_DOCUMENTS_READ,
             PERMISSION_DOCUMENTS_UPLOAD,
             PERMISSION_CONVERSATIONS_EXPORT,
+            PERMISSION_REPORTS_CREATE,
         ],
     },
     ROLE_VIEWER: {
         "label_ar": "المشاهد",
-        "description_ar": "المحادثة والقراءة فقط على المشاهد المسموحة له تحديداً",
+        "description_ar": "المحادثة وقراءة النتائج وإنشاء التقارير على المشاهد المسموحة له تحديداً",
         "permissions": [
             PERMISSION_CHAT_USE,
             PERMISSION_DOCUMENTS_READ,
+            PERMISSION_REPORTS_CREATE,
         ],
     },
 }
@@ -116,15 +124,37 @@ def resolve_role_permissions(roles: list[str] | tuple[str, ...] | None) -> froze
 
 
 def resolve_allowed_views(roles, allowed_views) -> Optional[list[str]]:
-    """فتحة RBAC على الكتالوج المجمد: المشاهد المسموحة حصراً أو None (الكل).
+    """Return explicit view grants only; administration never grants data access.
 
-    القاعدة (توصية التقرير): المالك والمسؤول يريان كل مشاهد المؤسسة؛
-    المحلل والمشاهد يريان مصفوفة (دور × مشاهد) المخزنة مع العضوية —
-    القائمة الفارغة تعني «كل المشاهد» (سلوك ما قبل نظام الأدوار) حتى
-    يضبط المشغّل نطاقاً صريحاً.
+    Technical bootstrap roles, unknown/mixed roles and invalid grants deny all.
     """
-    role_set = {str(r).strip() for r in (roles or [])}
-    if ROLE_OWNER in role_set or ROLE_ADMIN in role_set:
-        return None
-    views = [str(v).strip() for v in (allowed_views or []) if str(v).strip()]
-    return views or None
+    if not isinstance(roles, (list, tuple, set, frozenset)) or any(
+        not isinstance(role, str) or role not in ORG_ROLES for role in roles
+    ):
+        return []
+    role_set = frozenset(roles)
+    if len(role_set) != 1:
+        return []
+    if allowed_views is None:
+        allowed_views = ()
+    if not isinstance(allowed_views, (list, tuple)) or len(allowed_views) > 200:
+        return []
+    names: list[str] = []
+    for raw in allowed_views:
+        if not isinstance(raw, str):
+            return []
+        name = raw.strip()
+        if not name or len(name) > 200 or not name.isprintable():
+            return []
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def assignable_org_roles(actor_roles: frozenset[str]) -> frozenset[str]:
+    """Only institutional managers may assign roles; technical roles stay separate."""
+    if actor_roles == frozenset({ROLE_OWNER}):
+        return frozenset(ORG_ROLES)
+    if actor_roles == frozenset({ROLE_ADMIN}):
+        return frozenset({ROLE_ADMIN, ROLE_ANALYST, ROLE_VIEWER})
+    return frozenset()

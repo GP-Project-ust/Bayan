@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AiSettingsApiError,
   aiSettingsApi,
+  configureGemini,
   getSettings,
   testConnection,
   updateSettings,
@@ -200,5 +201,48 @@ describe("ai-settings-api — فحص الاتصال", () => {
     installSession();
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(200, { provider: "mock" })));
     await expect(testConnection()).rejects.toThrow("بيانات غير صالحة");
+  });
+});
+
+describe("ai-settings-api — إعداد Gemini", () => {
+  it("يرسل مفتاح Gemini إلى المسار المخصص مع Bearer دون تغيير المسار العام", async () => {
+    installSession();
+    const fetchMock = vi.fn().mockResolvedValue(response(200, settingsView));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      configureGemini({
+        api_key: "AIzaSy-test-key",
+        llm_model: "gemini-2.5-flash",
+        embedding_model: "gemini-embedding-001",
+        embedding_dimensions: 1024,
+      })
+    ).resolves.toEqual(settingsView);
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("http://localhost:8000/api/v1/ai/settings/gemini");
+    expect(init.method).toBe("PUT");
+    expect(init.headers).toEqual({
+      Authorization: "Bearer test-token",
+      "Content-Type": "application/json",
+    });
+    expect(init.body).toBe(
+      JSON.stringify({
+        api_key: "AIzaSy-test-key",
+        llm_model: "gemini-2.5-flash",
+        embedding_model: "gemini-embedding-001",
+        embedding_dimensions: 1024,
+      })
+    );
+  });
+
+  it("يفشل مغلقاً قبل الشبكة عند غياب التوكن", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(configureGemini({ api_key: "AIzaSy-test-key" })).rejects.toMatchObject({
+      status: 401,
+      code: "identity_required",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

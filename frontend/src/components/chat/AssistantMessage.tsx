@@ -4,20 +4,23 @@ import { useState } from "react";
 import type { ChatMessage } from "@/types";
 import { ResultsTable } from "./ResultsTable";
 import { CitationsList } from "./CitationsList";
+import { AnalystInsights } from "./AnalystInsights";
 import { ChartCard } from "./ChartCard";
-import { ReportDownloadCard } from "./ReportDownloadCard";
 import { StreamingIndicator } from "./StreamingIndicator";
 import { ErrorMessage } from "./ErrorMessage";
 import { SQLCodeBlock } from "./SQLCodeBlock";
 import { AGENT_LABELS, phaseLabelFor } from "./answer-path";
 import { copyText } from "@/lib/chat/clipboard";
 import { formatDuration, formatMessageTime } from "@/lib/chat/format";
+import { getStoredToken } from "@/lib/auth-token";
+import { getApiBaseUrl } from "@/lib/chat/sse-client";
 import {
   Check,
   ChevronDown,
   ChevronUp,
   Clock,
   Copy,
+  Download,
   RefreshCw,
   Route,
   Terminal,
@@ -53,11 +56,19 @@ export function AssistantMessage({
 }: AssistantMessageProps) {
   const [sqlOpen, setSqlOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [downloadBusy, setDownloadBusy] = useState(false);
+  const [downloadingFormat, setDownloadingFormat] = useState("");
+  const [downloadError, setDownloadError] = useState("");
 
   const hasContent = Boolean(message.content && message.content.trim());
   const hasTable = Boolean(message.table);
   const citations = message.citations || [];
   const hasCitations = citations.length > 0;
+  const reportArtifacts = message.reports?.length
+    ? message.reports
+    : message.report
+      ? [message.report]
+      : [];
   const traces = message.agentTrace || [];
 
   // استعلام SQL الحقيقي المنفَّذ — شفافية تقنية يتحكم بها المستخدم بنفسه
@@ -80,6 +91,38 @@ export function AssistantMessage({
     const ok = await copyText(message.content || "");
     setCopied(ok);
     if (ok) setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleDownloadReport = async (artifact: NonNullable<ChatMessage["report"]>) => {
+    if (downloadBusy) return;
+    const token = getStoredToken();
+    if (!token) {
+      setDownloadError("انتهت الجلسة؛ سجّل الدخول ثم أعد المحاولة.");
+      return;
+    }
+    setDownloadBusy(true);
+    setDownloadingFormat(artifact.format || "docx");
+    setDownloadError("");
+    try {
+      const response = await fetch(`${getApiBaseUrl()}${artifact.download_url}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) throw new Error("تعذر تنزيل التقرير؛ أعد طلبه إذا انتهت صلاحيته.");
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = artifact.filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setDownloadError(error instanceof Error ? error.message : "تعذر تنزيل التقرير.");
+    } finally {
+      setDownloadBusy(false);
+      setDownloadingFormat("");
+    }
   };
 
   return (
@@ -108,9 +151,30 @@ export function AssistantMessage({
 
       {hasTable && <ResultsTable table={message.table} />}
 
-      {message.chart && <ChartCard chart={message.chart} />}
+      {(message.analysis || message.chart) && (
+        <AnalystInsights analysis={message.analysis} chart={message.chart} />
+      )}
 
-      {message.report && <ReportDownloadCard report={message.report} />}
+      {message.chart && !message.analysis && <ChartCard chart={message.chart} />}
+
+      {(message.reports?.length || message.report) && (
+        <section className="cx-report" aria-label="التقرير الجاهز للتنزيل">
+          <div className="cx-report-copy">
+            <strong>{message.report?.title || message.reports?.[0]?.title || "التقرير جاهز"}</strong>
+            <span>اختر صيغة التنزيل؛ الملفات مبنية على النتائج المصرح بها.</span>
+          </div>
+          <div className="cx-report-options">
+            {reportArtifacts.map((artifact) => (
+              <button key={artifact.format} type="button" className="cx-report-download" onClick={() => handleDownloadReport(artifact)} disabled={downloadBusy}>
+                <Download size={15} aria-hidden="true" />
+                <span>{downloadBusy && downloadingFormat === artifact.format ? "جارٍ التنزيل…" : `تنزيل التقرير ${artifact.format?.toUpperCase() || "DOCX"}`}</span>
+              </button>
+            ))}
+          </div>
+          {downloadError && <p className="cx-report-error" role="alert">{downloadError}</p>}
+        </section>
+      )}
+      {message.reportError && !message.report && <p className="cx-report-error" role="status">لم يُنشأ الملف: {message.reportError}</p>}
 
       {hasCitations && <CitationsList citations={citations} />}
 

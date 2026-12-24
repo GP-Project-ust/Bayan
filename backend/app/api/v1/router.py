@@ -12,6 +12,7 @@ from app.api.v1.endpoints import (
     documents,
     health,
     reports,
+    scenes,
     stream,
     users,
 )
@@ -28,3 +29,4 @@ api_router.include_router(agent_instructions.router, tags=["هندسة أوام�
 api_router.include_router(users.router, tags=["إدارة المستخدمين والأدوار"])
 api_router.include_router(audit.router, tags=["التدقيق"])
 api_router.include_router(reports.router, tags=["التقارير والتصدير"])
+api_router.include_router(scenes.router, tags=["المشاهد الدلالية"])

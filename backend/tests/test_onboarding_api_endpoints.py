@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from app.api.v1.endpoints import onboarding as onboarding_endpoint
 from app.api.v1.endpoints.onboarding import get_onboarding_principal
 from app.main import create_app
+from app.services.auth import AuthService, InMemoryAuthRepository
 from app.services.onboarding.governance import Principal
 from app.services.onboarding.persistence import InMemoryOnboardingStateRepository
 
@@ -23,11 +24,12 @@ def _mock_principal(
     permissions: frozenset[str] = frozenset(
         {"onboarding.admin", "onboarding.catalog.read", "onboarding.reset"}
     ),
+    role: str = "admin",
 ) -> Principal:
     return Principal(
         user_id="test-user",
         tenant_id=tenant_id,
-        roles=frozenset({"onboarding_admin"}),
+        roles=frozenset({role}),
         permissions=permissions,
         membership_id="test-membership",
         session_id="test-session",
@@ -118,10 +120,18 @@ def test_onboarding_api_lifecycle_and_tenant_isolation(
         )
 
     monkeypatch.setenv("BAYAN_SQLITE_ROOT", str(tmp_path))
+    monkeypatch.setenv("BAYAN_ENV", "test")
     monkeypatch.setenv("BAYAN_ONBOARDING_STATE_BACKEND", "memory")
+    # Keep the semantic index in memory too: the Docker test service exports
+    # BAYAN_ONBOARDING_USE_PGVECTOR=1 and would otherwise persist each run's
+    # random source_id under the shared test tenant.
+    monkeypatch.delenv("BAYAN_ONBOARDING_USE_PGVECTOR", raising=False)
     monkeypatch.setenv("CATALOG_PROVIDER", "legacy")
 
     client = _make_client()
+    auth_repository = InMemoryAuthRepository()
+    auth_service = AuthService(repository=auth_repository)
+    client.app.state.auth_service = auth_service
 
     # فحص جاهزية النظام (بدون كشف أسرار)
     ready = client.get("/api/v1/onboarding/readiness")
@@ -130,16 +140,95 @@ def test_onboarding_api_lifecycle_and_tenant_isolation(
     assert ready.json()["ai_gateway"]["secret_stored"] is False
 
     # إنشاء مؤسسة (المرحلة 0)
+    client.app.state.test_principal = _mock_principal(
+        tenant_id="platform-tenant", role="platform_admin",
+    )
     create_resp = client.post(
         "/api/v1/onboarding/organizations",
         json={
             "name": "شركة اللوجستيات الحديثة",
+            "tenant_id": "test-tenant",
             "sector": "النقل والشحن",
             "operator_name": "نورة منصور",
+            "initial_admin_name": "مسؤول التقنية",
+            "initial_admin_email": "it@logistics.test",
+            "initial_admin_password": "LogisticsAdmin2026",
         },
     )
     assert create_resp.status_code == 201
-    org_id = create_resp.json()["id"]
+    created = create_resp.json()
+    org_id = created["organization"]["id"]
+    assert "data_sources" not in created["organization"]
+    assert created["initial_admin"]["email"] == "it@logistics.test"
+    assert created["initial_admin"]["role_label"] == "مسؤول تقنية المعلومات"
+    assert "password" not in str(created).lower()
+    login = client.post("/api/v1/auth/login", json={
+        "email": "it@logistics.test", "password": "LogisticsAdmin2026",
+    })
+    assert login.status_code == 200
+    assert login.json()["principal"]["tenant_id"] == "test-tenant"
+    assert login.json()["principal"]["roles"] == ["admin"]
+    assert login.json()["principal"]["permissions"]
+    assert "chat.use" not in login.json()["principal"]["permissions"]
+    assert login.json()["user"]["tenant_id"] == "test-tenant"
+    stored_admin = auth_repository.find_user_by_email("it@logistics.test")
+    assert stored_admin is not None
+    assert stored_admin["roles"] == ["admin"]
+    assert stored_admin["allowed_views"] == []
+
+    duplicate_email = client.post(
+        "/api/v1/onboarding/organizations",
+        json={
+            "name": "مؤسسة أخرى",
+            "tenant_id": "another-tenant",
+            "initial_admin_name": "مسؤول ثانٍ",
+            "initial_admin_email": "it@logistics.test",
+            "initial_admin_password": "AnotherAdmin2026",
+        },
+    )
+    assert duplicate_email.status_code == 409
+    assert len(client.get("/api/v1/onboarding/organizations").json()) == 1
+
+    auth_service.provision_institution_admin(
+        tenant_id="reused-tenant",
+        email="existing@logistics.test",
+        display_name="مسؤول قائم",
+        password="ExistingAdmin2026",
+    )
+    wrong_scope_reuse = client.post(
+        "/api/v1/onboarding/organizations",
+        json={
+            "name": "ربط غير مطابق",
+            "tenant_id": "different-tenant",
+            "initial_admin_email": "existing@logistics.test",
+            "reuse_existing_admin": True,
+        },
+    )
+    assert wrong_scope_reuse.status_code == 409
+    assert wrong_scope_reuse.json()["detail"]["code"] == "existing_admin_scope_mismatch"
+    assert len(client.get("/api/v1/onboarding/organizations").json()) == 1
+
+    reused_admin = client.post(
+        "/api/v1/onboarding/organizations",
+        json={
+            "name": "مؤسسة المسؤول القائم",
+            "tenant_id": "reused-tenant",
+            "initial_admin_email": "existing@logistics.test",
+            "reuse_existing_admin": True,
+        },
+    )
+    assert reused_admin.status_code == 201
+    assert reused_admin.json()["initial_admin"]["reused_existing"] is True
+    assert "password" not in str(reused_admin.json()).lower()
+    reused_account = auth_repository.find_user_by_email("existing@logistics.test")
+    assert reused_account is not None
+    assert reused_account["tenant_id"] == "reused-tenant"
+    assert client.post("/api/v1/auth/login", json={
+        "email": "existing@logistics.test", "password": "ExistingAdmin2026",
+    }).status_code == 200
+    assert len(client.get("/api/v1/onboarding/organizations").json()) == 2
+    assert client.get(f"/api/v1/onboarding/organizations/{org_id}").status_code == 403
+    client.app.state.test_principal = _mock_principal()
 
     # عزل المستأجر (Fail-Closed عند ترويسة مخالفة)
     wrong_tenant = client.get(

@@ -55,7 +55,7 @@ def _version_history(dsn, tenant, doc_id):
 
 
 def test_postgres_preserves_identity_history_and_tenant_scoped_incremental_indexing(
-    postgres_repository, tmp_path, memory_client,
+    postgres_repository, tmp_path,
 ):
     repository, dsn = postgres_repository
     a, b = f"pg-a-{uuid4().hex}", f"pg-b-{uuid4().hex}"
@@ -63,7 +63,7 @@ def test_postgres_preserves_identity_history_and_tenant_scoped_incremental_index
     a_path = write_policy(tmp_path, name="one.txt", tenant=a, body=BODY)
     b_path = write_policy(tmp_path, name="two.txt", tenant=b, classification="داخلي")
     embeddings = CountingEmbeddings()
-    pipeline = make_pipeline(memory_client, repository, embedding_function=embeddings)
+    pipeline = make_pipeline(dsn, repository, embedding_function=embeddings)
     assert pipeline.ingest_path(a_path, source_root=tmp_path).embedded_chunks == 2
     assert pipeline.ingest_path(b_path, source_root=tmp_path).embedded_chunks == 1
 
@@ -83,7 +83,7 @@ def test_postgres_preserves_identity_history_and_tenant_scoped_incremental_index
     write_policy(
         tmp_path, name="one.txt", tenant=a, version="2.0", body=BODY.replace("القديم", "الجديد")
     )
-    with_reopened = make_pipeline(memory_client, reopened, embedding_function=embeddings)
+    with_reopened = make_pipeline(dsn, reopened, embedding_function=embeddings)
     updated = with_reopened.ingest_path(a_path, source_root=tmp_path)
     assert updated.embedded_chunks == updated.reused_embeddings == 1 and updated.retired_chunks == 2
     current = reopened.get(a, doc_id)
@@ -103,11 +103,11 @@ def test_postgres_preserves_identity_history_and_tenant_scoped_incremental_index
 
 
 def test_postgres_rolls_back_partial_chunks_and_rejects_conflicting_tenant_or_generation(
-    postgres_repository, tmp_path, memory_client,
+    postgres_repository, tmp_path,
 ):
     repository, dsn = postgres_repository
     a, b = f"pg-a-{uuid4().hex}", f"pg-b-{uuid4().hex}"
-    pipeline = make_pipeline(memory_client, repository)
+    pipeline = make_pipeline(dsn, repository)
     for filename, tenant in (("a.txt", a), ("b.txt", b)):
         path = write_policy(tmp_path, name=filename, tenant=tenant, body=BODY)
         pipeline.ingest_path(path, source_root=tmp_path)

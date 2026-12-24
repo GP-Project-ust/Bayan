@@ -72,8 +72,10 @@ def test_view_is_public_and_carries_no_secrets(ai_settings_api):
     assert body["llm_provider"] == "mock"
     assert body["can_persist"] is True
     assert "supported_providers" in body and "provider_embedding_defaults" in body
-    # لا أسرار أبداً: لا مفاتيح ولا روابط تضم مفتاحاً
-    assert "key" not in response.text.lower()
+    # المفتاح نفسه لا يُعاد؛ يجوز إرجاع علم وجوده دون كشف القيمة.
+    assert "api_key_configured" in body
+    assert "gemini_configured" in body
+    assert "api_key\":\"" not in response.text.lower()
 
 
 def test_update_requires_authentication_and_platform_admin_role(ai_settings_api):
@@ -140,3 +142,29 @@ def test_connection_test_admin_only_and_reports_checks(ai_settings_api, monkeypa
     body = result.json()
     assert body["all_ok"] is True
     assert {check["name"] for check in body["checks"]} >= {"mock", "embedding"}
+
+
+def test_gemini_configuration_accepts_key_without_persisting_secret(ai_settings_api, monkeypatch):
+    client, headers = ai_settings_api
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+
+    missing = client.put("%s/gemini" % BASE, headers=headers["admin"], json={})
+    assert missing.status_code == 422
+
+    secret = "AIzaSy-test-key-not-persisted"
+    configured = client.put(
+        "%s/gemini" % BASE,
+        headers=headers["admin"],
+        json={"api_key": secret, "llm_model": "gemini-2.5-flash"},
+    )
+    assert configured.status_code == 200
+    body = configured.json()
+    assert body["llm_provider"] == "gemini"
+    assert body["gemini_configured"] is True
+    assert secret not in configured.text
+    assert secret not in body.get("updated_by", "")
+
+    ai_service.clear_runtime_gemini_key()
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
