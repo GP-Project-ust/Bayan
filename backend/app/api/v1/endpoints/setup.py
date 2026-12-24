@@ -86,7 +86,7 @@ def setup_ai(payload: AISettingsUpdate, request: Request) -> dict:
     principal = _require_principal(request)
     setup_service = _get_setup_service(request)
     try:
-        status_after = setup_service.mark_ai_configured(principal, False)
+        setup_service.get_database_view(principal)  # تحقق صلاحية المالك/المسؤول قبل التعديل
         settings_view = update_ai_settings(payload, actor=principal.user_id)
         status_after = setup_service.mark_ai_configured(principal, True)
         return {"ai": settings_view.model_dump(), "setup": status_after.model_dump()}
