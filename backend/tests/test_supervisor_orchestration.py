@@ -278,3 +278,73 @@ def test_compiled_bayan_graph_routes_sql_through_reporter():
     assert agents[0] == "supervisor"
     assert "sql_agent" in agents
     assert agents[-1] == "reporter_agent"
+
+
+def test_reporter_keywords_match_export_formats_without_false_positive_on_masdar():
+    """REPORTER_KEYWORDS تلتقط Word/PDF/Excel/تصدير ولا تنخدع بكلمة «مصدر»."""
+    from app.agents.supervisor import _DIRECT_ANSWER_SYSTEM, REPORTER_KEYWORDS, decide_route
+
+    for q in (
+        "أعطني ملف Word بأعداد الطلاب",
+        "تصدير البيانات بصيغة PDF",
+        "جهز ملف Excel بالرسوم المتأخرة",
+        "تصدير نتائج الطلاب",
+    ):
+        assert REPORTER_KEYWORDS.search(q), f"Expected match for: {q}"
+        assert decide_route(q) == "reporter_agent"
+
+    assert not REPORTER_KEYWORDS.search("اذكر المصدر المعتمد للنتائج")
+    assert "ولا رسوم بيانية" not in _DIRECT_ANSWER_SYSTEM
+
+
+def test_follow_up_convert_to_word_uses_history_route():
+    """طلبات المتابعة مثل «حوّلها إلى Word» ترث المسار المناسب من آخر سؤال في المحادثة."""
+    sql_history = [
+        {"role": "user", "content": "كم عدد طلاب كلية الهندسة؟"},
+        {"role": "assistant", "content": "يبلغ عدد طلاب كلية الهندسة 120 طالباً."},
+    ]
+    route, plan, _ = build_route_plan("حوّلها إلى Word", history=sql_history)
+    assert route == "sql_agent"
+    assert plan == ["sql_agent", "analyst_agent", "reporter_agent"]
+
+    rag_history = [
+        {"role": "user", "content": "ما شروط القبول في اللائحة؟"},
+        {"role": "assistant", "content": "شروط القبول وفق اللائحة هي..."},
+    ]
+    route, plan, _ = build_route_plan("حوّلها إلى Word", history=rag_history)
+    assert route == "rag_agent"
+    assert plan == ["rag_agent", "reporter_agent"]
+
+    hybrid_history = [
+        {"role": "user", "content": "من الطلاب المتجاوزين لنسبة الغياب المسموحة في اللائحة؟"},
+        {"role": "assistant", "content": "يوجد 5 طلاب متجاوزين."},
+    ]
+    route, plan, _ = build_route_plan("صدّرها بصيغة PDF", history=hybrid_history)
+    assert route == "rag_agent"
+    assert plan == ["rag_agent", "sql_agent", "analyst_agent", "reporter_agent"]
+
+
+def test_llm_cannot_swallow_follow_up_word_request_into_direct_route(monkeypatch):
+    """حتى لو صنّف النموذج طلب «حوّلها إلى Word» كـ supervisor، يُوجَّه إلزامياً للتقرير."""
+    fake_settings = SimpleNamespace(llm_provider="ollama")
+    monkeypatch.setattr("app.agents.supervisor.get_settings", lambda: fake_settings)
+
+    class _FakeStructured:
+        def invoke(self, _prompt):
+            return SupervisorRouteDecision(
+                primary_route="supervisor",
+                hybrid_rag_to_sql=False,
+                reason="محادثة عامة",
+            )
+
+    class _FakeLLM:
+        def with_structured_output(self, _schema):
+            return _FakeStructured()
+
+    monkeypatch.setattr("app.agents.supervisor.get_llm", lambda _role: _FakeLLM())
+    route, plan, _ = build_route_plan(
+        "حوّلها إلى Word",
+        history=[{"role": "user", "content": "كم عدد الطلاب في كل كلية؟"}],
+    )
+    assert route == "sql_agent"
+    assert plan == ["sql_agent", "analyst_agent", "reporter_agent"]
