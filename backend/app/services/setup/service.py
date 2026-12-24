@@ -216,10 +216,14 @@ class SetupService:
 
         draft = generate_institution_instructions(payload)
         try:
-            from app.services.agent_instructions.service import update_instruction
+            from app.services.agent_instructions.models import AgentInstructionUpdate
+            from app.services.agent_instructions.service import (
+                update as update_agent_instruction,
+            )
 
-            update_instruction("supervisor", draft, updated_by=actor.user_id)
-            update_instruction("reporter_agent", draft, updated_by=actor.user_id)
+            instr_payload = AgentInstructionUpdate(instructions=draft)
+            update_agent_instruction("supervisor", instr_payload, actor=actor.user_id)
+            update_agent_instruction("reporter_agent", instr_payload, actor=actor.user_id)
         except Exception as exc:  # noqa: BLE001 — حفظ المسودة بذل جهد أفضل في وضع الاختبار
             logger.warning("تعذر حفظ مسودة توجيهات الوكلاء تلقائياً: %s", type(exc).__name__)
 

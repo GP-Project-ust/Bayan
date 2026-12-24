@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 
-from app.agents.sql_catalog import get_catalog
+from app.agents.sql_catalog import CatalogColumn, CatalogEntry, get_catalog
 from app.core.config import get_settings
 from app.services.auth.resource_scope import ResourceAuthorization
 from app.services.auth.roles import resolve_allowed_views
@@ -141,14 +141,23 @@ def configured_source(context: TenantContext) -> QuerySource:
     source_id = os.getenv("BAYAN_QUERY_SOURCE_ID")
     reader = os.getenv("BAYAN_QUERY_READER_DSN")
     if (
-        cfg.catalog_source not in {"auto", "semantic_v2"} or tenant != context.tenant_id
-        or not _valid_identifier(source_id) or not reader or reader == cfg.database_url
+        cfg.catalog_source in {"auto", "semantic_v2"}
+        and tenant == context.tenant_id
+        and _valid_identifier(source_id)
+        and reader
+        and reader != cfg.database_url
     ):
-        raise denied()
-    return QuerySource(
-        tenant, source_id, PgVectorSemanticRepository(),
-        partial(psycopg.connect, reader, connect_timeout=3),
-    )
+        return QuerySource(
+            tenant, source_id, PgVectorSemanticRepository(),
+            partial(psycopg.connect, reader, connect_timeout=3),
+        )
+    setup_dsn = _setup_configured_dsn(context.tenant_id)
+    if setup_dsn and setup_dsn != cfg.database_url:
+        return QuerySource(
+            context.tenant_id, "setup_dynamic", None,
+            partial(psycopg.connect, setup_dsn, connect_timeout=3),
+        )
+    raise denied()
 
 
 def _demo(context: TenantContext, source: QuerySource) -> tuple[GuardedView, ...]:
@@ -191,7 +200,12 @@ def _read(source: QuerySource, plan: Projection) -> ReleasedQuery:
                 WHERE n.nspname = %s AND c.relname = %s
                 """, tuple(relation.split(".")),
             )
-            if cur.fetchone() not in (("v",), ("m",)):
+            allowed_kinds = (
+                (("v",), ("m",), ("r",))
+                if source.source_id == "setup_dynamic"
+                else (("v",), ("m",))
+            )
+            if cur.fetchone() not in allowed_kinds:
                 raise denied()
         cur.execute(plan.statement)
         names = tuple(column.name for column in cur.description)
@@ -223,7 +237,9 @@ class QueryGateway:
             raise denied()
         self.context.require_tenant(source.tenant_id)
         access = self._grants.load(self.context, source_id=source.source_id)
-        if source.repository is None:
+        if source.source_id == "setup_dynamic":
+            views = _dynamic_setup_views(self.context, source)
+        elif source.repository is None:
             views = _demo(self.context, source)
         else:
             views = guarded_catalog(
@@ -457,3 +473,93 @@ def _active_university_dsn(cfg) -> str:
         return resolve_active_database_url()
     except Exception:  # noqa: BLE001
         return cfg.odoo_database_url
+
+
+def _setup_configured_dsn(tenant_id: str) -> str:
+    """إرجاع رابط قاعدة البيانات المضبوط في معالج /setup إن وُجد (مشفّر بـ AEAD)."""
+    from app.services.setup.service import create_setup_service
+
+    try:
+        svc = create_setup_service()
+        rec = svc._safe_load()
+        if not rec or not rec.get("db_host") or not rec.get("db_name"):
+            return ""
+        return svc.resolve_active_database_url(tenant_id=tenant_id)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _dynamic_setup_views(
+    context: TenantContext, source: QuerySource
+) -> tuple[GuardedView, ...]:
+    """استبطان ديناميكي عام لقاعدة PostgreSQL المضبوطة في /setup دون تخصيص لنظام معين."""
+    requested_allowed = {v.strip() for v in (context.allowed_views or ()) if v.strip()}
+    try:
+        with source.connect() as conn, conn.cursor() as cur:
+            cur.execute("SET TRANSACTION READ ONLY")
+            cur.execute("SET LOCAL statement_timeout = '4s'")
+            cur.execute(
+                """
+                SELECT table_name, table_type
+                FROM information_schema.tables
+                WHERE table_schema = 'public'
+                  AND table_type IN ('VIEW', 'BASE TABLE')
+                ORDER BY table_type DESC, table_name ASC
+                LIMIT 60
+                """
+            )
+            objs = cur.fetchall()
+            views_list = [name for name, ttype in objs if ttype == "VIEW"]
+            tables_list = [name for name, ttype in objs if ttype == "BASE TABLE"]
+            # تفضيل العروض إن وُجدت، وإلا استخدام الجداول مباشرة لأي قاعدة PostgreSQL عامة
+            target_names = views_list or tables_list
+            if requested_allowed:
+                filtered = [n for n in (views_list + tables_list) if n in requested_allowed]
+                if filtered:
+                    target_names = filtered
+            if not target_names:
+                return ()
+            cur.execute(
+                """
+                SELECT table_name, column_name, data_type
+                FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = ANY(%s)
+                ORDER BY table_name, ordinal_position
+                """,
+                (target_names,),
+            )
+            cols_by_rel: dict[str, list[tuple[str, str]]] = {}
+            for rel, col, dtype in cur.fetchall():
+                cols_by_rel.setdefault(rel, []).append((col, dtype))
+    except Exception:  # noqa: BLE001
+        return ()
+
+    result: list[GuardedView] = []
+    for name in target_names:
+        cols = cols_by_rel.get(name) or []
+        if not cols:
+            continue
+        catalog_cols = tuple(
+            CatalogColumn(cname, dtype, cname) for cname, dtype in cols
+        )
+        entry = CatalogEntry(
+            view=name,
+            description=f"مصدر بيانات PostgreSQL عام: {name}",
+            columns=catalog_cols,
+            concepts=(name,),
+            source="setup_dynamic",
+        )
+        output_fields = tuple(
+            OutputField(c.name, classify_field({"name": c.name}).kind)
+            for c in catalog_cols
+        )
+        result.append(
+            GuardedView(
+                "public." + name,
+                entry,
+                output_fields,
+                False,
+                "setup_dynamic",
+            )
+        )
+    return tuple(result)
