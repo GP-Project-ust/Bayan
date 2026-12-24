@@ -201,9 +201,11 @@ def validate_sql_ast(sql: str, allowed_views: list[str], max_rows: int) -> str:
 
 def execute_readonly(sql: str) -> tuple[list[dict[str, Any]], float]:
     """تنفيذ الاستعلام عبر دور القراءة فقط — يعيد (الصفوف، المدة بالثواني)."""
-    settings = get_settings()
     started = time.perf_counter()
-    with psycopg.connect(settings.odoo_database_url, connect_timeout=CONNECT_TIMEOUT) as conn:
+    from app.services.setup.service import resolve_active_database_url
+
+    db_url = resolve_active_database_url()
+    with psycopg.connect(db_url, connect_timeout=CONNECT_TIMEOUT) as conn:
         with conn.cursor() as cur:
             cur.execute(f"SET LOCAL statement_timeout = '{QUERY_TIMEOUT * 1000}'")
             cur.execute(sql)

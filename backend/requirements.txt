@@ -41,3 +41,4 @@ fpdf2>=2.8,<3
 uharfbuzz>=0.40
 # فك حزم خطوط woff2 (IBM Plex Arabic) لمحرك PDF — تكامل Sprint 3
 fonttools[woff]>=4.50
+cryptography>=38.0.0
