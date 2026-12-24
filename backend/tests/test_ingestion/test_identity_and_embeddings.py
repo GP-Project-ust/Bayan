@@ -115,11 +115,14 @@ def test_ollama_settings_reach_the_same_official_factory(base_url, monkeypatch):
         assert embedding_config.provider == "ollama"
         assert embedding_config.model == "bge-m3:configured"
         assert embedding_config.dimensions == 1024
+        embeddings.clear_embedding_cache()
         assert get_embeddings(texts) == vectors
+        embeddings.clear_embedding_cache()
         assert OfficialEmbeddingService(embedding_config).embed(texts) == vectors
 
         onboarding = OnboardingEmbeddingService()
         assert onboarding.config_id == "ollama:bge-m3:configured:1024:cosine"
+        embeddings.clear_embedding_cache()
         assert onboarding.embed_texts(texts) == [tuple(vectors[0])]
         assert calls == [
             (base_url + "api/embed", {"model": "bge-m3:configured", "input": texts}, 60)
