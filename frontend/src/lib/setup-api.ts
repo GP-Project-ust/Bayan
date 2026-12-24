@@ -21,6 +21,17 @@ export interface SetupStatus {
   allowed_views: string[];
 }
 
+export interface SetupDatabasePayload {
+  dsn?: string;
+  host?: string;
+  port?: number;
+  database?: string;
+  username?: string;
+  password?: string;
+  sslmode?: "disable" | "allow" | "prefer" | "require";
+  allowed_views?: string[];
+}
+
 export interface SetupDatabaseTestResult {
   ok: boolean;
   message: string;
@@ -28,6 +39,20 @@ export interface SetupDatabaseTestResult {
   current_user: string;
   discovered_views: string[];
   discovered_tables: string[];
+}
+
+export interface SetupAIPayload {
+  llm_provider: "ollama" | "openai" | "gemini" | "mock";
+  llm_model?: string;
+  api_key?: string;
+  openai_base_url?: string;
+  ollama_base_url?: string;
+}
+
+export interface SetupAITestResult {
+  ok?: boolean;
+  checks?: Array<{ name: string; ok: boolean; detail: string }>;
+  detail?: string;
 }
 
 async function setupRequest<T>(
@@ -101,15 +126,23 @@ export async function saveInstitution(payload: {
   );
 }
 
-export async function saveSetupDatabase(payload: {
-  host: string;
-  port: number;
-  database: string;
-  username: string;
-  password: string;
-  sslmode: "disable" | "allow" | "prefer" | "require";
-  allowed_views?: string[];
-}): Promise<Record<string, unknown>> {
+export async function saveSetupAI(
+  payload: SetupAIPayload
+): Promise<{ ai: Record<string, unknown>; setup: SetupStatus }> {
+  return setupRequest(
+    "/ai",
+    { method: "PUT", body: JSON.stringify(payload) },
+    true
+  );
+}
+
+export async function testSetupAI(): Promise<SetupAITestResult> {
+  return setupRequest<SetupAITestResult>("/ai/test", { method: "POST" }, true);
+}
+
+export async function saveSetupDatabase(
+  payload: SetupDatabasePayload
+): Promise<Record<string, unknown>> {
   return setupRequest(
     "/database",
     { method: "PUT", body: JSON.stringify(payload) },
@@ -117,14 +150,9 @@ export async function saveSetupDatabase(payload: {
   );
 }
 
-export async function testSetupDatabase(payload: {
-  host: string;
-  port: number;
-  database: string;
-  username: string;
-  password: string;
-  sslmode: "disable" | "allow" | "prefer" | "require";
-}): Promise<SetupDatabaseTestResult> {
+export async function testSetupDatabase(
+  payload: SetupDatabasePayload
+): Promise<SetupDatabaseTestResult> {
   return setupRequest(
     "/database/test",
     { method: "POST", body: JSON.stringify(payload) },

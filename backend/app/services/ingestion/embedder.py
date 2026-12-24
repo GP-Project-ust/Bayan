@@ -39,7 +39,18 @@ class EmbeddingConfig:
     def from_settings(cls, *, batch_size: int = 32, max_retries: int = 1) -> "EmbeddingConfig":
         # المزوّد الموحّد (ADR-008): LLM_PROVIDER يخدم الدردشة والتضمين معاً،
         # ونموذج التضمين الفعلي هو القيمة الصريحة أو افتراض المزوّد.
+        from app.services.ai_settings.runtime import current_ai_config
+
         settings = get_settings()
+        active = current_ai_config()
+        if active is not None:
+            return cls(
+                provider=active.provider.strip().lower(),
+                model=active.embedding_model,
+                dimensions=active.embedding_dimensions,
+                batch_size=batch_size,
+                max_retries=max_retries,
+            )
         return cls(
             provider=settings.llm_provider.strip().lower(),
             model=settings.effective_embedding_model,

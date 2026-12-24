@@ -7,6 +7,7 @@
 from pathlib import Path
 
 from app.core.config import get_settings
+from app.services.ai_settings.runtime import current_ai_config
 from app.services.ingestion.pgvector_index import PgVectorDocumentIndex
 from app.services.ingestion.pipeline import DocumentIngestionPipeline, build_ingestion_pipeline
 from app.services.ingestion.repository import (
@@ -45,10 +46,12 @@ def get_document_index(*, dimensions: int | None = None) -> PgVectorDocumentInde
         raise VectorStoreError(
             "فهرسة المستندات تتطلب قاعدة PostgreSQL (DATABASE_URL) — راجع make infra"
         ) from exc
-    return PgVectorDocumentIndex(
-        dsn,
-        dimensions=dimensions or get_settings().embedding_dimensions,
+    active_cfg = current_ai_config()
+    effective_dims = (
+        dimensions
+        or (active_cfg.embedding_dimensions if active_cfg else get_settings().embedding_dimensions)
     )
+    return PgVectorDocumentIndex(dsn, dimensions=effective_dims)
 
 
 def default_state_repository() -> IngestionRepository:

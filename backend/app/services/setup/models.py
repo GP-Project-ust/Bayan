@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from typing import Literal
+from urllib.parse import parse_qs, unquote, urlparse
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 InstitutionType = Literal["university", "college", "institute", "organization"]
 
@@ -53,15 +54,45 @@ class SetupInstitutionResponse(BaseModel):
 
 
 class SetupDatabaseRequest(BaseModel):
-    """بيانات اتصال القراءة فقط بقاعدة بيانات المؤسسة (PostgreSQL / Odoo)."""
+    """بيانات اتصال القراءة فقط لأي قاعدة PostgreSQL (سحابية مثل Neon أو محلية).
 
-    host: str = Field(min_length=1, max_length=255)
+    يدعم لصق رابط الاتصال الكامل ``dsn`` مباشرةً أو إدخال الحقول المنفصلة.
+    """
+
+    dsn: str = Field(default="", max_length=1000)
+    host: str = Field(default="", max_length=255)
     port: int = Field(default=5432, ge=1, le=65535)
-    database: str = Field(min_length=1, max_length=128)
-    username: str = Field(min_length=1, max_length=128)
+    database: str = Field(default="", max_length=128)
+    username: str = Field(default="", max_length=128)
     password: str = Field(default="", max_length=256)
     sslmode: Literal["disable", "allow", "prefer", "require"] = "prefer"
     allowed_views: list[str] = Field(default_factory=list, max_length=64)
+
+    @model_validator(mode="after")
+    def _resolve_dsn_or_fields(self) -> SetupDatabaseRequest:
+        raw_dsn = (self.dsn or "").strip()
+        if raw_dsn:
+            parsed = urlparse(raw_dsn)
+            if parsed.scheme not in ("postgres", "postgresql"):
+                raise ValueError("رابط الاتصال يجب أن يبدأ بـ postgresql:// أو postgres://")
+            if not parsed.hostname or not parsed.path.lstrip("/") or not parsed.username:
+                raise ValueError("رابط الاتصال غير مكتمل (يلزم المضيف واسم القاعدة واسم المستخدم).")
+            self.host = parsed.hostname
+            self.port = int(parsed.port or 5432)
+            self.database = unquote(parsed.path.lstrip("/"))
+            self.username = unquote(parsed.username)
+            if parsed.password is not None:
+                self.password = unquote(parsed.password)
+            qs = parse_qs(parsed.query)
+            ssl_vals = qs.get("sslmode")
+            if ssl_vals and ssl_vals[0] in ("disable", "allow", "prefer", "require"):
+                self.sslmode = ssl_vals[0]  # type: ignore[assignment]
+            elif "neon.tech" in self.host.lower():
+                self.sslmode = "require"
+            return self
+        if not self.host.strip() or not self.database.strip() or not self.username.strip():
+            raise ValueError("أدخل رابط الاتصال (DSN) أو المضيف واسم القاعدة واسم المستخدم.")
+        return self
 
 
 class SetupDatabaseView(BaseModel):

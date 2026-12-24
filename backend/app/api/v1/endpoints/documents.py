@@ -201,10 +201,13 @@ def _index_upload(
         media_type=media_type,
         security_level=security_level,
     )
+    from app.services.ai_settings.tenant_service import tenant_ai_scope
+
     repository = default_state_repository()
-    pipeline = build_persistent_pipeline(repository)
-    pipeline.index.ensure_compatible_collection()
-    pipeline.ingest_document(document)
+    with tenant_ai_scope(scope.tenant_id):
+        pipeline = build_persistent_pipeline(repository)
+        pipeline.index.ensure_compatible_collection()
+        pipeline.ingest_document(document)
     state = repository.get(scope.tenant_id, document.document_id)
     if state is None or state.status != "indexed":
         raise RepositoryError("لا توجد حالة فهرسة مؤكدة للمستند")
