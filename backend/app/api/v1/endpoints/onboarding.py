@@ -390,6 +390,142 @@ def list_organizations(
     )
 
 
+
+
+def _get_setup_service_for_onboarding(request: Request):
+    from app.services.setup import create_setup_service
+
+    svc = getattr(request.app.state, "setup_service", None)
+    if svc is None:
+        svc = create_setup_service()
+        request.app.state.setup_service = svc
+    return svc
+
+
+def _resolve_setup_db_password_for_source(
+    request: Request,
+    principal: Principal,
+    source: Dict[str, Any],
+) -> str:
+    """استرجاع كلمة مرور قاعدة البيانات المشفّرة من /setup عند تطابق المصدر مع إعدادات المؤسسة."""
+    try:
+        from urllib.parse import unquote, urlparse
+
+        setup_service = _get_setup_service_for_onboarding(request)
+        dsn = setup_service.resolve_active_database_url(tenant_id=principal.tenant_id)
+        if not dsn:
+            return ""
+        parsed = urlparse(dsn)
+        src_host = str(source.get("host") or "").strip().lower()
+        src_db = str(source.get("database") or "").strip().lower()
+        if (
+            parsed.hostname
+            and parsed.hostname.strip().lower() == src_host
+            and parsed.path.lstrip("/").strip().lower() == src_db
+            and parsed.password
+        ):
+            return unquote(parsed.password)
+    except Exception:
+        return ""
+    return ""
+
+
+@router.post("/bootstrap-current")
+def bootstrap_current_institution_onboarding(request: Request) -> Dict[str, Any]:
+    """تهيئة وربط مؤسسة مسؤول تقنية المعلومات الحالي وقاعدة بياناته المضافة في /setup تلقائياً."""
+    service, _, _ = _get_workflow_runtime(request)
+    principal = _request_principal(request)
+    setup_service = _get_setup_service_for_onboarding(request)
+    record = setup_service._safe_load() or {}
+
+    tenant_id = principal.tenant_id
+    operator = principal.audit_actor
+
+    # 1. البحث عن مؤسسة قائمة لهذا المستأجر أو إنشاؤها
+    existing = [
+        org
+        for org in service.list_organizations(include_archived=False)
+        if str(org.get("tenant_id") or "") == tenant_id
+    ]
+    already_existed = bool(existing)
+    if existing:
+        org_id = str(existing[0]["id"])
+        org_detail = _exec(lambda: service.get_organization(org_id))
+    else:
+        inst_name = str(record.get("institution_name") or "").strip() or f"مؤسسة {tenant_id}"
+        inst_type = str(record.get("institution_type") or "university").strip()
+        sector_map = {
+            "university": "التعليم العالي",
+            "college": "التعليم العالي",
+            "institute": "التدريب والتعليم",
+            "organization": "قطاع مؤسسي",
+        }
+        payload = {
+            "name": inst_name,
+            "tenant_id": tenant_id,
+            "sector": sector_map.get(inst_type, inst_type),
+            "country": "YE",
+            "owner_name": principal.display_name or operator,
+            "owner_email": getattr(principal, "email", "") or "",
+            "goals": str(record.get("institution_description") or "").strip(),
+            "operator_name": operator,
+        }
+        org_detail = _exec(lambda: service.create_organization(payload))
+        org_id = str(org_detail["id"])
+        try:
+            org_detail = service.approve_intake(org_id, operator)
+        except OnboardingError:
+            pass
+
+    # 2. ربط قاعدة البيانات المحفوظة في /setup تلقائياً كمصدر قراءة فقط إذا لم تكن مضافة بعد
+    source_id: Optional[str] = None
+    source_attached = False
+    db_host = str(record.get("db_host") or "").strip()
+    db_name = str(record.get("db_name") or "").strip()
+    db_user = str(record.get("db_user") or "").strip()
+    db_port = int(record.get("db_port") or 5432)
+    db_sslmode = str(record.get("db_sslmode") or "prefer").strip()
+
+    if record.get("db_configured") and db_host and db_name:
+        sources = list(org_detail.get("data_sources") or [])
+        matched = next(
+            (
+                s
+                for s in sources
+                if str(s.get("host") or "").strip().lower() == db_host.lower()
+                and str(s.get("database") or "").strip().lower() == db_name.lower()
+            ),
+            None,
+        )
+        if matched:
+            source_id = str(matched.get("id") or "")
+        else:
+            src_payload = {
+                "name": f"قاعدة بيانات {db_name}",
+                "engine": "postgresql",
+                "host": db_host,
+                "port": db_port,
+                "database": db_name,
+                "schema": "public",
+                "username": db_user,
+                "read_only": True,
+                "ssl_mode": db_sslmode,
+            }
+            org_detail = _exec(lambda: service.add_data_source(org_id, src_payload))
+            sources_after = list(org_detail.get("data_sources") or [])
+            if sources_after:
+                source_id = str(sources_after[-1].get("id") or "")
+                source_attached = True
+
+    return {
+        "organization_id": org_id,
+        "data_source_id": source_id,
+        "already_existed": already_existed,
+        "source_attached": source_attached,
+        "organization": org_detail,
+    }
+
+
 @router.post("/organizations", status_code=201)
 def create_organization(request: Request, req: CreateOrganizationReq) -> Dict[str, Any]:
     service, _, _ = _get_workflow_runtime(request)
@@ -566,14 +702,27 @@ def test_source(
     x_bayan_tenant_id: Optional[str] = Header(default=None, alias="X-Bayan-Tenant-ID"),
 ) -> Dict[str, Any]:
     service, _, _ = _get_workflow_runtime(request)
+    principal = _request_principal(request)
+    effective_password = req.password
+    if not str(effective_password or "").strip():
+        try:
+            org = service.get_organization(organization_id)
+            src = next(
+                (s for s in (org.get("data_sources") or []) if str(s.get("id")) == source_id),
+                None,
+            )
+            if src:
+                effective_password = _resolve_setup_db_password_for_source(request, principal, src)
+        except Exception:
+            pass
     return _exec(
         lambda: (
             enforce_tenant_header(organization_id, x_bayan_tenant_id),
             service.test_data_source(
                 organization_id,
                 source_id,
-                password=req.password,
-                operator_name=_request_principal(request).audit_actor,
+                password=effective_password,
+                operator_name=principal.audit_actor,
             ),
         )[1]
     )
@@ -587,13 +736,25 @@ def start_discovery(
     x_bayan_tenant_id: Optional[str] = Header(default=None, alias="X-Bayan-Tenant-ID"),
 ) -> Dict[str, Any]:
     service, _, _ = _get_workflow_runtime(request)
+    principal = _request_principal(request)
+    effective_passwords = dict(req.passwords or {})
+    try:
+        org = service.get_organization(organization_id)
+        for src in org.get("data_sources") or []:
+            sid = str(src.get("id") or "")
+            if sid and not str(effective_passwords.get(sid) or "").strip():
+                resolved = _resolve_setup_db_password_for_source(request, principal, src)
+                if resolved:
+                    effective_passwords[sid] = resolved
+    except Exception:
+        pass
     return _exec(
         lambda: (
             enforce_tenant_header(organization_id, x_bayan_tenant_id),
             service.run_discovery(
                 organization_id,
-                operator_name=_request_principal(request).audit_actor,
-                passwords=req.passwords,
+                operator_name=principal.audit_actor,
+                passwords=effective_passwords,
                 source_ids=req.source_ids,
                 generate_ai_proposals=req.generate_ai_proposals,
                 approve_external_ai=req.approve_external_ai,

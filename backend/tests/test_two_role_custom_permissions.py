@@ -152,3 +152,68 @@ def test_admin_cannot_grant_admin_permissions_to_user_role():
         },
     )
     assert bad_res.status_code == 422
+
+
+def test_it_admin_can_bootstrap_smart_onboarding_but_regular_user_is_denied(monkeypatch):
+    from app.main import app
+    from app.services.auth.members import MemberService
+    from app.services.setup import InMemorySetupRepository, create_setup_service
+
+    monkeypatch.setenv("ENABLE_PLAYGROUND", "true")
+    auth_repo = InMemoryAuthRepository()
+    auth_service = AuthService(repository=auth_repo)
+    orig_auth = getattr(app.state, "auth_service", None)
+    orig_mrepo = getattr(app.state, "member_repository", None)
+    orig_msvc = getattr(app.state, "member_service", None)
+    orig_setup = getattr(app.state, "setup_service", None)
+    orig_ob = getattr(app.state, "onboarding_workflow_service", None)
+
+    app.state.auth_service = auth_service
+    app.state.member_repository = auth_repo
+    app.state.member_service = MemberService(auth_repo)
+    app.state.setup_service = create_setup_service(repository=InMemorySetupRepository())
+    app.state.onboarding_workflow_service = None
+
+    try:
+        owner = auth_service.bootstrap_first_owner(
+            tenant_id="uni-it-admin",
+            email="it@uni.test",
+            display_name="مسؤول تقنية المعلومات",
+            password="StrongPassword#2026",
+        )
+        owner_headers = {"Authorization": f"Bearer {owner['token']}"}
+
+        client = TestClient(app)
+        res_boot = client.post("/api/v1/onboarding/bootstrap-current", headers=owner_headers)
+        assert res_boot.status_code == 200, res_boot.text
+        body = res_boot.json()
+        assert body["organization_id"]
+        assert body["organization"]["tenant_id"] == "uni-it-admin"
+
+        # Regular user with chat-only permissions must be denied (403)
+        res_u = client.post(
+            "/api/v1/users",
+            headers=owner_headers,
+            json={
+                "display_name": "مستخدم عادي",
+                "email": "regular@uni.test",
+                "password": "UserPassword#2026",
+                "role": "user",
+                "permissions": ["chat.use"],
+                "allowed_views": [],
+            },
+        )
+        assert res_u.status_code == 201
+        user_login = client.post(
+            "/api/v1/auth/login",
+            json={"email": "regular@uni.test", "password": "UserPassword#2026"},
+        ).json()
+        user_headers = {"Authorization": f"Bearer {user_login['token']}"}
+        res_denied = client.post("/api/v1/onboarding/bootstrap-current", headers=user_headers)
+        assert res_denied.status_code == 403
+    finally:
+        app.state.auth_service = orig_auth
+        app.state.member_repository = orig_mrepo
+        app.state.member_service = orig_msvc
+        app.state.setup_service = orig_setup
+        app.state.onboarding_workflow_service = orig_ob
