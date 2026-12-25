@@ -201,9 +201,11 @@ def validate_sql_ast(sql: str, allowed_views: list[str], max_rows: int) -> str:
 
 def execute_readonly(sql: str) -> tuple[list[dict[str, Any]], float]:
     """تنفيذ الاستعلام عبر دور القراءة فقط — يعيد (الصفوف، المدة بالثواني)."""
-    settings = get_settings()
     started = time.perf_counter()
-    with psycopg.connect(settings.odoo_database_url, connect_timeout=CONNECT_TIMEOUT) as conn:
+    from app.services.setup.service import resolve_active_database_url
+
+    db_url = resolve_active_database_url()
+    with psycopg.connect(db_url, connect_timeout=CONNECT_TIMEOUT) as conn:
         with conn.cursor() as cur:
             cur.execute(f"SET LOCAL statement_timeout = '{QUERY_TIMEOUT * 1000}'")
             cur.execute(sql)
@@ -289,19 +291,24 @@ def sql_agent_node(state: AgentState) -> dict:
             pass
         llm = get_llm("sql")
         scene_name = state.get("scene_name") or ""
+        last_reject_hint = "راجع المشاهد والأعمدة المسموحة واستخدم SELECT بسيط بلا استعلامات فرعية."
         for attempt in range(1, MAX_ATTEMPTS + 1):
             if active_provider(get_settings()) == "mock":
                 query = gateway.mock_scene_sql(question, maximum)
             else:
                 if attempt > 1:
-                    messages.append(
-                        build_repair_message("راجع المشاهد والأعمدة المسموحة.", attempt)
-                    )
+                    messages.append(build_repair_message(last_reject_hint, attempt))
                 response = llm.invoke(messages)
                 query = _extract_sql_from_response(getattr(response, "content", response))
             try:
                 result = gateway.execute(query, maximum)
-            except ProjectionRejected:
+            except ProjectionRejected as exc:
+                reason = str(exc).strip()
+                if reason and len(reason) <= 120:
+                    last_reject_hint = (
+                        f"رُفض الاستعلام السابق ({reason}). اكتب SELECT واحدًا بسيطًا "
+                        "بأسماء الأعمدة الصريحة دون SELECT * أو استعلامات فرعية."
+                    )
                 continue
             rows = result.rows
             lines = [f"عدد النتائج: {len(rows)}" if rows else "لم يتم العثور على صفوف مطابقة."]

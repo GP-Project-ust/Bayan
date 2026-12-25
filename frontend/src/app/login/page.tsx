@@ -8,12 +8,13 @@
 حدود Suspense مطلوبة لأن useSearchParams لا يجوز في العرض المسبق الساكن.
  */
 
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Lock, LogIn, Mail } from "lucide-react";
 
 import { login } from "@/lib/auth";
 import { loginDestination } from "@/lib/access";
+import { fetchSetupStatus } from "@/lib/setup-api";
 
 function LoginForm() {
   const router = useRouter();
@@ -22,6 +23,20 @@ function LoginForm() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [institutionName, setInstitutionName] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchSetupStatus().then((st) => {
+      if (cancelled || !st) return;
+      if (!st.setup_completed) {
+        router.replace("/setup");
+        return;
+      }
+      if (st.institution_name) setInstitutionName(st.institution_name);
+    });
+    return () => { cancelled = true; };
+  }, [router]);
 
   const nextPath = searchParams.get("next");
 
@@ -46,6 +61,9 @@ function LoginForm() {
       onSubmit={handleSubmit}
       className="space-y-4 rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-sm"
     >
+      {institutionName && (
+        <p className="text-center text-sm font-semibold text-[#007681]">{institutionName}</p>
+      )}
       <div>
         <label
           htmlFor="login-email"

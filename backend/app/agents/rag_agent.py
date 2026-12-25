@@ -231,9 +231,13 @@ def _retrieve_policy_hits(
     score_threshold: float,
 ) -> tuple[list[SearchHit], str | None]:
     """تضمين السؤال والبحث في pgvector ضمن نطاق المؤسسة وتطبيق العتبة."""
+    from app.services.ai_settings.runtime import current_ai_config
+
     settings = get_settings()
+    active_cfg = current_ai_config()
+    expected_dims = active_cfg.embedding_dimensions if active_cfg else settings.embedding_dimensions
     vectors = get_embeddings([normalized_question])
-    if len(vectors) != 1 or len(vectors[0]) != settings.embedding_dimensions:
+    if len(vectors) != 1 or len(vectors[0]) != expected_dims:
         raise ValueError("أبعاد متجه تضمين السؤال لا تطابق الإعداد المعتمد")
 
     index = get_document_index()

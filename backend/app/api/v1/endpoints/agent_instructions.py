@@ -24,12 +24,12 @@ router = APIRouter(
     tags=["هندسة أوامر الوكلاء"],
 )
 
-_PLATFORM_ADMIN_ROLE = "platform_admin"
+_ALLOWED_INSTRUCTION_ROLES = frozenset({"platform_admin", "admin", "owner"})
 
 
 def _require_platform_admin(request: Request):
     principal = _require_principal(request)
-    if _PLATFORM_ADMIN_ROLE not in principal.roles:
+    if not (set(principal.roles) & _ALLOWED_INSTRUCTION_ROLES):
         raise HTTPException(
             status_code=403,
             detail={
