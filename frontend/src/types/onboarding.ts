@@ -291,6 +291,8 @@ export interface SemanticSearchHit {
 export interface SystemReadinessResponse {
   status: string;
   env: string;
+  state_backend?: string;
+  pgvector_enabled?: boolean;
   catalog_provider_active: string;
   embedding_provider: string;
   embedding_model: string;
@@ -300,5 +302,6 @@ export interface SystemReadinessResponse {
     model: string;
     official_gateway: string;
     secret_stored: boolean;
+    tenant_override_active?: boolean;
   };
 }

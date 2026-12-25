@@ -125,13 +125,17 @@ def get_activation_readiness(service: Any, organization_id: str) -> Dict[str, An
     unresolved_domains = [d for d in domains if d.get("status") not in {"approved", "rejected"}]
     approved_domains = [d for d in domains if d.get("status") == "approved"]
     if not approved_domains or unresolved_domains:
+        if not domains:
+            dom_msg = "لم يتم توليد نطاقات بعد؛ أكمل الاكتشاف الفيزيائي في المرحلة 2 أولاً."
+        elif unresolved_domains:
+            dom_msg = f"توجد {len(unresolved_domains)} نطاقات غير محسومة في المرحلة 3."
+        else:
+            dom_msg = "يجب اعتماد نطاق واحد على الأقل في المرحلة 3."
         blockers.append(
             {
                 "stage": 3,
                 "code": "domains_pending",
-                "message": (
-                    f"توجد {len(unresolved_domains) or 1} نطاقات غير محسومة في المرحلة 3."
-                ),
+                "message": dom_msg,
             }
         )
 
@@ -139,14 +143,17 @@ def get_activation_readiness(service: Any, organization_id: str) -> Dict[str, An
     unresolved_concepts = [c for c in concepts if c.get("status") not in {"approved", "rejected"}]
     approved_concepts = [c for c in concepts if c.get("status") == "approved"]
     if not approved_concepts or unresolved_concepts:
+        if not concepts:
+            con_msg = "لم يتم توليد مفاهيم عربية بعد؛ أكمل الاكتشاف الفيزيائي في المرحلة 2 أولاً."
+        elif unresolved_concepts:
+            con_msg = f"توجد {len(unresolved_concepts)} مفاهيم عربية بانتظار الاعتماد في المرحلة 4."
+        else:
+            con_msg = "يجب اعتماد مفهوم عربي واحد على الأقل في المرحلة 4."
         blockers.append(
             {
                 "stage": 4,
                 "code": "concepts_pending",
-                "message": (
-                    f"توجد {len(unresolved_concepts) or 1} مفاهيم عربية "
-                    "بانتظار الاعتماد في المرحلة 4."
-                ),
+                "message": con_msg,
             }
         )
 
