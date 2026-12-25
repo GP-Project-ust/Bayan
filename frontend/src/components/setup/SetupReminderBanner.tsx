@@ -1,6 +1,6 @@
 "use client";
 
-/** بطاقة إرشاد علوية مبسطة تظهر للمالك/المسؤول في /chat عند تأجيل إعداد الذكاء أو القاعدة. */
+/** بطاقة إرشاد علوية تظهر لمسؤول تقنية المعلومات في /chat عند تأجيل إعداد الذكاء أو القاعدة. */
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
@@ -13,9 +13,7 @@ export function SetupReminderBanner() {
 
   useEffect(() => {
     const user = getStoredUser();
-    const isAdmin = Boolean(
-      user?.roles?.some((r) => r === "owner" || r === "admin")
-    );
+    const isAdmin = Boolean(user?.roles?.some((r) => r === "owner" || r === "admin"));
     if (!isAdmin) return;
     let cancelled = false;
     fetchSetupStatus().then((st) => {
@@ -32,6 +30,8 @@ export function SetupReminderBanner() {
   if (!status.db_configured) missing.push("قاعدة بيانات المؤسسة");
   if (missing.length === 0) return null;
 
+  const targetTab = !status.ai_configured ? "ai" : "database";
+
   return (
     <div
       dir="rtl"
@@ -39,8 +39,8 @@ export function SetupReminderBanner() {
     >
       <div>
         <strong>إكمال إعداد المنصة:</strong> لم يُضبط بعد {missing.join(" و")}.{" "}
-        <Link href="/settings" className="font-semibold underline">
-          افتح الإعدادات للإكمال
+        <Link href={`/admin?tab=${targetTab}`} className="font-semibold underline">
+          افتح لوحة التحكم للإكمال
         </Link>
       </div>
       <button

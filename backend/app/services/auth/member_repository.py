@@ -23,7 +23,14 @@ from app.services.auth.repository import (
     PostgresAuthRepository,
     SessionBindingError,
 )
-from app.services.auth.roles import ORG_ADMIN_ROLES, PERMISSION_MEMBERS_MANAGE
+from app.services.auth.roles import (
+    DEFAULT_USER_PERMISSIONS,
+    ORG_ADMIN_ROLES,
+    PERMISSION_MEMBERS_MANAGE,
+    ROLE_USER,
+    resolve_membership_permissions,
+    validate_user_permissions,
+)
 from app.services.auth.service import build_principal
 from app.services.auth.tenant_scope import TenantContext
 from app.services.onboarding.governance.identity import AuthorizationError
@@ -50,10 +57,15 @@ class MemberRecord:
     allowed_views: tuple[str, ...]
     account_active: bool
     membership_active: bool
+    custom_permissions: tuple[str, ...] | None = None
 
     @property
     def is_active(self) -> bool:
         return self.account_active and self.membership_active
+
+    @property
+    def effective_permissions(self) -> tuple[str, ...]:
+        return tuple(sorted(resolve_membership_permissions(self.roles, self.custom_permissions)))
 
 
 def _text(value, *, limit=200):
@@ -101,20 +113,31 @@ def _validate_password_hash(value: str) -> None:
 
 _SELECT_MEMBERS = """
 SELECT u.user_id, m.membership_id, m.tenant_id, u.email, u.display_name,
-       m.roles, m.allowed_views, u.is_active, m.is_active
+       m.roles, m.allowed_views, u.is_active, m.is_active, m.custom_permissions
 FROM bay_memberships m JOIN bay_users u ON u.user_id = m.user_id
 WHERE m.tenant_id = %s
 """
 
 
+def _stored_custom_permissions(value) -> tuple[str, ...] | None:
+    if value is None:
+        return None
+    try:
+        return validate_user_permissions(value)
+    except ValueError as exc:
+        raise MemberIntegrityError("Invalid member custom permissions") from exc
+
+
 def _from_row(row) -> MemberRecord:
     if not all(_text(row[i]) for i in (0, 1, 2)):
         raise MemberIntegrityError("Invalid member identity")
+    custom_perms = _stored_custom_permissions(row[9]) if len(row) > 9 else None
     return MemberRecord(
         user_id=row[0], membership_id=row[1], tenant_id=row[2],
         email=row[3], display_name=row[4],
         roles=_stored_strings(row[5]), allowed_views=_stored_strings(row[6]),
         account_active=row[7], membership_active=row[8],
+        custom_permissions=custom_perms,
     )
 
 
@@ -189,7 +212,7 @@ class TenantMemberRepository:
             cur.execute(
                 """
                 SELECT s.session_id, s.user_id, s.tenant_id, m.membership_id,
-                       u.display_name, m.roles, m.allowed_views
+                       u.display_name, m.roles, m.allowed_views, m.custom_permissions
                 FROM bay_sessions s
                 JOIN bay_users u ON u.user_id = s.user_id
                 JOIN bay_memberships m ON m.membership_id = s.membership_id
@@ -209,7 +232,7 @@ class TenantMemberRepository:
             row = cur.fetchone()
             session = None if row is None else dict(zip(
                 ("session_id", "user_id", "tenant_id", "membership_id",
-                 "display_name", "roles", "allowed_views"), row, strict=True,
+                 "display_name", "roles", "allowed_views", "custom_permissions"), row, strict=True,
             ))
             yield cur, _live_context(context, session, permission)
 
@@ -228,6 +251,7 @@ class TenantMemberRepository:
                 user["user_id"], membership["membership_id"], tenant_id,
                 user["email"], user["display_name"], membership.get("roles"),
                 membership.get("allowed_views"), user["is_active"], membership["is_active"],
+                membership.get("custom_permissions"),
             )))
         return sorted(records, key=lambda member: member.user_id)
 
@@ -279,6 +303,7 @@ class TenantMemberRepository:
     def create_member(
         self, context: TenantContext, *, email: str, display_name: str,
         password_hash: str, role: str, allowed_views: tuple[str, ...],
+        permissions: tuple[str, ...] | None = None,
     ) -> MemberRecord:
         """Create a new account and one membership; never attach existing accounts."""
         if not isinstance(email, str):
@@ -292,6 +317,16 @@ class TenantMemberRepository:
             raise ValueError("Invalid display name")
         _validate_password_hash(password_hash)
         views = _views(allowed_views)
+        if role == ROLE_USER:
+            custom_perms = (
+                DEFAULT_USER_PERMISSIONS
+                if permissions is None
+                else validate_user_permissions(permissions)
+            )
+        else:
+            if permissions is not None:
+                raise ValueError("Custom permissions apply only to the user role")
+            custom_perms = None
         user_id = "usr_" + uuid.uuid4().hex
         member_id = "mem_" + uuid.uuid4().hex
         started = perf_counter()
@@ -302,6 +337,7 @@ class TenantMemberRepository:
             tenant = actor.tenant_id
             record = MemberRecord(
                 user_id, member_id, tenant, email, display_name, (role,), views, True, True,
+                custom_permissions=custom_perms,
             )
             if cur is None:
                 auth = self._auth
@@ -316,7 +352,9 @@ class TenantMemberRepository:
                 }
                 auth._memberships[user_id] = {
                     "membership_id": member_id, "user_id": user_id, "tenant_id": tenant,
-                    "roles": [role], "allowed_views": list(views), "is_active": True,
+                    "roles": [role], "allowed_views": list(views),
+                    "custom_permissions": None if custom_perms is None else list(custom_perms),
+                    "is_active": True,
                 }
             else:
                 from psycopg.errors import UniqueViolation
@@ -332,11 +370,16 @@ class TenantMemberRepository:
                     )
                     cur.execute(
                         """
-                        INSERT INTO bay_memberships
-                            (membership_id, user_id, tenant_id, roles, allowed_views)
-                        VALUES (%s, %s, %s, %s, %s)
+                        INSERT INTO bay_memberships (
+                            membership_id, user_id, tenant_id,
+                            roles, allowed_views, custom_permissions
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s)
                         """,
-                        (member_id, user_id, tenant, Jsonb([role]), Jsonb(list(views))),
+                        (
+                            member_id, user_id, tenant, Jsonb([role]), Jsonb(list(views)),
+                            None if custom_perms is None else Jsonb(list(custom_perms)),
+                        ),
                     )
                 except UniqueViolation as exc:
                     raise MemberConflictError("Account cannot be created") from exc
@@ -349,6 +392,7 @@ class TenantMemberRepository:
     def update_member(
         self, context: TenantContext, user_id: str, *, role: str | None = None,
         allowed_views: tuple[str, ...] | None = None, is_active: bool | None = None,
+        permissions: tuple[str, ...] | None = None,
     ) -> MemberRecord | None:
         """Update membership only; a missing/foreign member has the same result."""
         if not _text(user_id) or (is_active is not None and type(is_active) is not bool):
@@ -367,8 +411,20 @@ class TenantMemberRepository:
             engine.require_role_assignment(actor, new_role)
             new_views = current.allowed_views if views is None else views
             active = current.membership_active if is_active is None else is_active
-            if ((new_role,), new_views, active) == (
+            if new_role == ROLE_USER:
+                if permissions is not None:
+                    new_custom_perms = validate_user_permissions(permissions)
+                elif current.roles[0] != ROLE_USER:
+                    new_custom_perms = DEFAULT_USER_PERMISSIONS
+                else:
+                    new_custom_perms = current.custom_permissions
+            else:
+                if permissions is not None:
+                    raise ValueError("Custom permissions apply only to the user role")
+                new_custom_perms = None
+            if ((new_role,), new_views, active, new_custom_perms) == (
                 current.roles, current.allowed_views, current.membership_active,
+                current.custom_permissions,
             ):
                 return current
             # Scene grants are enforced on every request from live membership.
@@ -402,6 +458,9 @@ class TenantMemberRepository:
                     ):
                         member.update(
                             roles=[new_role], allowed_views=list(new_views), is_active=active,
+                            custom_permissions=(
+                                None if new_custom_perms is None else list(new_custom_perms)
+                            ),
                         )
                 if revoke_sessions:
                     for session in auth._sessions.values():
@@ -417,11 +476,14 @@ class TenantMemberRepository:
                 cur.execute(
                     """
                     UPDATE bay_memberships
-                    SET roles = %s, allowed_views = %s, is_active = %s
+                    SET roles = %s, allowed_views = %s, is_active = %s, custom_permissions = %s
                     WHERE tenant_id = %s AND user_id = %s AND membership_id = %s
                     """,
-                    (Jsonb([new_role]), Jsonb(list(new_views)), active,
-                     actor.tenant_id, user_id, current.membership_id),
+                    (
+                        Jsonb([new_role]), Jsonb(list(new_views)), active,
+                        None if new_custom_perms is None else Jsonb(list(new_custom_perms)),
+                        actor.tenant_id, user_id, current.membership_id,
+                    ),
                 )
                 if cur.rowcount != 1:
                     raise MemberIntegrityError("Membership update conflict")
@@ -445,4 +507,5 @@ class TenantMemberRepository:
                 current.user_id, current.membership_id, current.tenant_id,
                 current.email, current.display_name, (new_role,), new_views,
                 current.account_active, active,
+                custom_permissions=new_custom_perms,
             )

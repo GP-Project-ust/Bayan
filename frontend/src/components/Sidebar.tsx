@@ -1,31 +1,44 @@
 "use client";
 
-/** الشريط الجانبي لبيان — سجل محادثات حقيقي من الخادم لا بيانات مختلقة.
-
-توصية الفصل الثامن (صحة الواجهة): حُذف السجل الوهمي الثابت وحُذفت الروابط
-إلى صفحات غير موجودة؛ «المحادثات السابقة» تُقرأ الآن من السجل الخادمي
-باسم المستخدم المصادق (ADR-009) — وبلا جلسة تظهر دعوة الدخول فقط.
+/** الشريط الجانبي لمساحة المحادثة — نظيف ومخصص حسب صلاحيات المستخدم.
+ *
+ * - للمستخدم العادي (user): المحادثة الجديدة، المحادثات السابقة، وقاعدة المعرفة (إن كانت مسموحة له).
+ * - لمسؤول تقنية المعلومات (admin): نفس مساحة المحادثة + زر عودة مباشر إلى لوحة التحكم (/admin).
  */
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
-  Home, BookOpen, Settings, Clock3, MessageSquare, PlusCircle, GraduationCap, BookOpenCheck, X,
-  Sparkles, Users, ShieldCheck, Database, Building2,
+  BookOpen,
+  BookOpenCheck,
+  Building2,
+  Clock3,
+  GraduationCap,
+  Home,
+  LayoutDashboard,
+  MessageSquare,
+  PlusCircle,
+  Settings,
+  UserCircle2,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode, type Ref } from "react";
-import { isSettingsTrailRoute } from "@/lib/settings-navigation";
 import { getApiBaseUrl } from "@/lib/chat/sse-client";
 import { getStoredToken } from "@/lib/auth-token";
 import type { AuthPrincipal } from "@/lib/auth";
-import { hasPermission, homeFor } from "@/lib/access";
+import { hasPermission, isInstitutionAdmin } from "@/lib/access";
 
 export type Screen = "chat" | "admin";
 
 type SidebarProps = {
   principal: AuthPrincipal;
-  mode: Screen; onNewChat?: () => void; activeChat?: string;
-  compact?: boolean; menuOpen?: boolean; onClose?: () => void; onNavigate?: () => void;
+  mode: Screen;
+  onNewChat?: () => void;
+  activeChat?: string;
+  compact?: boolean;
+  menuOpen?: boolean;
+  onClose?: () => void;
+  onNavigate?: () => void;
   asideRef?: Ref<HTMLElement>;
 };
 
@@ -39,19 +52,47 @@ interface ServerConversation {
 function formatWhen(value: string | null): string {
   if (!value) return "";
   try {
-    return new Intl.DateTimeFormat("ar", { dateStyle: "short", timeStyle: "short" })
-      .format(new Date(value));
+    return new Intl.DateTimeFormat("ar", { dateStyle: "short", timeStyle: "short" }).format(
+      new Date(value),
+    );
   } catch {
     return "";
   }
 }
 
-function NavigationLink({ href, icon, children, selected = false, onNavigate }:{href:string; icon:ReactNode; children:ReactNode;selected?:boolean;onNavigate?:()=>void}) {
-  return <Link className={`side-nav-item ${selected ? "active" : ""}`} href={href} onClick={onNavigate} aria-current={selected ? "page" : undefined}>{icon}<span>{children}</span></Link>;
+function NavigationLink({
+  href,
+  icon,
+  children,
+  selected = false,
+  onNavigate,
+}: {
+  href: string;
+  icon: ReactNode;
+  children: ReactNode;
+  selected?: boolean;
+  onNavigate?: () => void;
+}) {
+  return (
+    <Link
+      className={`side-nav-item ${selected ? "active" : ""}`}
+      href={href}
+      onClick={onNavigate}
+      aria-current={selected ? "page" : undefined}
+    >
+      {icon}
+      <span>{children}</span>
+    </Link>
+  );
 }
 
-/** آخر محادثات المستخدم من السجل الخادم — بلا هوية تعرض دعوة الدخول فقط. */
-function ServerHistoryList({ activeChat, onNavigate }: { activeChat?: string; onNavigate?: () => void }) {
+function ServerHistoryList({
+  activeChat,
+  onNavigate,
+}: {
+  activeChat?: string;
+  onNavigate?: () => void;
+}) {
   const router = useRouter();
   const [items, setItems] = useState<ServerConversation[]>([]);
   const [hasSession, setHasSession] = useState(true);
@@ -75,10 +116,10 @@ function ServerHistoryList({ activeChat, onNavigate }: { activeChat?: string; on
       }
       if (!response.ok) return;
       const body = (await response.json()) as { conversations: ServerConversation[] };
-      setItems((body.conversations ?? []).slice(0, 4));
+      setItems((body.conversations ?? []).slice(0, 6));
       setHasSession(true);
     } catch {
-      // تعذر الشبكة: القائمة تبقى كما هي — لا بيانات مختلقة إطلاقاً
+      // تعذر الشبكة: القائمة تبقى كما هي
     }
   }, []);
 
@@ -90,8 +131,12 @@ function ServerHistoryList({ activeChat, onNavigate }: { activeChat?: string; on
   if (!hasSession) {
     return (
       <div className="history-list">
-        <Link href="/login?next=/conversations" className="history-entry" onClick={onNavigate}>
-          <MessageSquare size={21}/><span><strong>سجّل الدخول لمحادثاتك</strong><small>محادثاتك محفوظة باسم حسابك</small></span>
+        <Link href="/login?next=/chat" className="history-entry" onClick={onNavigate}>
+          <MessageSquare size={21} />
+          <span>
+            <strong>سجّل الدخول لمحادثاتك</strong>
+            <small>محادثاتك محفوظة باسم حسابك</small>
+          </span>
         </Link>
       </div>
     );
@@ -100,8 +145,12 @@ function ServerHistoryList({ activeChat, onNavigate }: { activeChat?: string; on
   return (
     <div className="history-list">
       {items.length === 0 && (
-        <Link href="/conversations" className="history-entry" onClick={onNavigate}>
-          <MessageSquare size={21}/><span><strong>لا محادثات بعد</strong><small>ابدأ أول محادثة</small></span>
+        <Link href="/chat" className="history-entry" onClick={onNavigate}>
+          <MessageSquare size={21} />
+          <span>
+            <strong>لا محادثات بعد</strong>
+            <small>ابدأ أول محادثة ذكية</small>
+          </span>
         </Link>
       )}
       {items.map((item) => (
@@ -111,10 +160,10 @@ function ServerHistoryList({ activeChat, onNavigate }: { activeChat?: string; on
           className={`history-entry ${activeChat && item.conversation_id === activeChat ? "active" : ""}`}
           onClick={() => {
             onNavigate?.();
-            router.push("/conversations");
+            router.push(`/chat?c=${encodeURIComponent(item.conversation_id)}`);
           }}
         >
-          <MessageSquare size={21}/>
+          <MessageSquare size={21} />
           <span>
             <strong>{item.title || "محادثة"}</strong>
             <small>{formatWhen(item.last_message_at ?? item.updated_at)}</small>
@@ -125,44 +174,146 @@ function ServerHistoryList({ activeChat, onNavigate }: { activeChat?: string; on
   );
 }
 
-export default function Sidebar({ mode, principal, onNewChat, activeChat, compact=false, menuOpen=false, onClose, onNavigate, asideRef }: SidebarProps) {
+export default function Sidebar({
+  mode,
+  principal,
+  onNewChat,
+  activeChat,
+  compact = false,
+  menuOpen = false,
+  onClose,
+  onNavigate,
+  asideRef,
+}: SidebarProps) {
   const path = usePathname();
   const canChat = hasPermission(principal, "chat.use");
-  const canManage = hasPermission(principal, "members.manage");
+  const isAdmin = isInstitutionAdmin(principal);
+  const canSeeDocs =
+    hasPermission(principal, "documents.read") || hasPermission(principal, "documents.upload");
+
   return (
-    <aside ref={asideRef} id="bayan-primary-sidebar" tabIndex={-1} className="app-sidebar"
-      data-open={menuOpen ? "true" : "false"} role={compact && menuOpen ? "dialog" : undefined}
-      aria-modal={compact && menuOpen ? true : undefined} aria-label="القائمة الرئيسية">
-      <button type="button" className="bayan-mobile-close" onClick={onClose} aria-label="إغلاق القائمة"><X size={23}/></button>
+    <aside
+      ref={asideRef}
+      id="bayan-primary-sidebar"
+      tabIndex={-1}
+      className="app-sidebar"
+      data-open={menuOpen ? "true" : "false"}
+      role={compact && menuOpen ? "dialog" : undefined}
+      aria-modal={compact && menuOpen ? true : undefined}
+      aria-label="القائمة الرئيسية"
+    >
+      <button
+        type="button"
+        className="bayan-mobile-close"
+        onClick={onClose}
+        aria-label="إغلاق القائمة"
+      >
+        <X size={23} />
+      </button>
       <Link href="/" className="brand-wrap" onClick={onNavigate}>
-        <div className="brand-line"><div className="brand-symbol"><GraduationCap size={57} strokeWidth={1.75}/><BookOpenCheck size={41} strokeWidth={1.7}/></div><div className="brand-word">بيان</div></div>
+        <div className="brand-line">
+          <div className="brand-symbol">
+            <GraduationCap size={57} strokeWidth={1.75} />
+            <BookOpenCheck size={41} strokeWidth={1.7} />
+          </div>
+          <div className="brand-word">بيان</div>
+        </div>
         <div className="brand-description">مساعد مؤسسي عربي ذكي</div>
       </Link>
       <div className="sidebar-rule" />
       {mode === "chat" ? (
         <>
-          {canChat && <button type="button" className="new-chat-button" onClick={() => { onNavigate?.(); if (path === "/chat" && onNewChat) onNewChat(); else window.location.href = "/chat"; }}><PlusCircle size={25}/> المحادثة الجديدة</button>}
+          {canChat && (
+            <button
+              type="button"
+              className="new-chat-button"
+              onClick={() => {
+                onNavigate?.();
+                if (path === "/chat" && onNewChat) onNewChat();
+                else window.location.href = "/chat";
+              }}
+            >
+              <PlusCircle size={25} /> المحادثة الجديدة
+            </button>
+          )}
           <nav className="side-navigation">
-            <NavigationLink onNavigate={onNavigate} href={homeFor(principal)} icon={<Home/>} selected={path === homeFor(principal)}>مساحة عملي</NavigationLink>
-            {canManage && <NavigationLink onNavigate={onNavigate} href="/settings/members" icon={<Users/>} selected={path === "/settings/members"}>الموظفون والصلاحيات</NavigationLink>}
-            {hasPermission(principal, "onboarding.admin") && <NavigationLink onNavigate={onNavigate} href="/settings/data" icon={<Database/>} selected={path === "/settings/data"}>مصادر المؤسسة ومشاهدها</NavigationLink>}
-            {(hasPermission(principal, "documents.read") || hasPermission(principal, "documents.upload")) && <NavigationLink onNavigate={onNavigate} href="/sources" icon={<BookOpen/>} selected={path.startsWith("/sources")}>المستندات واللوائح</NavigationLink>}
-            {hasPermission(principal, "audit.read") && <NavigationLink onNavigate={onNavigate} href="/settings/audit" icon={<ShieldCheck/>} selected={path === "/settings/audit"}>سجل التدقيق</NavigationLink>}
-            <NavigationLink onNavigate={onNavigate} href="/settings" icon={<Settings/>} selected={path === "/settings"}>الإعدادات</NavigationLink>
+            {isAdmin && (
+              <NavigationLink
+                onNavigate={onNavigate}
+                href="/admin"
+                icon={<LayoutDashboard />}
+                selected={path.startsWith("/admin")}
+              >
+                لوحة التحكم
+              </NavigationLink>
+            )}
+            {canChat && (
+              <NavigationLink
+                onNavigate={onNavigate}
+                href="/chat"
+                icon={<MessageSquare />}
+                selected={path === "/chat"}
+              >
+                المحادثة الذكية
+              </NavigationLink>
+            )}
+            {canSeeDocs && (
+              <NavigationLink
+                onNavigate={onNavigate}
+                href="/sources"
+                icon={<BookOpen />}
+                selected={path.startsWith("/sources")}
+              >
+                قاعدة المعرفة واللوائح
+              </NavigationLink>
+            )}
+            <NavigationLink
+              onNavigate={onNavigate}
+              href="/profile"
+              icon={<UserCircle2 />}
+              selected={path === "/profile"}
+            >
+              الملف الشخصي
+            </NavigationLink>
           </nav>
-          {canChat && <><div className="sidebar-rule history-rule" />
-          <Link href="/conversations" className="history-title" onClick={onNavigate} aria-label="فتح سجل المحادثات السابقة"><Clock3 size={24}/> المحادثات السابقة</Link>
-          <ServerHistoryList activeChat={activeChat} onNavigate={onNavigate} /></>}
+          {canChat && (
+            <>
+              <div className="sidebar-rule history-rule" />
+              <Link
+                href="/conversations"
+                className="history-title"
+                onClick={onNavigate}
+                aria-label="فتح سجل المحادثات السابقة"
+              >
+                <Clock3 size={24} /> المحادثات السابقة
+              </Link>
+              <ServerHistoryList activeChat={activeChat} onNavigate={onNavigate} />
+            </>
+          )}
         </>
       ) : (
         <nav className="side-navigation admin-navigation">
-          <NavigationLink onNavigate={onNavigate} href="/platform" icon={<Home/>} selected={path === "/platform"}>نظرة عامة</NavigationLink>
-          <NavigationLink onNavigate={onNavigate} href="/platform/onboarding" icon={<Building2/>} selected={path.startsWith("/platform/onboarding")}>المؤسسات والتهيئة</NavigationLink>
-          {principal.roles.length === 1 && principal.roles[0] === "platform_admin" && <NavigationLink onNavigate={onNavigate} href="/platform/settings" icon={<Settings/>} selected={isSettingsTrailRoute(path)}>إعدادات المنصة</NavigationLink>}
+          <NavigationLink onNavigate={onNavigate} href="/platform" icon={<Home />} selected={path === "/platform"}>
+            نظرة عامة
+          </NavigationLink>
+          <NavigationLink
+            onNavigate={onNavigate}
+            href="/platform/onboarding"
+            icon={<Building2 />}
+            selected={path.startsWith("/platform/onboarding")}
+          >
+            المؤسسات والتهيئة
+          </NavigationLink>
+          <NavigationLink
+            onNavigate={onNavigate}
+            href="/platform/settings"
+            icon={<Settings />}
+            selected={path === "/platform/settings"}
+          >
+            إعدادات المنصة
+          </NavigationLink>
         </nav>
       )}
-      {mode === "admin" && <div className="sidebar-rule admin-bottom-rule" />}
-      <div className="sidebar-campus" aria-hidden="true" />
     </aside>
   );
 }

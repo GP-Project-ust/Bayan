@@ -175,6 +175,11 @@ def validate_catalog_grants(tenant_id: str, views: tuple[str, ...]) -> None:
                 and entry.classification.lower() in _ELIGIBLE_CLASSIFICATIONS
             )
             approved = _approved_onboarding_view_counts(tenant_id)
+            from app.services.auth.security.gateway import discover_setup_relations
+
+            setup_rels = Counter(
+                item["id"] for item in discover_setup_relations(tenant_id)
+            )
         else:
             raise CatalogScopeUnavailable("Unknown catalog configuration")
     except CatalogScopeUnavailable:
@@ -187,7 +192,8 @@ def validate_catalog_grants(tenant_id: str, views: tuple[str, ...]) -> None:
         invalid = any(
             names[view] > 1
             or approved[view] > 1
-            or (names[view] == 0 and approved[view] == 0)
+            or setup_rels[view] > 1
+            or (names[view] == 0 and approved[view] == 0 and setup_rels[view] == 0)
             for view in views
         )
     if invalid:
@@ -250,12 +256,21 @@ def list_grantable_views(tenant_id: str) -> list[dict[str, str]]:
             name = str(scene.get("id") or "").strip()
             approved_counts[name] += 1
             labels.setdefault(name, str(scene.get("name_ar") or name))
+        from app.services.auth.security.gateway import discover_setup_relations
+
+        setup_counts: Counter[str] = Counter()
+        for rel in discover_setup_relations(tenant_id):
+            name = str(rel.get("id") or "").strip()
+            if name:
+                setup_counts[name] += 1
+                labels.setdefault(name, str(rel.get("name_ar") or name))
         grantable = [
             {"id": name, "name_ar": labels[name]}
             for name in labels
             if indexed_counts[name] <= 1
             and approved_counts[name] <= 1
-            and (indexed_counts[name] or approved_counts[name])
+            and setup_counts[name] <= 1
+            and (indexed_counts[name] or approved_counts[name] or setup_counts[name])
         ]
         return sorted(grantable, key=lambda item: (item["name_ar"], item["id"]))
     except CatalogScopeUnavailable:
@@ -291,6 +306,7 @@ class MemberService:
     def create_member(
         self, principal: Principal | None, *, email: str, display_name: str,
         password: str, role: str, allowed_views: tuple[str, ...],
+        permissions: tuple[str, ...] | None = None,
     ) -> MemberRecord:
         context = self._context(principal)
         self._engine.require_role_assignment(context, role)
@@ -301,17 +317,20 @@ class MemberService:
         return self._members.create_member(
             context, email=email, display_name=display_name.strip(),
             password_hash=hash_password(password), role=role, allowed_views=allowed_views,
+            permissions=permissions,
         )
 
     def update_member(
         self, principal: Principal | None, user_id: str, *, role: str | None = None,
         allowed_views: tuple[str, ...] | None = None, is_active: bool | None = None,
+        permissions: tuple[str, ...] | None = None,
     ) -> MemberRecord:
         context = self._context(principal)
-        if role is None and allowed_views is None and is_active is None:
+        if role is None and allowed_views is None and is_active is None and permissions is None:
             raise ValueError("Empty member update")
         changed = self._members.update_member(
             context, user_id, role=role, allowed_views=allowed_views, is_active=is_active,
+            permissions=permissions,
         )
         if changed is None:
             raise MemberNotFoundError("Member not found")

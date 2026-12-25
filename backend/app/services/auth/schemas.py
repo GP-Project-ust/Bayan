@@ -8,9 +8,11 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from app.services.auth.member_repository import MemberRecord
 
-OrgRole = Literal["owner", "admin", "analyst", "viewer"]
+OrgRole = Literal["owner", "admin", "user", "analyst", "viewer"]
 ViewName = Annotated[str, Field(strict=True, min_length=1, max_length=200)]
 ViewList = Annotated[list[ViewName], Field(max_length=200)]
+PermissionName = Annotated[str, Field(strict=True, min_length=1, max_length=100)]
+PermissionList = Annotated[list[PermissionName], Field(max_length=20)]
 
 
 class MemberCreate(BaseModel):
@@ -21,6 +23,7 @@ class MemberCreate(BaseModel):
     password: SecretStr = Field(min_length=8, max_length=128)
     role: OrgRole
     allowed_views: ViewList = Field(default_factory=list)
+    permissions: PermissionList | None = None
 
 
 class MemberUpdate(BaseModel):
@@ -28,6 +31,7 @@ class MemberUpdate(BaseModel):
 
     role: OrgRole | None = None
     allowed_views: ViewList | None = None
+    permissions: PermissionList | None = None
     is_active: bool | None = None
 
     @model_validator(mode="after")
@@ -44,6 +48,12 @@ class GrantableSceneResponse(BaseModel):
     name_ar: str
 
 
+class PermissionCatalogItemResponse(BaseModel):
+    id: str
+    label_ar: str
+    description_ar: str
+
+
 class MemberResponse(BaseModel):
     user_id: str
     membership_id: str
@@ -52,6 +62,7 @@ class MemberResponse(BaseModel):
     display_name: str
     role: OrgRole | None
     roles: list[str]
+    permissions: list[str]
     allowed_views: list[str]
     is_active: bool
     membership_active: bool
@@ -60,12 +71,14 @@ class MemberResponse(BaseModel):
     @classmethod
     def from_record(cls, member: MemberRecord) -> MemberResponse:
         role = member.roles[0] if len(member.roles) == 1 and member.roles[0] in {
-            "owner", "admin", "analyst", "viewer",
+            "owner", "admin", "user", "analyst", "viewer",
         } else None
         return cls(
             user_id=member.user_id, membership_id=member.membership_id,
             tenant_id=member.tenant_id, email=member.email, display_name=member.display_name,
-            role=role, roles=list(member.roles), allowed_views=list(member.allowed_views),
+            role=role, roles=list(member.roles),
+            permissions=list(member.effective_permissions),
+            allowed_views=list(member.allowed_views),
             is_active=member.is_active, membership_active=member.membership_active,
             account_active=member.account_active,
         )

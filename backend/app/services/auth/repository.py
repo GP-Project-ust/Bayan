@@ -119,6 +119,8 @@ CREATE TABLE IF NOT EXISTS bay_memberships (
 -- فتحة الأدوار RBAC (توصية الفصل الثامن): مشاهد العضو المسموحة حصراً
 ALTER TABLE bay_memberships
     ADD COLUMN IF NOT EXISTS allowed_views JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE bay_memberships
+    ADD COLUMN IF NOT EXISTS custom_permissions JSONB;
 CREATE INDEX IF NOT EXISTS idx_bay_memberships_user ON bay_memberships (user_id);
 CREATE TABLE IF NOT EXISTS bay_sessions (
     session_id TEXT PRIMARY KEY,
@@ -326,7 +328,7 @@ class PostgresAuthRepository:
                     """
                     SELECT u.user_id, u.email, u.display_name, u.password_hash,
                            u.is_active, m.membership_id, m.tenant_id, m.roles,
-                           m.allowed_views
+                           m.allowed_views, m.custom_permissions
                     FROM bay_users u
                     JOIN bay_memberships m
                         ON m.user_id = u.user_id AND m.is_active
@@ -350,6 +352,7 @@ class PostgresAuthRepository:
             "tenant_id": row[6],
             "roles": row[7],
             "allowed_views": row[8],
+            "custom_permissions": row[9],
         }
 
     def find_user_by_id(self, user_id: str) -> Optional[dict[str, Any]]:
@@ -360,7 +363,7 @@ class PostgresAuthRepository:
                     """
                     SELECT u.user_id, u.email, u.display_name, u.password_hash,
                            u.is_active, m.membership_id, m.tenant_id, m.roles,
-                           m.allowed_views
+                           m.allowed_views, m.custom_permissions
                     FROM bay_users u
                     JOIN bay_memberships m
                         ON m.user_id = u.user_id AND m.is_active
@@ -383,6 +386,7 @@ class PostgresAuthRepository:
             "tenant_id": row[6],
             "roles": row[7],
             "allowed_views": row[8],
+            "custom_permissions": row[9],
         }
 
     def create_user(
@@ -535,7 +539,7 @@ class PostgresAuthRepository:
                     """
                     SELECT s.session_id, s.user_id, s.tenant_id, s.expires_at,
                            u.email, u.display_name, u.is_active,
-                           m.membership_id, m.roles, m.allowed_views
+                           m.membership_id, m.roles, m.allowed_views, m.custom_permissions
                     FROM bay_sessions s
                     JOIN bay_users u ON u.user_id = s.user_id
                     JOIN bay_memberships m
@@ -569,6 +573,7 @@ class PostgresAuthRepository:
             "membership_id": row[7],
             "roles": row[8],
             "allowed_views": row[9],
+            "custom_permissions": row[10],
         }
 
     def touch_session(self, session_id: str) -> None:
@@ -658,6 +663,7 @@ class InMemoryAuthRepository:
             "tenant_id": membership.get("tenant_id"),
             "roles": deepcopy(membership.get("roles")),
             "allowed_views": deepcopy(membership.get("allowed_views")),
+            "custom_permissions": deepcopy(membership.get("custom_permissions")),
         }
 
     def find_user_by_email(self, email: str) -> Optional[dict[str, Any]]:
@@ -814,6 +820,7 @@ class InMemoryAuthRepository:
                 "membership_id": membership["membership_id"],
                 "roles": deepcopy(membership.get("roles")),
                 "allowed_views": deepcopy(membership.get("allowed_views")),
+                "custom_permissions": deepcopy(membership.get("custom_permissions")),
             }
 
     def touch_session(self, session_id: str) -> None:
