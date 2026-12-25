@@ -132,12 +132,17 @@ def test_auto_analyze_and_auto_activate_end_to_end(monkeypatch, tmp_path):
                 },
             )
             assert add_src.status_code == 200, add_src.text
+            sqlite_src_id = add_src.json()["data_sources"][-1]["id"]
 
             # 3. تشغيل الفحص والاكتشاف والتحليل بضغطة واحدة (auto-analyze)
             analyze_res = client.post(
                 f"/api/v1/onboarding/organizations/{org_id}/auto-analyze",
                 headers=org_headers,
-                json={"operator_name": "مسؤول التقنية", "use_ai": False},
+                json={
+                    "operator_name": "مسؤول التقنية",
+                    "use_ai": False,
+                    "source_ids": [sqlite_src_id],
+                },
             )
             assert analyze_res.status_code == 200, analyze_res.text
             body = analyze_res.json()
