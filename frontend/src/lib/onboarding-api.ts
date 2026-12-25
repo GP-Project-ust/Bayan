@@ -329,4 +329,16 @@ export const onboardingApi = {
       tenantId: orgId,
       body: { operator_name },
     }),
+
+  bootstrapCurrent: () =>
+    onboardingRequest<{
+      organization_id: string;
+      data_source_id: string | null;
+      already_existed: boolean;
+      source_attached: boolean;
+      organization: OrganizationDetail;
+    }>("/bootstrap-current", {
+      method: "POST",
+      body: {},
+    }),
 };
