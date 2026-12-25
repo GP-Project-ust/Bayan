@@ -79,8 +79,8 @@ USER_PERMISSION_CATALOG: tuple[dict[str, str], ...] = (
     },
     {
         "id": PERMISSION_CONVERSATIONS_EXPORT,
-        "label_ar": "تصدير المحادثات",
-        "description_ar": "تصدير سجل المحادثات والنتائج للاستخدام الخارجي",
+        "label_ar": "تحميل التقارير وتصدير المحادثات",
+        "description_ar": "تحميل ملفات التقارير (Word/PDF/Excel) وتصدير سجل المحادثات",
     },
 )
 

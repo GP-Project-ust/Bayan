@@ -175,6 +175,11 @@ def validate_catalog_grants(tenant_id: str, views: tuple[str, ...]) -> None:
                 and entry.classification.lower() in _ELIGIBLE_CLASSIFICATIONS
             )
             approved = _approved_onboarding_view_counts(tenant_id)
+            from app.services.auth.security.gateway import discover_setup_relations
+
+            setup_rels = Counter(
+                item["id"] for item in discover_setup_relations(tenant_id)
+            )
         else:
             raise CatalogScopeUnavailable("Unknown catalog configuration")
     except CatalogScopeUnavailable:
@@ -187,7 +192,8 @@ def validate_catalog_grants(tenant_id: str, views: tuple[str, ...]) -> None:
         invalid = any(
             names[view] > 1
             or approved[view] > 1
-            or (names[view] == 0 and approved[view] == 0)
+            or setup_rels[view] > 1
+            or (names[view] == 0 and approved[view] == 0 and setup_rels[view] == 0)
             for view in views
         )
     if invalid:
@@ -250,12 +256,21 @@ def list_grantable_views(tenant_id: str) -> list[dict[str, str]]:
             name = str(scene.get("id") or "").strip()
             approved_counts[name] += 1
             labels.setdefault(name, str(scene.get("name_ar") or name))
+        from app.services.auth.security.gateway import discover_setup_relations
+
+        setup_counts: Counter[str] = Counter()
+        for rel in discover_setup_relations(tenant_id):
+            name = str(rel.get("id") or "").strip()
+            if name:
+                setup_counts[name] += 1
+                labels.setdefault(name, str(rel.get("name_ar") or name))
         grantable = [
             {"id": name, "name_ar": labels[name]}
             for name in labels
             if indexed_counts[name] <= 1
             and approved_counts[name] <= 1
-            and (indexed_counts[name] or approved_counts[name])
+            and setup_counts[name] <= 1
+            and (indexed_counts[name] or approved_counts[name] or setup_counts[name])
         ]
         return sorted(grantable, key=lambda item: (item["name_ar"], item["id"]))
     except CatalogScopeUnavailable:

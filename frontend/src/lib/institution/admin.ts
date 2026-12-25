@@ -45,8 +45,8 @@ export const USER_PERMISSIONS: PermissionOption[] = [
   },
   {
     id: "conversations.export",
-    label_ar: "تصدير المحادثات",
-    description_ar: "تصدير سجل المحادثات والنتائج للاستخدام الخارجي",
+    label_ar: "تحميل التقارير وتصدير المحادثات",
+    description_ar: "تحميل ملفات التقارير (Word/PDF/Excel) وتصدير سجل المحادثات",
   },
 ];
 
@@ -69,7 +69,7 @@ export const USER_PERMISSION_PRESETS = [
   {
     id: "query_preset",
     label: "صلاحيات استعلام وتقارير فقط",
-    permissions: ["chat.use", "reports.create", "documents.read"],
+    permissions: ["chat.use", "reports.create", "documents.read", "conversations.export"],
   },
 ] as const;
 

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Check,
+  Database,
   Edit3,
   Plus,
   RefreshCw,
@@ -32,7 +33,86 @@ interface GrantableScene {
   name_ar: string;
 }
 
-const DEFAULT_NEW_PERMS = ["chat.use", "reports.create", "documents.read"];
+const DEFAULT_NEW_PERMS = [
+  "chat.use",
+  "reports.create",
+  "documents.read",
+  "conversations.export",
+];
+
+function ViewsScopeSelector({
+  scenes,
+  valueText,
+  onChange,
+}: {
+  scenes: GrantableScene[];
+  valueText: string;
+  onChange: (nextText: string) => void;
+}) {
+  const selected = viewNames(valueText);
+
+  const toggle = (sceneId: string) => {
+    const next = selected.includes(sceneId)
+      ? selected.filter((i) => i !== sceneId)
+      : [...selected, sceneId];
+    onChange(next.join("، "));
+  };
+
+  return (
+    <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-xs font-bold text-[#0A2342]">
+          <Database className="h-3.5 w-3.5 text-[#007681]" />
+          نطاق الجداول والمشاهد المسموحة (تخصيص / حجب الجداول)
+        </div>
+        {selected.length > 0 && (
+          <button
+            type="button"
+            onClick={() => onChange("")}
+            className="text-[11px] font-semibold text-rose-600 hover:underline"
+          >
+            إلغاء التقييد (السماح بالكل)
+          </button>
+        )}
+      </div>
+      <p className="text-[11px] text-slate-500">
+        عند اختيار جداول أو مشاهد محددة، يُحجب تلقائياً كل جدول آخر عن هذا المستخدم. تركها فارغة يعني السماح بجميع الجداول المتاحة.
+      </p>
+
+      {scenes.length > 0 ? (
+        <div className="flex flex-wrap gap-1.5 pt-1">
+          {scenes.map((sc) => {
+            const active = selected.includes(sc.id);
+            return (
+              <button
+                key={sc.id}
+                type="button"
+                onClick={() => toggle(sc.id)}
+                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium transition ${
+                  active
+                    ? "border-[#007681] bg-[#007681] text-white shadow-xs"
+                    : "border-slate-200 bg-white text-slate-600 hover:border-[#007681]/50 hover:bg-[#EFFBFC]"
+                }`}
+              >
+                {active && <Check className="h-3 w-3" />}
+                <span>{sc.name_ar || sc.id}</span>
+                {sc.name_ar && sc.name_ar !== sc.id && (
+                  <span dir="ltr" className="text-[10px] opacity-75">
+                    ({sc.id})
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="rounded-lg border border-dashed border-slate-300 bg-white px-3 py-2 text-xs text-slate-500">
+          لم تُكتشف جداول بعد — اربط قاعدة البيانات من تبويب «قاعدة البيانات» لتظهر الجداول والمشاهد هنا تلقائياً.
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function UsersPermissionsPanel({ currentUser }: { currentUser: AuthPrincipal }) {
   const [members, setMembers] = useState<Member[]>([]);
@@ -65,7 +145,6 @@ export function UsersPermissionsPanel({ currentUser }: { currentUser: AuthPrinci
       const res = await request("/users?limit=100&offset=0");
       const list = (await res.json()) as Member[];
       setMembers(list);
-      // Fetch grantable scenes optionally (non-fatal if catalog isn't indexed yet)
       try {
         const sRes = await request("/users/grantable-scenes");
         setScenes((await sRes.json()) as GrantableScene[]);
@@ -97,7 +176,7 @@ export function UsersPermissionsPanel({ currentUser }: { currentUser: AuthPrinci
         email: email.trim(),
         password,
         role: newRole,
-        allowed_views: viewNames(newViewsText),
+        allowed_views: newRole === "user" ? viewNames(newViewsText) : [],
       };
       if (newRole === "user") {
         body.permissions = newPerms;
@@ -143,7 +222,7 @@ export function UsersPermissionsPanel({ currentUser }: { currentUser: AuthPrinci
     try {
       const body: Record<string, unknown> = {
         role: editRole,
-        allowed_views: viewNames(editViewsText),
+        allowed_views: editRole === "user" ? viewNames(editViewsText) : [],
         is_active: editActive,
       };
       if (editRole === "user") {
@@ -153,7 +232,7 @@ export function UsersPermissionsPanel({ currentUser }: { currentUser: AuthPrinci
         method: "PATCH",
         body: JSON.stringify(body),
       });
-      setNotice(`تم تحديث صلاحيات «${editing.display_name}» بنجاح.`);
+      setNotice(`تم تحديث صلاحيات ونطاق جداول «${editing.display_name}» بنجاح.`);
       setEditing(null);
       await loadData();
     } catch (err) {
@@ -163,22 +242,13 @@ export function UsersPermissionsPanel({ currentUser }: { currentUser: AuthPrinci
     }
   };
 
-  const toggleSceneInText = (currentText: string, sceneId: string): string => {
-    const items = viewNames(currentText);
-    const next = items.includes(sceneId)
-      ? items.filter((i) => i !== sceneId)
-      : [...items, sceneId];
-    return next.join("، ");
-  };
-
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-[#0A2342]">المستخدمون والصلاحيات</h2>
           <p className="mt-0.5 text-sm text-slate-500">
-            دوران واضحان فقط: مسؤول تقنية المعلومات بصلاحية كاملة، ومستخدم بصلاحيات مخصصة تحددها بدقة.
+            دوران واضحان فقط: مسؤول تقنية المعلومات بصلاحية كاملة، ومستخدم بصلاحيات مخصصة وجداول محددة.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -268,7 +338,6 @@ export function UsersPermissionsPanel({ currentUser }: { currentUser: AuthPrinci
             </div>
           </div>
 
-          {/* اختيار الدور (دوران فقط) */}
           <div>
             <label className="block text-xs font-semibold text-slate-700">نوع الحساب</label>
             <div className="mt-1.5 grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -306,83 +375,61 @@ export function UsersPermissionsPanel({ currentUser }: { currentUser: AuthPrinci
             </div>
           </div>
 
-          {/* الصلاحيات المخصصة لدور مستخدم */}
           {newRole === "user" && (
-            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-bold text-[#0A2342]">
-                  الصلاحيات الممنوحة لهذا المستخدم
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {USER_PERMISSION_PRESETS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => setNewPerms([...preset.permissions])}
-                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-[#007681] hover:bg-[#EFFBFC]"
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
+            <>
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#0A2342]">
+                    الصلاحيات الممنوحة لهذا المستخدم
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {USER_PERMISSION_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => setNewPerms([...preset.permissions])}
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-[#007681] hover:bg-[#EFFBFC]"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {USER_PERMISSIONS.map((perm) => {
+                    const checked = newPerms.includes(perm.id);
+                    return (
+                      <label
+                        key={perm.id}
+                        className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 transition ${
+                          checked
+                            ? "border-[#007681]/50 bg-white shadow-sm"
+                            : "border-slate-200/70 bg-white/50 opacity-80"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => setNewPerms((prev) => togglePerm(prev, perm.id))}
+                          className="mt-1 h-4 w-4 rounded border-slate-300 text-[#007681] focus:ring-[#007681]"
+                        />
+                        <div>
+                          <div className="text-xs font-bold text-[#0F172A]">{perm.label_ar}</div>
+                          <div className="text-[11px] text-slate-500">{perm.description_ar}</div>
+                        </div>
+                      </label>
+                    );
+                  })}
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {USER_PERMISSIONS.map((perm) => {
-                  const checked = newPerms.includes(perm.id);
-                  return (
-                    <label
-                      key={perm.id}
-                      className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 transition ${
-                        checked
-                          ? "border-[#007681]/50 bg-white shadow-sm"
-                          : "border-slate-200/70 bg-white/50 opacity-80"
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => setNewPerms((prev) => togglePerm(prev, perm.id))}
-                        className="mt-1 h-4 w-4 rounded border-slate-300 text-[#007681] focus:ring-[#007681]"
-                      />
-                      <div>
-                        <div className="text-xs font-bold text-[#0F172A]">{perm.label_ar}</div>
-                        <div className="text-[11px] text-slate-500">{perm.description_ar}</div>
-                      </div>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* المشاهد المسموحة (اختياري) */}
-          {scenes.length > 0 && (
-            <div>
-              <label className="block text-xs font-semibold text-slate-700">
-                نطاق مشاهد البيانات المسموحة (اختياري)
-              </label>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {scenes.map((sc) => {
-                  const active = viewNames(newViewsText).includes(sc.id);
-                  return (
-                    <button
-                      key={sc.id}
-                      type="button"
-                      onClick={() => setNewViewsText((t) => toggleSceneInText(t, sc.id))}
-                      className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium transition ${
-                        active
-                          ? "border-[#007681] bg-[#EFFBFC] text-[#007681]"
-                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                      }`}
-                    >
-                      {active && <Check className="h-3 w-3" />}
-                      {sc.name_ar || sc.id}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+              <ViewsScopeSelector
+                scenes={scenes}
+                valueText={newViewsText}
+                onChange={setNewViewsText}
+              />
+            </>
           )}
 
           <div className="flex justify-end gap-2 pt-2">
@@ -417,7 +464,8 @@ export function UsersPermissionsPanel({ currentUser }: { currentUser: AuthPrinci
                 <tr>
                   <th className="px-5 py-3.5">المستخدم</th>
                   <th className="px-4 py-3.5">الدور</th>
-                  <th className="px-4 py-3.5">الصلاحيات الممنوحة</th>
+                  <th className="px-4 py-3.5">الصلاحيات</th>
+                  <th className="px-4 py-3.5">الجداول / المشاهد</th>
                   <th className="px-4 py-3.5">الحالة</th>
                   <th className="px-5 py-3.5 text-left">إجراء</th>
                 </tr>
@@ -463,7 +511,7 @@ export function UsersPermissionsPanel({ currentUser }: { currentUser: AuthPrinci
                       <td className="px-4 py-4">
                         {isAdm ? (
                           <span className="text-xs font-medium text-slate-500">
-                            كامل صلاحيات النظام والإدارة
+                            كامل صلاحيات النظام
                           </span>
                         ) : (
                           <div className="flex flex-wrap gap-1">
@@ -479,6 +527,23 @@ export function UsersPermissionsPanel({ currentUser }: { currentUser: AuthPrinci
                             ) : (
                               <span className="text-xs text-slate-400">بلا صلاحيات</span>
                             )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-4">
+                        {isAdm || m.allowed_views.length === 0 ? (
+                          <span className="text-xs text-slate-500">جميع الجداول المتاحة</span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1">
+                            {m.allowed_views.map((v) => (
+                              <span
+                                key={v}
+                                dir="ltr"
+                                className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-medium text-amber-900"
+                              >
+                                {v}
+                              </span>
+                            ))}
                           </div>
                         )}
                       </td>
@@ -518,17 +583,17 @@ export function UsersPermissionsPanel({ currentUser }: { currentUser: AuthPrinci
         )}
       </div>
 
-      {/* نافذة تعديل صلاحيات المستخدم */}
+      {/* نافذة تعديل صلاحيات وجداول المستخدم */}
       {editing && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/50 p-4 backdrop-blur-xs">
           <form
             onSubmit={handleUpdate}
-            className="w-full max-w-lg space-y-5 rounded-2xl bg-white p-6 shadow-xl"
+            className="my-8 w-full max-w-xl space-y-5 rounded-2xl bg-white p-6 shadow-xl"
           >
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-[#0A2342]">
-                  تعديل صلاحيات: {editing.display_name}
+                  تعديل صلاحيات وجداول: {editing.display_name}
                 </h3>
                 <p className="text-xs text-slate-500" dir="ltr">
                   {editing.email}
@@ -561,39 +626,47 @@ export function UsersPermissionsPanel({ currentUser }: { currentUser: AuthPrinci
             </div>
 
             {editRole === "user" && (
-              <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="text-xs font-bold text-[#0A2342]">الصلاحيات المخصصة</span>
-                  <div className="flex gap-1">
-                    {USER_PERMISSION_PRESETS.map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => setEditPerms([...preset.permissions])}
-                        className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-[#007681]"
+              <>
+                <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="text-xs font-bold text-[#0A2342]">الصلاحيات المخصصة</span>
+                    <div className="flex gap-1">
+                      {USER_PERMISSION_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => setEditPerms([...preset.permissions])}
+                          className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-[#007681]"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    {USER_PERMISSIONS.map((perm) => (
+                      <label
+                        key={perm.id}
+                        className="flex cursor-pointer items-center gap-2.5 rounded-lg bg-white px-3 py-2 text-xs"
                       >
-                        {preset.label}
-                      </button>
+                        <input
+                          type="checkbox"
+                          checked={editPerms.includes(perm.id)}
+                          onChange={() => setEditPerms((prev) => togglePerm(prev, perm.id))}
+                          className="h-4 w-4 rounded border-slate-300 text-[#007681]"
+                        />
+                        <span className="font-semibold text-[#0F172A]">{perm.label_ar}</span>
+                      </label>
                     ))}
                   </div>
                 </div>
-                <div className="space-y-1.5">
-                  {USER_PERMISSIONS.map((perm) => (
-                    <label
-                      key={perm.id}
-                      className="flex cursor-pointer items-center gap-2.5 rounded-lg bg-white px-3 py-2 text-xs"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={editPerms.includes(perm.id)}
-                        onChange={() => setEditPerms((prev) => togglePerm(prev, perm.id))}
-                        className="h-4 w-4 rounded border-slate-300 text-[#007681]"
-                      />
-                      <span className="font-semibold text-[#0F172A]">{perm.label_ar}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
+
+                <ViewsScopeSelector
+                  scenes={scenes}
+                  valueText={editViewsText}
+                  onChange={setEditViewsText}
+                />
+              </>
             )}
 
             <label className="flex items-center justify-between rounded-xl border border-slate-200 px-4 py-3 text-xs font-semibold text-slate-700">
