@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 export default function SettingsDataRedirectPage() {
   const router = useRouter();
   useEffect(() => {
-    router.replace("/admin?tab=database");
+    router.replace("/admin/onboarding");
   }, [router]);
   return null;
 }

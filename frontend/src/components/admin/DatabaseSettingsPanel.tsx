@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CheckCircle2, Database, Plug, ShieldCheck } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { CheckCircle2, Database, Plug, ShieldCheck, Sparkles } from "lucide-react";
+import { onboardingApi } from "@/lib/onboarding-api";
 
 import {
   fetchSetupStatus,
@@ -21,7 +23,26 @@ export function DatabaseSettingsPanel() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [sslmode, setSslmode] = useState<"disable" | "allow" | "prefer" | "require">("require");
+  const router = useRouter();
   const [busy, setBusy] = useState(false);
+  const [bootstrapping, setBootstrapping] = useState(false);
+
+  const handleLaunchSmartOnboarding = async () => {
+    setBootstrapping(true);
+    setError("");
+    try {
+      await onboardingApi.bootstrapCurrent();
+      router.push("/admin/onboarding");
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "تعذر تجهيز مسار التهيئة الذكية والفهرسة لقاعدة البيانات."
+      );
+    } finally {
+      setBootstrapping(false);
+    }
+  };
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [testResult, setTestResult] = useState<SetupDatabaseTestResult | null>(null);
@@ -280,6 +301,35 @@ export function DatabaseSettingsPanel() {
           </button>
         </div>
       </form>
+
+      <div className="rounded-2xl border border-[#007681]/25 bg-gradient-to-l from-[#EFFBFC] to-white p-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-sm font-bold text-[#0A2342]">
+              <Sparkles className="h-4 w-4 text-[#007681]" />
+              التهيئة الذكية والفهرسة الدلالية لوكيل SQL
+            </div>
+            <p className="text-xs leading-relaxed text-slate-600">
+              شغّل النموذج الذكي لاستبطان جداول وعلاقات قاعدة البيانات المضافة، وتوليد الأوصاف العربية
+              وفهرستها دلالياً في <span dir="ltr" className="font-mono">pgvector</span> (الكتالوج الرسمي v2).
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={bootstrapping || !status?.db_configured}
+            onClick={() => void handleLaunchSmartOnboarding()}
+            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-[#0A2342] px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-[#13355E] disabled:opacity-50"
+          >
+            <Sparkles className="h-4 w-4 text-emerald-300" />
+            {bootstrapping ? "جارٍ تجهيز المسار..." : "بدء التهيئة الذكية والفهرسة"}
+          </button>
+        </div>
+        {!status?.db_configured && (
+          <p className="mt-2 text-[11px] text-amber-700">
+            احفظ بيانات اتصال قاعدة البيانات أعلاه أولاً لتفعيل زر التهيئة الذكية والفهرسة.
+          </p>
+        )}
+      </div>
     </div>
   );
 }
