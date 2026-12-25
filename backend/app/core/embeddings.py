@@ -22,7 +22,9 @@ SDK تضميناً مباشرة — الجميع يمر من هنا:
 
 import hashlib
 import os
+import threading
 import time
+from collections import OrderedDict
 
 import httpx
 
@@ -207,6 +209,35 @@ def _mock_vector(text: str, dimensions: int) -> list[float]:
     return [v / norm for v in vector]
 
 
+
+_QUERY_EMBED_CACHE_LOCK = threading.RLock()
+_QUERY_EMBED_CACHE: OrderedDict[tuple[str, str, int, str, str], list[float]] = OrderedDict()
+_QUERY_EMBED_CACHE_MAX = 256
+
+
+def clear_embedding_cache() -> None:
+    """إفراغ كاش تضمين الأسئلة (مفيد للاختبارات أو تغيير المزوّد)."""
+    with _QUERY_EMBED_CACHE_LOCK:
+        _QUERY_EMBED_CACHE.clear()
+
+
+def _cache_get(key: tuple[str, str, int, str, str]) -> list[float] | None:
+    with _QUERY_EMBED_CACHE_LOCK:
+        hit = _QUERY_EMBED_CACHE.get(key)
+        if hit is not None:
+            _QUERY_EMBED_CACHE.move_to_end(key)
+            return list(hit)
+    return None
+
+
+def _cache_put(key: tuple[str, str, int, str, str], vector: list[float]) -> None:
+    with _QUERY_EMBED_CACHE_LOCK:
+        _QUERY_EMBED_CACHE[key] = list(vector)
+        _QUERY_EMBED_CACHE.move_to_end(key)
+        while len(_QUERY_EMBED_CACHE) > _QUERY_EMBED_CACHE_MAX:
+            _QUERY_EMBED_CACHE.popitem(last=False)
+
+
 def get_embeddings(texts: list[str]) -> list[list[float]]:
     """تضمين دفعة نصوص عبر المزوّد الموحّد — يعيد متجهاً لكل نص بترتيبه.
 
@@ -233,6 +264,16 @@ def get_embeddings(texts: list[str]) -> list[list[float]]:
     if provider == "mock":
         return [_mock_vector(text, dimensions) for text in texts]
 
+    single_cache_key: tuple[str, str, int, str, str] | None = None
+    if len(texts) == 1:
+        endpoint_hint = (
+            openai_url if provider == "openai" else (ollama_url if provider == "ollama" else "")
+        )
+        single_cache_key = (provider, model, dimensions, endpoint_hint, texts[0])
+        cached_vec = _cache_get(single_cache_key)
+        if cached_vec is not None:
+            return [cached_vec]
+
     if provider == "ollama":
         base = ollama_url
         response = httpx.post(
@@ -252,7 +293,10 @@ def get_embeddings(texts: list[str]) -> list[list[float]]:
                     f"المتجه {i} بطول {len(vector)} والمتوقع {dimensions} "
                     f"(راجع EMBEDDING_DIMENSIONS واسم النموذج EMBEDDING_MODEL)"
                 )
-        return [list(map(float, vector)) for vector in embeddings]
+        out = [list(map(float, vector)) for vector in embeddings]
+        if single_cache_key is not None and len(out) == 1:
+            _cache_put(single_cache_key, out[0])
+        return out
 
     if provider == "openai":
         vectors: list[list[float]] = []
@@ -267,6 +311,8 @@ def get_embeddings(texts: list[str]) -> list[list[float]]:
                     base_url_override=openai_url,
                 )
             )
+        if single_cache_key is not None and len(vectors) == 1:
+            _cache_put(single_cache_key, vectors[0])
         return vectors
 
     if provider == "gemini":
@@ -283,6 +329,8 @@ def get_embeddings(texts: list[str]) -> list[list[float]]:
                     api_key_override=override_key,
                 )
             )
+        if single_cache_key is not None and len(gemini_vectors) == 1:
+            _cache_put(single_cache_key, gemini_vectors[0])
         return gemini_vectors
 
     raise ValueError(

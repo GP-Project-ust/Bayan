@@ -6,10 +6,11 @@ import json
 import logging
 import os
 import re
+import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
-from time import perf_counter
+from time import monotonic, perf_counter
 from uuid import UUID, uuid4
 
 import psycopg
@@ -420,9 +421,9 @@ class QueryGateway:
             return [
                 {"role": "system", "content": (
                     "اكتب استعلام PostgreSQL SELECT واحدًا فقط من المشاهد المحددة. "
-                    "استخدم أسماء الأعمدة صراحة. يُسمح بـ WITH غير التكرارية وUNION ALL. "
-                    "استخدم UNION للأعمدة العامة فقط. تجنب الاستعلامات المتداخلة. "
-                    f"حد الصفوف {max_rows}. لا تضف شرحًا.\n{schema}"
+                    "استخدم أسماء الأعمدة صراحةً (يُمنع SELECT *). يُسمح بـ WITH غير التكرارية "
+                    "وGROUP BY وORDER BY وUNION ALL. تجنب الاستعلامات الفرعية المتداخلة. "
+                    f"حد الصفوف {max_rows}. أعد SQL فقط بلا شرح.\n{schema}"
                 )},
                 {"role": "user", "content": redact_text(question)},
             ]
@@ -489,32 +490,63 @@ def _setup_configured_dsn(tenant_id: str) -> str:
         return ""
 
 
+_SETUP_SCHEMA_CACHE_LOCK = threading.RLock()
+_SETUP_SCHEMA_CACHE: dict[tuple[str, tuple[str, ...]], tuple[float, tuple[GuardedView, ...]]] = {}
+_SETUP_SCHEMA_TTL_SECONDS = 300.0
+
+
+def invalidate_setup_schema_cache(tenant_id: str | None = None) -> None:
+    """إبطال كاش استبطان مخطط قاعدة المؤسسة فور تحديث إعدادات الاتصال."""
+    with _SETUP_SCHEMA_CACHE_LOCK:
+        if tenant_id is None:
+            _SETUP_SCHEMA_CACHE.clear()
+            return
+        for key in [k for k in _SETUP_SCHEMA_CACHE if k[0] == tenant_id]:
+            _SETUP_SCHEMA_CACHE.pop(key, None)
+
+
 def _dynamic_setup_views(
     context: TenantContext, source: QuerySource
 ) -> tuple[GuardedView, ...]:
-    """استبطان ديناميكي عام لقاعدة PostgreSQL المضبوطة في /setup دون تخصيص لنظام معين."""
-    requested_allowed = {v.strip() for v in (context.allowed_views or ()) if v.strip()}
+    """استبطان ديناميكي عام لقاعدة PostgreSQL المضبوطة في /setup مع كاش TTL (5 دقائق)."""
+    requested_allowed = tuple(
+        sorted({v.strip() for v in (context.allowed_views or ()) if v.strip()})
+    )
+    cache_key = (context.tenant_id, requested_allowed)
+    now = monotonic()
+    with _SETUP_SCHEMA_CACHE_LOCK:
+        cached = _SETUP_SCHEMA_CACHE.get(cache_key)
+        if cached is not None and (now - cached[0]) < _SETUP_SCHEMA_TTL_SECONDS:
+            return cached[1]
+
     try:
         with source.connect() as conn, conn.cursor() as cur:
             cur.execute("SET TRANSACTION READ ONLY")
             cur.execute("SET LOCAL statement_timeout = '4s'")
             cur.execute(
                 """
-                SELECT table_name, table_type
-                FROM information_schema.tables
-                WHERE table_schema = 'public'
-                  AND table_type IN ('VIEW', 'BASE TABLE')
-                ORDER BY table_type DESC, table_name ASC
+                SELECT t.table_name,
+                       t.table_type,
+                       COALESCE(pg_catalog.obj_description(c.oid, 'pg_class'), '')
+                FROM information_schema.tables t
+                LEFT JOIN pg_catalog.pg_class c
+                  ON c.relname = t.table_name
+                LEFT JOIN pg_catalog.pg_namespace n
+                  ON n.oid = c.relnamespace AND n.nspname = t.table_schema
+                WHERE t.table_schema = 'public'
+                  AND t.table_type IN ('VIEW', 'BASE TABLE')
+                ORDER BY t.table_type DESC, t.table_name ASC
                 LIMIT 60
                 """
             )
             objs = cur.fetchall()
-            views_list = [name for name, ttype in objs if ttype == "VIEW"]
-            tables_list = [name for name, ttype in objs if ttype == "BASE TABLE"]
-            # تفضيل العروض إن وُجدت، وإلا استخدام الجداول مباشرة لأي قاعدة PostgreSQL عامة
+            views_list = [name for name, ttype, _ in objs if ttype == "VIEW"]
+            tables_list = [name for name, ttype, _ in objs if ttype == "BASE TABLE"]
+            comments_map = {name: (desc or "").strip() for name, _, desc in objs}
             target_names = views_list or tables_list
             if requested_allowed:
-                filtered = [n for n in (views_list + tables_list) if n in requested_allowed]
+                allowed_set = set(requested_allowed)
+                filtered = [n for n in (views_list + tables_list) if n in allowed_set]
                 if filtered:
                     target_names = filtered
             if not target_names:
@@ -542,9 +574,10 @@ def _dynamic_setup_views(
         catalog_cols = tuple(
             CatalogColumn(cname, dtype, cname) for cname, dtype in cols
         )
+        desc = comments_map.get(name) or f"مصدر بيانات PostgreSQL عام: {name}"
         entry = CatalogEntry(
             view=name,
-            description=f"مصدر بيانات PostgreSQL عام: {name}",
+            description=desc,
             columns=catalog_cols,
             concepts=(name,),
             source="setup_dynamic",
@@ -562,4 +595,8 @@ def _dynamic_setup_views(
                 "setup_dynamic",
             )
         )
-    return tuple(result)
+    frozen = tuple(result)
+    if frozen:
+        with _SETUP_SCHEMA_CACHE_LOCK:
+            _SETUP_SCHEMA_CACHE[cache_key] = (monotonic(), frozen)
+    return frozen

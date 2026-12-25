@@ -42,8 +42,10 @@ PERMISSION_ORG_DELETE = "org.delete"
 ROLE_DEFINITIONS: dict[str, dict[str, Any]] = {
     ROLE_OWNER: {
         "label_ar": "المالك",
-        "description_ar": "كل شيء: إدارة المؤسسة والأعضاء والأدوار والمصادر",
+        "description_ar": "كل شيء: إدارة المؤسسة والأعضاء والأدوار والمصادر والمحادثة",
         "permissions": [
+            PERMISSION_CHAT_USE,
+            PERMISSION_REPORTS_CREATE,
             PERMISSION_DOCUMENTS_READ,
             PERMISSION_DOCUMENTS_UPLOAD,
             PERMISSION_MEMBERS_MANAGE,
@@ -64,6 +66,8 @@ ROLE_DEFINITIONS: dict[str, dict[str, Any]] = {
             "وأسئلة الجاهزية — دون حذف المؤسسة"
         ),
         "permissions": [
+            PERMISSION_CHAT_USE,
+            PERMISSION_REPORTS_CREATE,
             PERMISSION_DOCUMENTS_READ,
             PERMISSION_DOCUMENTS_UPLOAD,
             PERMISSION_MEMBERS_MANAGE,
