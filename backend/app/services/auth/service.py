@@ -47,7 +47,7 @@ class AuthenticationError(Exception):
 
 
 def resolve_permissions(roles: list[str]) -> frozenset[str]:
-    """صلاحيات الأدوار الفعالة — اتحاد صلاحيات التهيئة والأدوار المؤسسية."""
+    """السقف الأعلى لصلاحيات الأدوار — اتحاد صلاحيات التهيئة والأدوار المؤسسية."""
     from app.services.auth.roles import resolve_role_permissions  # كسر دورة استيراد
 
     granted: set[str] = set(resolve_role_permissions(roles))
@@ -56,9 +56,22 @@ def resolve_permissions(roles: list[str]) -> frozenset[str]:
     return frozenset(granted)
 
 
+def resolve_effective_permissions(
+    roles: list[str],
+    custom_permissions: list[str] | tuple[str, ...] | None = None,
+) -> frozenset[str]:
+    """الصلاحيات الفعلية للجلسة مع مراعاة التخصيص لدور user."""
+    from app.services.auth.roles import resolve_membership_permissions
+
+    granted: set[str] = set(resolve_membership_permissions(roles, custom_permissions))
+    for role in roles or []:
+        granted.update(ROLE_PERMISSIONS.get(str(role), frozenset()))
+    return frozenset(granted)
+
+
 def build_principal(session: dict[str, Any]) -> Principal:
     """Build identity only from a validated, unambiguous session record."""
-    from app.services.auth.roles import ROLE_DEFINITIONS
+    from app.services.auth.roles import ROLE_DEFINITIONS, validate_user_permissions
 
     for key in ("user_id", "tenant_id", "membership_id", "session_id"):
         value = session.get(key)
@@ -66,6 +79,7 @@ def build_principal(session: dict[str, Any]) -> Principal:
             raise SessionBindingError("Incomplete session identity")
     roles = session.get("roles")
     views = session.get("allowed_views", [])
+    custom_permissions = session.get("custom_permissions")
     known_roles = set(ROLE_DEFINITIONS) | set(ROLE_PERMISSIONS)
     if not isinstance(roles, (list, tuple)) or not roles or any(
         not isinstance(role, str) or role not in known_roles for role in roles
@@ -75,11 +89,16 @@ def build_principal(session: dict[str, Any]) -> Principal:
         not isinstance(view, str) or not view.strip() for view in views
     ):
         raise SessionBindingError("Invalid membership views")
+    if custom_permissions is not None:
+        try:
+            custom_permissions = validate_user_permissions(custom_permissions)
+        except ValueError as exc:
+            raise SessionBindingError("Invalid custom permissions") from exc
     principal = Principal(
         user_id=session["user_id"],
         tenant_id=session["tenant_id"],
         roles=frozenset(roles),
-        permissions=resolve_permissions(list(roles)),
+        permissions=resolve_effective_permissions(list(roles), custom_permissions),
         membership_id=session["membership_id"],
         session_id=session["session_id"],
         display_name=str(session.get("display_name") or ""),

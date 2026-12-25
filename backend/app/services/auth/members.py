@@ -291,6 +291,7 @@ class MemberService:
     def create_member(
         self, principal: Principal | None, *, email: str, display_name: str,
         password: str, role: str, allowed_views: tuple[str, ...],
+        permissions: tuple[str, ...] | None = None,
     ) -> MemberRecord:
         context = self._context(principal)
         self._engine.require_role_assignment(context, role)
@@ -301,17 +302,20 @@ class MemberService:
         return self._members.create_member(
             context, email=email, display_name=display_name.strip(),
             password_hash=hash_password(password), role=role, allowed_views=allowed_views,
+            permissions=permissions,
         )
 
     def update_member(
         self, principal: Principal | None, user_id: str, *, role: str | None = None,
         allowed_views: tuple[str, ...] | None = None, is_active: bool | None = None,
+        permissions: tuple[str, ...] | None = None,
     ) -> MemberRecord:
         context = self._context(principal)
-        if role is None and allowed_views is None and is_active is None:
+        if role is None and allowed_views is None and is_active is None and permissions is None:
             raise ValueError("Empty member update")
         changed = self._members.update_member(
             context, user_id, role=role, allowed_views=allowed_views, is_active=is_active,
+            permissions=permissions,
         )
         if changed is None:
             raise MemberNotFoundError("Member not found")

@@ -1,5 +1,12 @@
-import type { Metadata } from "next";
-import { AdminFrame } from "@/components/institution/AdminFrame";
+"use client";
 
-export const metadata: Metadata = { title: "إدارة الموظفين | بيان" };
-export default function MembersPage() { return <AdminFrame section="members"/>; }
+import { useEffect } from "react";
+import { useRouter } from "next/navigation";
+
+export default function SettingsMembersRedirectPage() {
+  const router = useRouter();
+  useEffect(() => {
+    router.replace("/admin?tab=users");
+  }, [router]);
+  return null;
+}

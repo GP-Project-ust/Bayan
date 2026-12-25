@@ -1,8 +1,12 @@
-import type { Metadata } from "next";
-import { OnboardingWorkspace } from "@/components/onboarding";
+"use client";
 
-export const metadata: Metadata = { title: "مصادر المؤسسة ومشاهدها | بيان" };
+import { useEffect } from "react";
+import { useRouter } from "next/navigation";
 
-export default function InstitutionDataPage() {
-  return <OnboardingWorkspace />;
+export default function SettingsDataRedirectPage() {
+  const router = useRouter();
+  useEffect(() => {
+    router.replace("/admin?tab=database");
+  }, [router]);
+  return null;
 }
