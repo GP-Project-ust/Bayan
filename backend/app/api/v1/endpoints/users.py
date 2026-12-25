@@ -25,11 +25,13 @@ from app.services.auth.members import (
     MemberValidationError,
 )
 from app.services.auth.repository import AuthSchemaConflictError
+from app.services.auth.roles import USER_PERMISSION_CATALOG
 from app.services.auth.schemas import (
     GrantableSceneResponse,
     MemberCreate,
     MemberResponse,
     MemberUpdate,
+    PermissionCatalogItemResponse,
 )
 from app.services.auth.tenant_scope import TenantContext
 from app.services.onboarding.governance.identity import (
@@ -156,6 +158,13 @@ def list_grantable_scenes(
         ]
 
 
+@router.get("/permissions-catalog", response_model=list[PermissionCatalogItemResponse])
+def list_permissions_catalog(
+    principal: MemberPrincipal,
+) -> list[PermissionCatalogItemResponse]:
+    return [PermissionCatalogItemResponse(**item) for item in USER_PERMISSION_CATALOG]
+
+
 @router.post("", response_model=MemberResponse, status_code=201)
 def create_member(
     payload: MemberCreate, principal: MemberPrincipal, service: Members,
@@ -165,6 +174,9 @@ def create_member(
             principal, email=payload.email, display_name=payload.display_name,
             password=payload.password.get_secret_value(), role=payload.role,
             allowed_views=tuple(payload.allowed_views),
+            permissions=(
+                None if payload.permissions is None else tuple(payload.permissions)
+            ),
         )
         return MemberResponse.from_record(member)
 
@@ -178,6 +190,7 @@ def update_member(
         member = service.update_member(
             principal, user_id, role=payload.role,
             allowed_views=None if payload.allowed_views is None else tuple(payload.allowed_views),
+            permissions=None if payload.permissions is None else tuple(payload.permissions),
             is_active=payload.is_active,
         )
         return MemberResponse.from_record(member)

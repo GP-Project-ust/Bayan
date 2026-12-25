@@ -546,9 +546,8 @@ def _dynamic_setup_views(
             target_names = views_list or tables_list
             if requested_allowed:
                 allowed_set = set(requested_allowed)
-                filtered = [n for n in (views_list + tables_list) if n in allowed_set]
-                if filtered:
-                    target_names = filtered
+                # Fail-closed: if explicit allowed_views were set, never fall back to all tables.
+                target_names = [n for n in (views_list + tables_list) if n in allowed_set]
             if not target_names:
                 return ()
             cur.execute(
@@ -600,3 +599,46 @@ def _dynamic_setup_views(
         with _SETUP_SCHEMA_CACHE_LOCK:
             _SETUP_SCHEMA_CACHE[cache_key] = (monotonic(), frozen)
     return frozen
+
+
+def discover_setup_relations(tenant_id: str) -> list[dict[str, str]]:
+    """اكتشاف المشاهد والجداول الحقيقية في قاعدة بيانات /setup لغرض منح الصلاحيات."""
+    setup_dsn = _setup_configured_dsn(tenant_id)
+    if not setup_dsn:
+        return []
+    cfg = get_settings()
+    if setup_dsn == cfg.database_url:
+        return []
+    try:
+        with psycopg.connect(setup_dsn, connect_timeout=3) as conn, conn.cursor() as cur:
+            cur.execute("SET TRANSACTION READ ONLY")
+            cur.execute("SET LOCAL statement_timeout = '4s'")
+            cur.execute(
+                """
+                SELECT t.table_name,
+                       t.table_type,
+                       COALESCE(pg_catalog.obj_description(c.oid, 'pg_class'), '')
+                FROM information_schema.tables t
+                LEFT JOIN pg_catalog.pg_class c
+                  ON c.relname = t.table_name
+                LEFT JOIN pg_catalog.pg_namespace n
+                  ON n.oid = c.relnamespace AND n.nspname = t.table_schema
+                WHERE t.table_schema = 'public'
+                  AND t.table_type IN ('VIEW', 'BASE TABLE')
+                ORDER BY t.table_type DESC, t.table_name ASC
+                LIMIT 100
+                """
+            )
+            rows = cur.fetchall()
+    except Exception:  # noqa: BLE001
+        return []
+
+    relations: list[dict[str, str]] = []
+    for name, table_type, desc in rows:
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            continue
+        kind_ar = "مشهد" if table_type == "VIEW" else "جدول"
+        label = (desc or "").strip() or f"{clean_name} ({kind_ar})"
+        relations.append({"id": clean_name, "name_ar": label})
+    return relations

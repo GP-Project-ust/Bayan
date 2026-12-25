@@ -726,8 +726,9 @@ def test_integrity_migration_refuses_legacy_duplicates_without_deleting(legacy_a
 @pytest.mark.parametrize(
     ("actor_role", "assignable"),
     [
-        ("owner", {"owner", "admin", "analyst", "viewer"}),
-        ("admin", {"admin", "analyst", "viewer"}),
+        ("owner", {"owner", "admin", "user", "analyst", "viewer"}),
+        ("admin", {"admin", "user", "analyst", "viewer"}),
+        ("user", set()),
         ("analyst", set()),
         ("viewer", set()),
         ("platform_admin", set()),
