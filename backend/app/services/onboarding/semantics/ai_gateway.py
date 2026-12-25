@@ -24,7 +24,8 @@ from typing import (
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
 from app.core.config import get_settings
-from app.llm.provider import get_llm
+from app.llm.provider import active_provider, get_llm
+from app.services.ai_settings.runtime import current_ai_config
 
 ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
 
@@ -267,16 +268,28 @@ class OfficialLLMStructuredGateway:
 
     def describe_configuration(self) -> Dict[str, Any]:
         settings = get_settings()
-        provider = str(settings.llm_provider or "mock").strip().lower()
-        model_name = "bayan-mock" if provider == "mock" else str(settings.llm_model or "default")
+        override = current_ai_config()
+        provider = active_provider(settings)
+        if provider == "mock":
+            model_name = "bayan-mock"
+        elif override is not None and override.llm_model.strip():
+            model_name = override.llm_model.strip()
+        else:
+            model_name = str(settings.llm_model or "default")
+        ollama_url = (
+            (override.ollama_base_url if override is not None else settings.ollama_base_url)
+            if provider == "ollama"
+            else None
+        )
         return {
             "configured": True,
             "provider": provider,
             "model": model_name,
             "official_gateway": "app.llm.provider.get_llm",
-            "ollama_base_url": settings.ollama_base_url if provider == "ollama" else None,
+            "ollama_base_url": ollama_url,
             "external_ai_requires_approval": provider not in {"mock", "ollama"},
             "secret_stored": False,
+            "tenant_override_active": override is not None,
         }
 
     def generate_structured(
@@ -288,7 +301,13 @@ class OfficialLLMStructuredGateway:
         role: str = "analyst",
     ) -> GatewayResult:
         settings = get_settings()
-        provider = str(settings.llm_provider or "mock").strip().lower()
+        override = current_ai_config()
+        provider = active_provider(settings)
+        effective_model = (
+            override.llm_model.strip()
+            if override is not None and override.llm_model.strip()
+            else str(settings.llm_model or provider)
+        )
         try:
             model = self._llm_factory(role)
         except Exception as exc:  # noqa: BLE001 — توحيد أخطاء المزود للـ API
@@ -363,15 +382,15 @@ class OfficialLLMStructuredGateway:
 
         return GatewayResult(
             provider=provider,
-            model=str(settings.llm_model or provider),
+            model=effective_model,
             parsed=data,
         )
 
 
 def external_ai_enabled_by_default() -> bool:
-    """قراءة سماحية البيئة للـ AI السحابي من الإعدادات الرسمية."""
+    """قراءة سماحية البيئة للـ AI السحابي من الإعدادات الرسمية أو إعدادات المؤسسة."""
     settings = get_settings()
-    provider = str(settings.llm_provider or "mock").strip().lower()
+    provider = active_provider(settings)
     if provider == "mock":
         return False
     return os.getenv("BAYAN_ALLOW_EXTERNAL_AI", "true").strip().lower() in {"1", "true", "yes"}

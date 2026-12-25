@@ -55,7 +55,7 @@ async function onboardingRequest<T>(
       // انتهت الجلسة — تنظيف محلي والعودة لصفحة الدخول
       clearSession();
       if (typeof window !== "undefined") {
-        window.location.href = "/login?next=/platform/onboarding";
+        window.location.href = `/login?next=${encodeURIComponent(window.location.pathname || "/admin/onboarding")}`;
       }
     }
     throw new OnboardingApiError(
@@ -340,5 +340,44 @@ export const onboardingApi = {
     }>("/bootstrap-current", {
       method: "POST",
       body: {},
+    }),
+
+  autoAnalyze: (
+    orgId: string,
+    payload: {
+      operator_name?: string;
+      use_ai?: boolean;
+      passwords?: Record<string, string>;
+      source_ids?: string[];
+    } = {}
+  ) =>
+    onboardingRequest<{
+      organization: OrganizationDetail;
+      readiness: ActivationReadinessResponse;
+      steps: { step: string; status: string; message: string }[];
+      ai_used: boolean;
+      ai_provider: string;
+      ai_model: string;
+      warnings: string[];
+    }>(`/organizations/${orgId}/auto-analyze`, {
+      method: "POST",
+      tenantId: orgId,
+      body: payload,
+    }),
+
+  autoActivate: (
+    orgId: string,
+    payload: { operator_name?: string; handover_note?: string } = {}
+  ) =>
+    onboardingRequest<{
+      organization: OrganizationDetail;
+      readiness: ActivationReadinessResponse;
+      catalog_count: number;
+      pgvector_enabled: boolean;
+      state_backend: string;
+    }>(`/organizations/${orgId}/auto-activate`, {
+      method: "POST",
+      tenantId: orgId,
+      body: payload,
     }),
 };

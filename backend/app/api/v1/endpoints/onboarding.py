@@ -176,6 +176,21 @@ class SchemaChangeDecisionReq(_Req):
     updated_label_ar: Optional[str] = Field(default=None, max_length=160)
 
 
+class AutoAnalyzeReq(_Req):
+    operator_name: str = Field(default="مشغل التهيئة", min_length=2, max_length=MAX_ACTOR_LEN)
+    use_ai: bool = True
+    passwords: Dict[str, str] = Field(default_factory=dict)
+    source_ids: Optional[List[str]] = Field(default=None, max_length=50)
+
+
+class AutoActivateReq(_Req):
+    operator_name: str = Field(default="مشغل التهيئة", min_length=2, max_length=MAX_ACTOR_LEN)
+    handover_note: str = Field(
+        default="اعتماد تلقائي عبر مسار التهيئة الذكية المبسط وتفعيل فهرس pgvector.",
+        max_length=1200,
+    )
+
+
 def _get_workflow_runtime(
     request: Request,
 ) -> tuple[OnboardingWorkflowService, SemanticKnowledgeBridge, OfficialLLMStructuredGateway]:
@@ -187,9 +202,18 @@ def _get_workflow_runtime(
 
     settings = get_settings()
     env_mode = os.getenv("BAYAN_ENV", "development").strip().lower()
-    use_pg_index = env_mode == "production" or os.getenv(
-        "BAYAN_ONBOARDING_USE_PGVECTOR", ""
-    ).strip().lower() in {"1", "true", "yes"}
+    db_url = str(settings.database_url or "").strip()
+    is_postgres_url = db_url.lower().startswith(("postgresql://", "postgres://", "postgresql+"))
+    in_test_mode = env_mode == "test" or bool(os.getenv("PYTEST_CURRENT_TEST"))
+
+    explicit_pgvector = os.getenv("BAYAN_ONBOARDING_USE_PGVECTOR", "").strip().lower()
+    if explicit_pgvector in {"1", "true", "yes"}:
+        use_pg_index = True
+    elif explicit_pgvector in {"0", "false", "no"}:
+        use_pg_index = False
+    else:
+        use_pg_index = env_mode == "production" or (is_postgres_url and not in_test_mode)
+
     index_repo: SemanticIndexRepository
     if use_pg_index:
         index_repo = PgVectorSemanticRepository(
@@ -201,17 +225,21 @@ def _get_workflow_runtime(
 
     gateway = OfficialLLMStructuredGateway()
     bridge = SemanticKnowledgeBridge(repository=index_repo)
-    state_backend = (
-        "postgres"
-        if (env_mode == "production" or os.getenv("BAYAN_ONBOARDING_STATE_BACKEND") == "postgres")
-        else os.getenv("BAYAN_ONBOARDING_STATE_BACKEND", "memory")
-    )
+    explicit_state = os.getenv("BAYAN_ONBOARDING_STATE_BACKEND", "").strip().lower()
+    if explicit_state:
+        state_backend = explicit_state
+    elif env_mode == "production" or (is_postgres_url and not in_test_mode):
+        state_backend = "postgres"
+    else:
+        state_backend = "memory"
     repo = create_state_repository(backend=state_backend, database_url=settings.database_url)
     service = OnboardingWorkflowService(repository=repo, ai_gateway=gateway, bridge=bridge)
 
     request.app.state.onboarding_ai_gateway = gateway
     request.app.state.onboarding_semantic_bridge = bridge
     request.app.state.onboarding_workflow_service = service
+    request.app.state.onboarding_state_backend = state_backend
+    request.app.state.onboarding_use_pgvector = use_pg_index
     return service, bridge, gateway
 
 
@@ -356,19 +384,42 @@ def _exec(fn: Callable[[], Any]) -> Any:
         ) from exc
 
 
+def _with_tenant_ai(request: Request, fn: Callable[[], Any]) -> Any:
+    """تنفيذ دالة ضمن إعدادات الذكاء الاصطناعي الديناميكية للمؤسسة (/setup / ai_settings)."""
+    from app.services.ai_settings.runtime import use_ai_config
+    from app.services.ai_settings.tenant_service import tenant_runtime_config
+
+    principal = getattr(request.state, "onboarding_principal", None)
+    effective = None
+    if isinstance(principal, Principal) and principal.tenant_id:
+        try:
+            effective = tenant_runtime_config(principal.tenant_id)
+        except Exception:
+            effective = None
+    with use_ai_config(effective):
+        return fn()
+
+
 @router.get("/readiness")
 def system_readiness(request: Request) -> Dict[str, Any]:
     _, _, gateway = _get_workflow_runtime(request)
     settings = get_settings()
-    return {
-        "status": "ready",
-        "env": os.getenv("BAYAN_ENV", "development"),
-        "ai_gateway": gateway.describe_configuration(),
-        "catalog_provider_active": os.getenv("CATALOG_PROVIDER", "legacy"),
-        # المزوّد الموحّد (ADR-008): نفس LLM_PROVIDER يخدم الدردشة والتضمين
-        "embedding_provider": settings.llm_provider,
-        "embedding_model": settings.effective_embedding_model,
-    }
+
+    def _build() -> Dict[str, Any]:
+        ai_cfg = gateway.describe_configuration()
+        return {
+            "status": "ready",
+            "env": os.getenv("BAYAN_ENV", "development"),
+            "state_backend": getattr(request.app.state, "onboarding_state_backend", "memory"),
+            "pgvector_enabled": bool(getattr(request.app.state, "onboarding_use_pgvector", False)),
+            "ai_gateway": ai_cfg,
+            "catalog_provider_active": os.getenv("CATALOG_PROVIDER", "legacy"),
+            # المزوّد الموحّد (ADR-008): نفس LLM_PROVIDER يخدم الدردشة والتضمين
+            "embedding_provider": ai_cfg.get("provider") or settings.llm_provider,
+            "embedding_model": settings.effective_embedding_model,
+        }
+
+    return _with_tenant_ai(request, _build)
 
 
 @router.get("/organizations")
@@ -428,6 +479,28 @@ def _resolve_setup_db_password_for_source(
     except Exception:
         return ""
     return ""
+
+
+def _resolve_source_passwords(
+    request: Request,
+    principal: Principal,
+    service: OnboardingWorkflowService,
+    organization_id: str,
+    provided: Optional[Dict[str, str]] = None,
+) -> Dict[str, str]:
+    """دمج كلمات المرور المرسلة مع كلمة مرور /setup المشفّرة تلقائياً لكل مصدر مطابق."""
+    effective_passwords = dict(provided or {})
+    try:
+        org = service.get_organization(organization_id)
+        for src in org.get("data_sources") or []:
+            sid = str(src.get("id") or "")
+            if sid and not str(effective_passwords.get(sid) or "").strip():
+                resolved = _resolve_setup_db_password_for_source(request, principal, src)
+                if resolved:
+                    effective_passwords[sid] = resolved
+    except Exception:
+        pass
+    return effective_passwords
 
 
 @router.post("/bootstrap-current")
@@ -737,29 +810,24 @@ def start_discovery(
 ) -> Dict[str, Any]:
     service, _, _ = _get_workflow_runtime(request)
     principal = _request_principal(request)
-    effective_passwords = dict(req.passwords or {})
-    try:
-        org = service.get_organization(organization_id)
-        for src in org.get("data_sources") or []:
-            sid = str(src.get("id") or "")
-            if sid and not str(effective_passwords.get(sid) or "").strip():
-                resolved = _resolve_setup_db_password_for_source(request, principal, src)
-                if resolved:
-                    effective_passwords[sid] = resolved
-    except Exception:
-        pass
+    effective_passwords = _resolve_source_passwords(
+        request, principal, service, organization_id, req.passwords
+    )
     return _exec(
-        lambda: (
-            enforce_tenant_header(organization_id, x_bayan_tenant_id),
-            service.run_discovery(
-                organization_id,
-                operator_name=principal.audit_actor,
-                passwords=effective_passwords,
-                source_ids=req.source_ids,
-                generate_ai_proposals=req.generate_ai_proposals,
-                approve_external_ai=req.approve_external_ai,
-            ),
-        )[1]
+        lambda: _with_tenant_ai(
+            request,
+            lambda: (
+                enforce_tenant_header(organization_id, x_bayan_tenant_id),
+                service.run_discovery(
+                    organization_id,
+                    operator_name=principal.audit_actor,
+                    passwords=effective_passwords,
+                    source_ids=req.source_ids,
+                    generate_ai_proposals=req.generate_ai_proposals,
+                    approve_external_ai=req.approve_external_ai,
+                ),
+            )[1],
+        )
     )
 
 
@@ -772,15 +840,18 @@ def analyze_domains(
 ) -> Dict[str, Any]:
     service, _, _ = _get_workflow_runtime(request)
     return _exec(
-        lambda: (
-            enforce_tenant_header(organization_id, x_bayan_tenant_id),
-            service.analyze_domains(
-                organization_id,
-                operator_name=_request_principal(request).audit_actor,
-                use_ai=req.use_ai,
-                approve_external_ai=req.approve_external_ai,
-            ),
-        )[1]
+        lambda: _with_tenant_ai(
+            request,
+            lambda: (
+                enforce_tenant_header(organization_id, x_bayan_tenant_id),
+                service.analyze_domains(
+                    organization_id,
+                    operator_name=_request_principal(request).audit_actor,
+                    use_ai=req.use_ai,
+                    approve_external_ai=req.approve_external_ai,
+                ),
+            )[1],
+        )
     )
 
 
@@ -861,16 +932,19 @@ def generate_concepts(
 ) -> Dict[str, Any]:
     service, _, _ = _get_workflow_runtime(request)
     return _exec(
-        lambda: (
-            enforce_tenant_header(organization_id, x_bayan_tenant_id),
-            service.generate_concepts(
-                organization_id,
-                operator_name=_request_principal(request).audit_actor,
-                regenerate=req.regenerate,
-                use_ai=req.use_ai,
-                approve_external_ai=req.approve_external_ai,
-            ),
-        )[1]
+        lambda: _with_tenant_ai(
+            request,
+            lambda: (
+                enforce_tenant_header(organization_id, x_bayan_tenant_id),
+                service.generate_concepts(
+                    organization_id,
+                    operator_name=_request_principal(request).audit_actor,
+                    regenerate=req.regenerate,
+                    use_ai=req.use_ai,
+                    approve_external_ai=req.approve_external_ai,
+                ),
+            )[1],
+        )
     )
 
 
@@ -947,15 +1021,18 @@ def analyze_relationships(
 ) -> Dict[str, Any]:
     service, _, _ = _get_workflow_runtime(request)
     return _exec(
-        lambda: (
-            enforce_tenant_header(organization_id, x_bayan_tenant_id),
-            service.relationship_service.generate_candidates(
-                organization_id,
-                operator_name=_request_principal(request).audit_actor,
-                use_ai=req.use_ai,
-                approve_external_ai=req.approve_external_ai,
-            ),
-        )[1]
+        lambda: _with_tenant_ai(
+            request,
+            lambda: (
+                enforce_tenant_header(organization_id, x_bayan_tenant_id),
+                service.relationship_service.generate_candidates(
+                    organization_id,
+                    operator_name=_request_principal(request).audit_actor,
+                    use_ai=req.use_ai,
+                    approve_external_ai=req.approve_external_ai,
+                ),
+            )[1],
+        )
     )
 
 
@@ -1131,15 +1208,18 @@ def activation_ai_advice(
 ) -> Dict[str, Any]:
     service, _, gateway = _get_workflow_runtime(request)
     return _exec(
-        lambda: (
-            enforce_tenant_header(organization_id, x_bayan_tenant_id),
-            ai_activation_readiness(
-                service,
-                organization_id,
-                ai_gateway=gateway,
-                approve_external_ai=req.approve_external_ai,
-            ),
-        )[1]
+        lambda: _with_tenant_ai(
+            request,
+            lambda: (
+                enforce_tenant_header(organization_id, x_bayan_tenant_id),
+                ai_activation_readiness(
+                    service,
+                    organization_id,
+                    ai_gateway=gateway,
+                    approve_external_ai=req.approve_external_ai,
+                ),
+            )[1],
+        )
     )
 
 
@@ -1243,14 +1323,18 @@ def monitor_org(
     x_bayan_tenant_id: Optional[str] = Header(default=None, alias="X-Bayan-Tenant-ID"),
 ) -> Dict[str, Any]:
     service, _, _ = _get_workflow_runtime(request)
+    principal = _request_principal(request)
+    effective_passwords = _resolve_source_passwords(
+        request, principal, service, organization_id, req.passwords
+    )
     return _exec(
         lambda: (
             enforce_tenant_header(organization_id, x_bayan_tenant_id),
             monitor_schema(
                 service,
                 organization_id,
-                operator_name=_request_principal(request).audit_actor,
-                passwords=req.passwords,
+                operator_name=principal.audit_actor,
+                passwords=effective_passwords,
                 source_ids=req.source_ids,
             ),
         )[1]
@@ -1265,14 +1349,18 @@ def start_async_monitor_org(
     x_bayan_tenant_id: Optional[str] = Header(default=None, alias="X-Bayan-Tenant-ID"),
 ) -> Dict[str, Any]:
     service, _, _ = _get_workflow_runtime(request)
+    principal = _request_principal(request)
+    effective_passwords = _resolve_source_passwords(
+        request, principal, service, organization_id, req.passwords
+    )
     return _exec(
         lambda: (
             enforce_tenant_header(organization_id, x_bayan_tenant_id),
             start_async_monitoring(
                 service,
                 organization_id,
-                operator_name=_request_principal(request).audit_actor,
-                passwords=req.passwords,
+                operator_name=principal.audit_actor,
+                passwords=effective_passwords,
                 source_ids=req.source_ids,
             ),
         )[1]
@@ -1313,15 +1401,18 @@ def schema_change_ai_proposals(
 ) -> Dict[str, Any]:
     service, _, gateway = _get_workflow_runtime(request)
     return _exec(
-        lambda: (
-            enforce_tenant_header(organization_id, x_bayan_tenant_id),
-            ai_changed_semantics(
-                service,
-                organization_id,
-                ai_gateway=gateway,
-                approve_external_ai=req.approve_external_ai,
-            ),
-        )[1]
+        lambda: _with_tenant_ai(
+            request,
+            lambda: (
+                enforce_tenant_header(organization_id, x_bayan_tenant_id),
+                ai_changed_semantics(
+                    service,
+                    organization_id,
+                    ai_gateway=gateway,
+                    approve_external_ai=req.approve_external_ai,
+                ),
+            )[1],
+        )
     )
 
 
@@ -1360,3 +1451,241 @@ def archive_org(
             service.archive_organization(organization_id, _request_principal(request).audit_actor),
         )[1]
     )
+
+
+@router.post("/organizations/{organization_id}/auto-analyze")
+def auto_analyze_organization(
+    request: Request,
+    organization_id: str,
+    req: AutoAnalyzeReq,
+    x_bayan_tenant_id: Optional[str] = Header(default=None, alias="X-Bayan-Tenant-ID"),
+) -> Dict[str, Any]:
+    """تشغيل خطوات الفحص والاكتشاف والتحليل الذكي بضغطة واحدة (المراحل 0 ← 5)."""
+    service, _, gateway = _get_workflow_runtime(request)
+    principal = _request_principal(request)
+    operator = principal.audit_actor
+
+    def _run() -> Dict[str, Any]:
+        enforce_tenant_header(organization_id, x_bayan_tenant_id)
+        steps: List[Dict[str, Any]] = []
+        warnings: List[str] = []
+
+        org = service.get_organization(organization_id)
+        ai_cfg = gateway.describe_configuration()
+        ai_provider = str(ai_cfg.get("provider") or "mock")
+        ai_model = str(ai_cfg.get("model") or ai_provider)
+        use_ai = bool(req.use_ai and ai_provider != "mock")
+
+        # 1. اعتماد الاستلام تلقائياً إن لم يكن معتمداً
+        if not org.get("intake", {}).get("approved"):
+            org = service.approve_intake(organization_id, operator)
+            steps.append({"step": "intake", "status": "done", "message": "تم اعتماد ملف المؤسسة."})
+
+        # 2. استرجاع كلمات المرور المشفّرة من /setup واختبار المصادر غير المتصلة
+        effective_passwords = _resolve_source_passwords(
+            request, principal, service, organization_id, req.passwords
+        )
+        sources = list(org.get("data_sources") or [])
+        target_ids = set(req.source_ids or [str(s.get("id") or "") for s in sources])
+        tested_count = 0
+        for src in sources:
+            sid = str(src.get("id") or "")
+            if not sid or sid not in target_ids:
+                continue
+            if src.get("status") != "connected":
+                res = service.test_data_source(
+                    organization_id,
+                    sid,
+                    password=effective_passwords.get(sid, ""),
+                    operator_name=operator,
+                )
+                org = res["organization"]
+                tested_count += 1
+        steps.append(
+            {
+                "step": "connection",
+                "status": "done",
+                "message": (
+                    f"تم التحقق من اتصال {tested_count} مصدر بيانات."
+                    if tested_count
+                    else "مصادر البيانات متصلة وجاهزة."
+                ),
+            }
+        )
+
+        # 3. الاكتشاف الفيزيائي الحتمي
+        selected_source_ids = [
+            str(s.get("id") or "")
+            for s in (org.get("data_sources") or [])
+            if str(s.get("id") or "") in target_ids and s.get("status") == "connected"
+        ]
+        try:
+            org = service.run_discovery(
+                organization_id,
+                operator_name=operator,
+                passwords=effective_passwords,
+                source_ids=selected_source_ids or None,
+                generate_ai_proposals=use_ai,
+                approve_external_ai=use_ai,
+            )
+        except AIServiceError as exc:
+            warnings.append(
+                f"تعذر الإثراء الذكي أثناء الاكتشاف ({exc.message})؛ "
+                "تم إكمال الاكتشاف الحتمي."
+            )
+            org = service.run_discovery(
+                organization_id,
+                operator_name=operator,
+                passwords=effective_passwords,
+                source_ids=selected_source_ids or None,
+                generate_ai_proposals=False,
+                approve_external_ai=False,
+            )
+            use_ai = False
+        steps.append(
+            {
+                "step": "discovery",
+                "status": "done",
+                "message": f"تم اكتشاف {len(org.get('physical_catalog') or [])} جدول/مشهد.",
+            }
+        )
+
+        # 4. النطاقات
+        if not (org.get("domains") or []):
+            try:
+                org = service.analyze_domains(
+                    organization_id,
+                    operator_name=operator,
+                    use_ai=use_ai,
+                    approve_external_ai=use_ai,
+                )
+            except AIServiceError as exc:
+                warnings.append(f"استُخدم التصنيف الحتمي للنطاقات ({exc.message}).")
+                org = service.analyze_domains(
+                    organization_id,
+                    operator_name=operator,
+                    use_ai=False,
+                    approve_external_ai=False,
+                )
+        steps.append(
+            {
+                "step": "domains",
+                "status": "done",
+                "message": f"تم تجهيز {len(org.get('domains') or [])} نطاقاً دلالياً.",
+            }
+        )
+
+        # 5. المفاهيم
+        if not (org.get("concepts") or []):
+            try:
+                org = service.generate_concepts(
+                    organization_id,
+                    operator_name=operator,
+                    regenerate=False,
+                    use_ai=use_ai,
+                    approve_external_ai=use_ai,
+                )
+            except AIServiceError as exc:
+                warnings.append(f"استُخدم التوصيف الحتمي للمفاهيم ({exc.message}).")
+                org = service.generate_concepts(
+                    organization_id,
+                    operator_name=operator,
+                    regenerate=False,
+                    use_ai=False,
+                    approve_external_ai=False,
+                )
+        steps.append(
+            {
+                "step": "concepts",
+                "status": "done",
+                "message": f"تم توليد {len(org.get('concepts') or [])} مفهوماً عربياً.",
+            }
+        )
+
+        # 6. العلاقات
+        try:
+            service.relationship_service.generate_candidates(
+                organization_id,
+                operator_name=operator,
+                use_ai=use_ai,
+                approve_external_ai=use_ai,
+            )
+        except AIServiceError as exc:
+            warnings.append(f"استُخدم تحليل العلاقات الحتمي ({exc.message}).")
+            service.relationship_service.generate_candidates(
+                organization_id,
+                operator_name=operator,
+                use_ai=False,
+                approve_external_ai=False,
+            )
+        org = service.get_organization(organization_id)
+        steps.append(
+            {
+                "step": "relationships",
+                "status": "done",
+                "message": f"تم استخراج {len(org.get('relationships') or [])} علاقة بين الجداول.",
+            }
+        )
+
+        readiness = get_activation_readiness(service, organization_id)
+        return {
+            "organization": org,
+            "readiness": readiness,
+            "steps": steps,
+            "ai_used": use_ai,
+            "ai_provider": ai_provider,
+            "ai_model": ai_model,
+            "warnings": warnings,
+        }
+
+    return _exec(lambda: _with_tenant_ai(request, _run))
+
+
+@router.post("/organizations/{organization_id}/auto-activate")
+def auto_activate_organization(
+    request: Request,
+    organization_id: str,
+    req: AutoActivateReq,
+    x_bayan_tenant_id: Optional[str] = Header(default=None, alias="X-Bayan-Tenant-ID"),
+) -> Dict[str, Any]:
+    """اعتماد النطاقات والمفاهيم والعلاقات دفعة واحدة وتفعيل الكتالوج وفهرس pgvector."""
+    service, bridge, _ = _get_workflow_runtime(request)
+    principal = _request_principal(request)
+    operator = principal.audit_actor
+
+    def _run() -> Dict[str, Any]:
+        enforce_tenant_header(organization_id, x_bayan_tenant_id)
+        org = service.get_organization(organization_id)
+
+        if org.get("domains"):
+            org = service.bulk_approve_stage(
+                organization_id, stage="domains", operator_name=operator
+            )
+        if org.get("concepts"):
+            org = service.bulk_approve_stage(
+                organization_id, stage="concepts", operator_name=operator
+            )
+        if org.get("relationships"):
+            org = service.bulk_approve_stage(
+                organization_id, stage="relationships", operator_name=operator
+            )
+
+        org = activate_organization(
+            service,
+            organization_id,
+            operator_name=operator,
+            handover_note=req.handover_note,
+            bridge=bridge,
+        )
+        tenant_id = str(org.get("tenant_id") or org["id"])
+        entries = bridge.get_official_catalog(tenant_id=tenant_id)
+        readiness = get_activation_readiness(service, organization_id)
+        return {
+            "organization": org,
+            "readiness": readiness,
+            "catalog_count": len(entries),
+            "pgvector_enabled": bool(getattr(request.app.state, "onboarding_use_pgvector", False)),
+            "state_backend": getattr(request.app.state, "onboarding_state_backend", "memory"),
+        }
+
+    return _exec(_run)

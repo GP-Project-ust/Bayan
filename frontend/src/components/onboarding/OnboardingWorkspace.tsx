@@ -70,6 +70,10 @@ export function OnboardingWorkspace() {
   const [orgs, setOrgs] = useState<OrganizationSummary[]>([]);
   const [selectedOrg, setSelectedOrg] = useState<OrganizationDetail | null>(null);
   const [activeStage, setActiveStage] = useState<string>("intake");
+  const [viewMode, setViewMode] = useState<"simple" | "advanced">("simple");
+  const [sysReadiness, setSysReadiness] = useState<SystemReadinessResponse | null>(null);
+  const [autoSteps, setAutoSteps] = useState<Array<{ step: string; status: string; message: string }>>([]);
+  const [autoWarnings, setAutoWarnings] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
@@ -86,7 +90,7 @@ export function OnboardingWorkspace() {
   const [ephemeralPasswords, setEphemeralPasswords] = useState<Record<string, string>>({});
 
   // حقول المرحلة 2 والذكاء الاصطناعي الاختياري
-  const [approveExternalAI, setApproveExternalAI] = useState(false);
+  const [approveExternalAI, setApproveExternalAI] = useState(true);
   const [discoverySourceIds, setDiscoverySourceIds] = useState<string[]>([]);
   const [monitorSourceIds, setMonitorSourceIds] = useState<string[]>([]);
 
@@ -144,8 +148,52 @@ export function OnboardingWorkspace() {
   }, []);
 
   useEffect(() => {
-    void refreshList();
-  }, [refreshList]);
+    let active = true;
+    void (async () => {
+      try {
+        const sr = await onboardingApi.getSystemReadiness();
+        if (active) setSysReadiness(sr);
+      } catch {
+        // غير حرج
+      }
+      try {
+        let list = await onboardingApi.listOrganizations(false);
+        if (list.length === 0) {
+          try {
+            const boot = await onboardingApi.bootstrapCurrent();
+            list = await onboardingApi.listOrganizations(false);
+            if (active && boot.organization) {
+              setOrgs(list);
+              setSelectedOrg(boot.organization);
+              setActiveStage(boot.organization.current_phase || "connection");
+              const readyData = await onboardingApi.getActivationReadiness(boot.organization.id);
+              if (active) setReadiness(readyData);
+              if (boot.organization.status === "active") {
+                const cat = await onboardingApi.getOfficialCatalog(boot.organization.id);
+                if (active) setCatalogEntries(cat);
+              }
+              return;
+            }
+          } catch {
+            // قد يكون المستخدم مدير منصة وليس مسؤول مؤسسة
+          }
+        }
+        if (active) {
+          setOrgs(list);
+          if (list.length > 0) {
+            await loadOrganization(list[0].id);
+          }
+        }
+      } catch (err) {
+        if (active) {
+          setErrorMsg(err instanceof OnboardingApiError ? err.message : "تعذر الاتصال بخادم التهيئة.");
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [loadOrganization]);
 
   useEffect(() => {
     if (!selectedOrg) {
@@ -214,19 +262,58 @@ export function OnboardingWorkspace() {
       <div className="space-y-6 p-6 text-[#0F172A]" dir="rtl">
         <header className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <h1 className="text-xl font-bold text-[#0A2342]">مصادر المؤسسة ومشاهدها</h1>
+            <h1 className="text-xl font-bold text-[#0A2342]">التهيئة الذكية وفهرسة قاعدة البيانات</h1>
             <p className="mt-1 text-sm text-slate-600">
-              إدارة المراحل 0–8: الاستلام، الاستبطان الحتمي، النطاقات، المفاهيم، العلاقات، الفهرسة الدلالية في
-              pgvector و Catalog v2
+              اكتشاف الجداول وتوليد المفاهيم العربية وبناء فهرس pgvector لتمكين وكيل SQL من الإجابة بدقة
             </p>
+            {sysReadiness && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-slate-700">
+                  النموذج الفعّال: <strong className="text-[#0A2342]" dir="ltr">{sysReadiness.ai_gateway.model}</strong> ({sysReadiness.ai_gateway.provider})
+                </span>
+                <span
+                  className={`rounded-full border px-2.5 py-0.5 font-semibold ${
+                    sysReadiness.pgvector_enabled
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                      : "border-amber-300 bg-amber-50 text-amber-800"
+                  }`}
+                >
+                  {sysReadiness.pgvector_enabled ? "حفظ دائم: PostgreSQL + pgvector" : "وضع التطوير: ذاكرة مؤقتة"}
+                </span>
+              </div>
+            )}
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setViewMode("simple")}
+                className={`rounded-md px-3 py-1 font-semibold transition ${
+                  viewMode === "simple"
+                    ? "bg-[#007681] text-white shadow-sm"
+                    : "text-slate-700 hover:text-[#0A2342]"
+                }`}
+              >
+                الوضع السريع (3 خطوات)
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("advanced")}
+                className={`rounded-md px-3 py-1 font-semibold transition ${
+                  viewMode === "advanced"
+                    ? "bg-[#0A2342] text-white shadow-sm"
+                    : "text-slate-700 hover:text-[#0A2342]"
+                }`}
+              >
+                الوضع المتقدم (0–8)
+              </button>
+            </div>
             <Link
-              href="/settings"
+              href="/admin"
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-[#0A2342] shadow-sm hover:bg-slate-50"
             >
               <ArrowRight className="h-3.5 w-3.5" />
-              <span>رجوع إلى الإعدادات</span>
+              <span>رجوع إلى لوحة التحكم</span>
             </Link>
             <Link
               href="/settings/audit"
@@ -261,6 +348,204 @@ export function OnboardingWorkspace() {
           </div>
         )}
 
+        {viewMode === "simple" && selectedOrg ? (
+          <div className="space-y-5">
+            {/* الخطوة 1: الفحص والاكتشاف والتحليل الذكي بضغطة واحدة */}
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-sm space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="inline-flex items-center gap-2 text-xs font-bold text-[#007681]">
+                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#007681] text-white">1</span>
+                    <span>الخطوة الأولى — الفحص والاكتشاف التلقائي</span>
+                  </div>
+                  <h2 className="text-base font-bold text-[#0A2342]">
+                    {selectedOrg.name} ({selectedOrg.data_sources.length} مصدر بيانات)
+                  </h2>
+                  <p className="text-xs text-slate-600">
+                    بضغطة واحدة يتم التحقق من اتصال قاعدة البيانات، استخراج الجداول والأعمدة، وتوليد النطاقات والمفاهيم والعلاقات تلقائياً.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy || selectedOrg.data_sources.length === 0}
+                  onClick={() =>
+                    void runAction("اكتمل الفحص والاكتشاف والتحليل بنجاح.", async () => {
+                      setAutoWarnings([]);
+                      const res = await onboardingApi.autoAnalyze(selectedOrg.id, {
+                        operator_name: operatorName,
+                        use_ai: true,
+                      });
+                      setAutoSteps(res.steps || []);
+                      setAutoWarnings(res.warnings || []);
+                      setReadiness(res.readiness);
+                      return res.organization;
+                    })
+                  }
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#007681] px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-[#00636D] disabled:opacity-40"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  <span>{busy ? "جارٍ التحليل والاكتشاف..." : "تشغيل الفحص والاكتشاف الذكي"}</span>
+                </button>
+              </div>
+
+              {selectedOrg.data_sources.length === 0 && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+                  لم يتم ربط قاعدة بيانات بعد. أضف قاعدة البيانات من <Link href="/admin" className="underline font-bold">لوحة التحكم</Link> أو من الوضع المتقدم.
+                </div>
+              )}
+
+              {autoSteps.length > 0 && (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5 pt-1">
+                  {autoSteps.map((s) => (
+                    <div key={s.step} className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 text-xs text-emerald-900">
+                      <div className="flex items-center gap-1.5 font-bold">
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" />
+                        <span>{s.message}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {autoWarnings.length > 0 && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
+                  {autoWarnings.map((w, idx) => (
+                    <div key={idx}>• {w}</div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* الخطوة 2: مراجعة الملخص */}
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-sm space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-2 text-xs font-bold text-[#007681]">
+                  <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#007681] text-white">2</span>
+                  <span>الخطوة الثانية — مراجعة نتائج الاكتشاف</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("advanced")}
+                  className="text-xs font-semibold text-[#007681] hover:underline"
+                >
+                  تعديل النطاقات أو المفاهيم تفصيلياً في الوضع المتقدم ←
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5 text-center">
+                  <div className="text-2xl font-bold text-[#0A2342] num">{selectedOrg.physical_catalog.length}</div>
+                  <div className="mt-0.5 text-xs text-slate-600">جدول ومشهد مكتشف</div>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5 text-center">
+                  <div className="text-2xl font-bold text-[#0A2342] num">{selectedOrg.domains.length}</div>
+                  <div className="mt-0.5 text-xs text-slate-600">نطاق دلالي</div>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5 text-center">
+                  <div className="text-2xl font-bold text-[#0A2342] num">{selectedOrg.concepts.length}</div>
+                  <div className="mt-0.5 text-xs text-slate-600">مفهوم عربي</div>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5 text-center">
+                  <div className="text-2xl font-bold text-[#0A2342] num">{selectedOrg.relationships.length}</div>
+                  <div className="mt-0.5 text-xs text-slate-600">علاقة بين الجداول</div>
+                </div>
+              </div>
+
+              {selectedOrg.domains.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {selectedOrg.domains.map((dom) => (
+                    <span key={dom.id} className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs text-[#0A2342]">
+                      <strong>{dom.name_ar}</strong>
+                      <span className="text-slate-500">({dom.table_count})</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* الخطوة 3: الاعتماد وتفعيل الفهرس الدائم */}
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-sm space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="inline-flex items-center gap-2 text-xs font-bold text-emerald-700">
+                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-700 text-white">3</span>
+                    <span>الخطوة الثالثة — الاعتماد وتفعيل وكيل SQL</span>
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    يعتمد جميع النطاقات والمفاهيم والعلاقات، يبني الفهرس الدلالي في pgvector، ويجهّز وكيل SQL للاستعلام المباشر.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy || selectedOrg.physical_catalog.length === 0}
+                  onClick={() =>
+                    void runAction("تم اعتماد الكتالوج وتفعيل وكيل SQL وفهرس pgvector بنجاح.", async () => {
+                      const res = await onboardingApi.autoActivate(selectedOrg.id, {
+                        operator_name: operatorName,
+                        handover_note: handoverNote,
+                      });
+                      setReadiness(res.readiness);
+                      return res.organization;
+                    })
+                  }
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-40"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  <span>{selectedOrg.status === "active" ? "إعادة الفهرسة والتفعيل" : "اعتماد الكل وتفعيل وكيل SQL"}</span>
+                </button>
+              </div>
+
+              {selectedOrg.status === "active" && (
+                <div className="space-y-3 rounded-xl border border-emerald-300 bg-emerald-50/70 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-bold text-emerald-900">
+                      <CheckCircle2 className="h-5 w-5 text-emerald-700" />
+                      <span>النظام مفعّل وجاهز — {catalogEntries.length} جدول/مشهد مفهرس لوكيل SQL</span>
+                    </div>
+                    <Link
+                      href="/"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0A2342] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#133562]"
+                    >
+                      <span>جرّب السؤال الآن في المحادثة</span>
+                    </Link>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <input
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="اختبر البحث الدلالي بالعربية (مثال: الطلاب والرسوم)"
+                      className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#0F172A] focus:border-[#007681] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const hits = await onboardingApi.semanticSearch(selectedOrg.id, searchQuery);
+                          setSearchHits(hits);
+                        } catch (err) {
+                          setErrorMsg(err instanceof Error ? err.message : "فشل البحث الدلالي");
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#007681] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#00636D]"
+                    >
+                      <Search className="h-3.5 w-3.5" />
+                      <span>اختبار الفهرس</span>
+                    </button>
+                  </div>
+                  {searchHits.map((hit) => (
+                    <div key={hit.entry_id} className="flex items-center justify-between rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs">
+                      <span>
+                        <strong className="text-[#00636D]">{hit.label_ar}</strong> ({hit.schema_qualified_name})
+                      </span>
+                      <span className="num text-slate-600">تشابه: {hit.score.toFixed(3)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* قائمة المؤسسات وإنشاء ملف استلام جديد */}
           <div className="space-y-4 lg:col-span-4">
@@ -460,14 +745,14 @@ export function OnboardingWorkspace() {
                             </div>
                             <div className="text-slate-600">
                               <Lock className="inline h-3 w-3 ml-1" />
-                              قراءة فقط — كلمة المرور عابرة ولا تُحفظ في القاعدة
+                              قراءة فقط — تُستخدم كلمة المرور المشفّرة من الإعداد الأولي تلقائياً (اترك الحقل فارغاً إلا إذا أردت تجاوزها)
                             </div>
                           </div>
                           <div className="flex items-center gap-2">
                             {src.engine !== "sqlite" && (
                               <input
                                 type="password"
-                                placeholder="كلمة مرور القراءة"
+                                placeholder="اختياري (تُجلب من /setup)"
                                 value={ephemeralPasswords[src.id] ?? ""}
                                 onChange={(e) =>
                                   setEphemeralPasswords((prev) => ({ ...prev, [src.id]: e.target.value }))
@@ -1285,6 +1570,7 @@ export function OnboardingWorkspace() {
             )}
           </div>
         </div>
+        )}
       </div>
     </AppShell>
   );
