@@ -3212,9 +3212,12 @@ def test_live_university_reader_discovery_reindex_and_masking(
     with psycopg.connect(reader) as conn:
         expected = conn.execute("SELECT count(*) FROM public.v_student_profile").fetchone()[0]
     assert expected > 400
-    # Maintenance and business-data access require distinct identities.
+    # Technical platform_admin service accounts still cannot query business data.
     with pytest.raises(PermissionError) as denied:
-        QueryGateway(actor.principal, service.restricted_grants())
+        QueryGateway(
+            _resource_principal("platform_admin", tenant=actor.tenant_id),
+            service.restricted_grants(),
+        )
     assert denied.value.code == "permission_denied"
     _, query_ctx, _ = _manager(
         auth_repo, tenant=actor.tenant_id, role="analyst", views=("v_student_profile",),
