@@ -251,7 +251,7 @@ def run():
         dialog.get_by_label("كلمة المرور").fill(password)
         dialog.get_by_label("دور الموظف").select_option("admin")
         dialog.get_by_role("button", name="حفظ العضوية").click()
-        expect(page.get_by_role("row").filter(has_text="admin@bayan.test")).to_contain_text("مسؤول المؤسسة")
+        expect(page.get_by_role("row").filter(has_text="admin@bayan.test")).to_contain_text("مسؤول تقنية المعلومات")
         admin = browser.new_page()
         admin.goto(ORIGIN + "/settings/members")
         admin.wait_for_url("**/login?**")

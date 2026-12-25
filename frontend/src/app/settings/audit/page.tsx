@@ -1,12 +1,5 @@
-"use client";
+import type { Metadata } from "next";
+import { AdminFrame } from "@/components/institution/AdminFrame";
 
-import { useEffect } from "react";
-import { useRouter } from "next/navigation";
-
-export default function SettingsAuditRedirectPage() {
-  const router = useRouter();
-  useEffect(() => {
-    router.replace("/admin?tab=audit");
-  }, [router]);
-  return null;
-}
+export const metadata: Metadata = { title: "سجل التدقيق | بيان" };
+export default function AuditPage() { return <AdminFrame section="audit"/>; }

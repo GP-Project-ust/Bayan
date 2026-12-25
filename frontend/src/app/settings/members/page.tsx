@@ -1,12 +1,5 @@
-"use client";
+import type { Metadata } from "next";
+import { AdminFrame } from "@/components/institution/AdminFrame";
 
-import { useEffect } from "react";
-import { useRouter } from "next/navigation";
-
-export default function SettingsMembersRedirectPage() {
-  const router = useRouter();
-  useEffect(() => {
-    router.replace("/admin?tab=users");
-  }, [router]);
-  return null;
-}
+export const metadata: Metadata = { title: "إدارة الموظفين | بيان" };
+export default function MembersPage() { return <AdminFrame section="members"/>; }
