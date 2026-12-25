@@ -44,6 +44,8 @@ export interface SetupDatabaseTestResult {
 export interface SetupAIPayload {
   llm_provider: "ollama" | "openai" | "gemini" | "mock";
   llm_model?: string;
+  embedding_model?: string;
+  embedding_dimensions?: number;
   api_key?: string;
   openai_base_url?: string;
   ollama_base_url?: string;

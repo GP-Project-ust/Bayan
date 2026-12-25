@@ -169,21 +169,35 @@ export default function SetupPage() {
     }
   };
 
+  const buildAIPayload = () => {
+    const provider: "ollama" | "openai" | "gemini" =
+      aiMode === "openrouter" ? "openai" : aiMode;
+    const embeddingDefaults: Record<AiMode, { model: string; dims: number }> = {
+      openrouter: { model: "openai/text-embedding-3-small", dims: 1536 },
+      openai: { model: "text-embedding-3-small", dims: 1536 },
+      gemini: { model: "gemini-embedding-001", dims: 1024 },
+      ollama: { model: "bge-m3", dims: 1024 },
+    };
+    const emb = embeddingDefaults[aiMode];
+    return {
+      llm_provider: provider,
+      llm_model: aiModel.trim() || undefined,
+      embedding_model: emb.model,
+      embedding_dimensions: emb.dims,
+      api_key: aiMode !== "ollama" && aiApiKey.trim() ? aiApiKey.trim() : undefined,
+      openai_base_url:
+        aiMode === "openrouter" || aiMode === "openai" ? aiBaseUrl.trim() : undefined,
+      ollama_base_url: aiMode === "ollama" ? ollamaUrl.trim() : undefined,
+    };
+  };
+
   const handleSaveAI = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
     setInfo("");
     setBusy(true);
     try {
-      const provider = aiMode === "openrouter" ? "openai" : aiMode;
-      const res = await saveSetupAI({
-        llm_provider: provider,
-        llm_model: aiModel.trim() || undefined,
-        api_key: aiMode !== "ollama" && aiApiKey.trim() ? aiApiKey.trim() : undefined,
-        openai_base_url:
-          aiMode === "openrouter" || aiMode === "openai" ? aiBaseUrl.trim() : undefined,
-        ollama_base_url: aiMode === "ollama" ? ollamaUrl.trim() : undefined,
-      });
+      const res = await saveSetupAI(buildAIPayload());
       setStatus(res.setup);
       setStep(4);
     } catch (err) {
@@ -198,15 +212,7 @@ export default function SetupPage() {
     setInfo("");
     setBusy(true);
     try {
-      const provider = aiMode === "openrouter" ? "openai" : aiMode;
-      await saveSetupAI({
-        llm_provider: provider,
-        llm_model: aiModel.trim() || undefined,
-        api_key: aiMode !== "ollama" && aiApiKey.trim() ? aiApiKey.trim() : undefined,
-        openai_base_url:
-          aiMode === "openrouter" || aiMode === "openai" ? aiBaseUrl.trim() : undefined,
-        ollama_base_url: aiMode === "ollama" ? ollamaUrl.trim() : undefined,
-      });
+      await saveSetupAI(buildAIPayload());
       const testRes = await testSetupAI();
       const checks = testRes.checks ?? [];
       const failed = checks.filter((c) => !c.ok);

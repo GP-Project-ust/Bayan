@@ -169,7 +169,9 @@ export function AgentInstructionsTab({ className = "" }: { className?: string })
   const [savingAgent, setSavingAgent] = useState<string | null>(null);
   const mounted = useRef(true);
   const activeLoad = useRef<AbortController | null>(null);
-  const canManage = Boolean(getStoredUser()?.roles.includes("platform_admin"));
+  const canManage = Boolean(
+    getStoredUser()?.roles.some((r) => r === "platform_admin" || r === "admin" || r === "owner")
+  );
 
   const load = useCallback(async (): Promise<boolean> => {
     activeLoad.current?.abort();
