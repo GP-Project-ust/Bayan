@@ -44,8 +44,8 @@ class PostgresConnectionSettings:
     schemas: tuple[str, ...] = ("public",)
     ssl_mode: str = "prefer"
     ca_file: str | None = None
-    connect_timeout_seconds: int = 4
-    statement_timeout_ms: int = 10_000
+    connect_timeout_seconds: int = 15
+    statement_timeout_ms: int = 45_000
     max_objects: int = 1000
     max_columns_per_object: int = 500
     source_id: str = "SRC-POSTGRES"
@@ -82,8 +82,8 @@ class PostgresConnectionSettings:
         database = (cfg.odoo_db_name or cls._dsn_database(dsn) or "university").strip()
         ssl_mode = (env.get("ODOO_DB_SSLMODE") or "prefer").strip().lower()
         ca_file = (env.get("BAYAN_DB_CA_FILE") or "").strip() or None
-        connect_timeout = max(1, int(float(env.get("BAYAN_DB_CONNECT_TIMEOUT", "4"))))
-        timeout_ms = max(1000, int(float(env.get("BAYAN_METADATA_TIMEOUT", "10")) * 1000))
+        connect_timeout = max(1, int(float(env.get("BAYAN_DB_CONNECT_TIMEOUT", "15"))))
+        timeout_ms = max(1000, int(float(env.get("BAYAN_METADATA_TIMEOUT", "45")) * 1000))
         resolved_schemas = parse_schema_selector(
             schemas
             if schemas is not None
@@ -129,8 +129,8 @@ class PostgresConnectionSettings:
         password = env.get("ODOO_DB_PASSWORD") or ""
         ssl_mode = (env.get("ODOO_DB_SSLMODE") or "prefer").strip().lower()
         ca_file = (env.get("BAYAN_DB_CA_FILE") or "").strip() or None
-        connect_timeout = max(1, int(float(env.get("BAYAN_DB_CONNECT_TIMEOUT", "4"))))
-        metadata_timeout_ms = max(1000, int(float(env.get("BAYAN_METADATA_TIMEOUT", "10")) * 1000))
+        connect_timeout = max(1, int(float(env.get("BAYAN_DB_CONNECT_TIMEOUT", "15"))))
+        metadata_timeout_ms = max(1000, int(float(env.get("BAYAN_METADATA_TIMEOUT", "45")) * 1000))
         resolved_schemas = parse_schema_selector(
             schemas
             if schemas is not None
