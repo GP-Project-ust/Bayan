@@ -380,4 +380,61 @@ export const onboardingApi = {
       tenantId: orgId,
       body: payload,
     }),
+
+  startSmartIndex: (
+    orgId: string,
+    payload: {
+      passwords?: Record<string, string>;
+      use_ai?: boolean;
+      active_tables_only?: boolean;
+      purge_retired?: boolean;
+      handover_note?: string;
+    } = {}
+  ) =>
+    onboardingRequest<{
+      organization_id: string;
+      job_id: string | null;
+      status: "idle" | "running" | "completed" | "failed";
+      progress_pct: number;
+      step_label: string;
+      cards_indexed: number;
+      retired_cleaned: number;
+      total_discovered: number;
+      warnings: string[];
+      error: string | null;
+      updated_at: string | null;
+    }>(`/organizations/${orgId}/smart-index`, {
+      method: "POST",
+      tenantId: orgId,
+      body: payload,
+    }),
+
+  getSmartIndexStatus: (orgId: string) =>
+    onboardingRequest<{
+      organization_id: string;
+      job_id: string | null;
+      status: "idle" | "running" | "completed" | "failed";
+      progress_pct: number;
+      step_label: string;
+      cards_indexed: number;
+      retired_cleaned: number;
+      total_discovered: number;
+      warnings: string[];
+      error: string | null;
+      updated_at: string | null;
+      cards: {
+        technical_name: string;
+        label_ar: string;
+        entry_type: string;
+        columns_count: number;
+        relationships_count: number;
+        sample_values_count: number;
+        approximate_row_count?: number | null;
+      }[];
+      pgvector_enabled: boolean;
+      state_backend: string;
+      organization_status: string | null;
+    }>(`/organizations/${orgId}/smart-index/status`, {
+      tenantId: orgId,
+    }),
 };

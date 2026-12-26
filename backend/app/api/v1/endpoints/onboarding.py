@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import os
+import threading as _smart_threading
+import uuid as _smart_uuid
 from dataclasses import asdict
+from datetime import datetime as _smart_dt
+from datetime import timezone as _smart_tz
 from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request
@@ -1679,6 +1683,10 @@ def auto_activate_organization(
             operator_name=operator,
             handover_note=req.handover_note,
             bridge=bridge,
+            table_card_mode=True,
+            active_tables_only=True,
+            purge_retired=True,
+            allow_republish=True,
         )
         tenant_id = str(org.get("tenant_id") or org["id"])
         from app.services.auth.security.gateway import invalidate_setup_schema_cache
@@ -1695,3 +1703,429 @@ def auto_activate_organization(
         }
 
     return _exec(lambda: _with_tenant_ai(request, _run))
+
+
+# ---------------------------------------------------------------------------
+# الجيل الجديد: الفهرسة الذكية ببطاقات الجداول المدمجة (خلفية غير متزامنة)
+# ---------------------------------------------------------------------------
+
+_SMART_JOBS_LOCK = _smart_threading.RLock()
+_SMART_JOBS: Dict[str, Dict[str, Any]] = {}
+
+
+def _now_iso() -> str:
+    return _smart_dt.now(_smart_tz.utc).isoformat()
+
+
+def _set_smart_job(org_id: str, **updates: Any) -> Dict[str, Any]:
+    with _SMART_JOBS_LOCK:
+        cur = dict(_SMART_JOBS.get(org_id) or {})
+        cur.update(updates)
+        cur["organization_id"] = org_id
+        cur["updated_at"] = _now_iso()
+        _SMART_JOBS[org_id] = cur
+        return dict(cur)
+
+
+def _get_smart_job(org_id: str) -> Dict[str, Any]:
+    with _SMART_JOBS_LOCK:
+        job = _SMART_JOBS.get(org_id)
+        return dict(job) if job else {
+            "organization_id": org_id,
+            "job_id": None,
+            "status": "idle",
+            "progress_pct": 0,
+            "step_label": "",
+            "cards_indexed": 0,
+            "retired_cleaned": 0,
+            "total_discovered": 0,
+            "warnings": [],
+            "error": None,
+            "updated_at": None,
+        }
+
+
+def _collect_table_cards(bridge: Any, tenant_id: str) -> List[Dict[str, Any]]:
+    """استخراج قائمة بطاقات الجداول المفهرسة حالياً لعرضها في الواجهة."""
+    cards: List[Dict[str, Any]] = []
+    try:
+        repo = bridge.repository
+        entries: List[Any] = []
+        if hasattr(repo, "list_entries"):
+            entries = repo.list_entries(tenant_id=tenant_id)
+        elif hasattr(repo, "snapshot_all"):
+            entries = [
+                rec.entry
+                for rec in repo.snapshot_all()
+                if getattr(rec.entry, "tenant_id", None) == tenant_id
+            ]
+        if not entries and hasattr(repo, "_connect"):
+            with repo._connect() as conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT technical_name, label_ar, entry_type, metadata_payload
+                    FROM onboarding_semantic_entries
+                    WHERE tenant_id = %s
+                      AND indexing_state = 'indexed'
+                      AND entry_type IN ('table', 'view')
+                    ORDER BY entry_type DESC, technical_name ASC
+                    LIMIT 250
+                    """,
+                    (tenant_id,),
+                )
+                for tname, label_ar, etype, payload in cur.fetchall():
+                    meta = payload if isinstance(payload, dict) else {}
+                    cols = meta.get("columns") or []
+                    rels = meta.get("relationships") or []
+                    samples = sum(
+                        len(c.get("categorical_values") or [])
+                        for c in cols
+                        if isinstance(c, dict)
+                    )
+                    cards.append({
+                        "technical_name": str(tname or ""),
+                        "label_ar": str(label_ar or tname or ""),
+                        "entry_type": str(etype or "table"),
+                        "columns_count": len(cols),
+                        "relationships_count": len(rels),
+                        "sample_values_count": samples,
+                        "approximate_row_count": meta.get("approximate_row_count"),
+                    })
+                return cards
+        for entry in entries:
+            if getattr(entry, "indexing_state", "") != "indexed":
+                continue
+            if getattr(entry, "entry_type", "") not in ("table", "view"):
+                continue
+            meta = getattr(entry, "metadata_payload", None) or {}
+            cols = meta.get("columns") or []
+            rels = meta.get("relationships") or []
+            samples = sum(
+                len(c.get("categorical_values") or [])
+                for c in cols
+                if isinstance(c, dict)
+            )
+            cards.append({
+                "technical_name": str(getattr(entry, "technical_name", "") or ""),
+                "label_ar": str(getattr(entry, "label_ar", "") or ""),
+                "entry_type": str(getattr(entry, "entry_type", "table") or "table"),
+                "columns_count": len(cols),
+                "relationships_count": len(rels),
+                "sample_values_count": samples,
+                "approximate_row_count": meta.get("approximate_row_count"),
+            })
+    except Exception:  # noqa: BLE001
+        return []
+    return cards
+
+
+class SmartIndexReq(BaseModel):
+    passwords: Dict[str, str] = Field(default_factory=dict)
+    source_ids: Optional[List[str]] = None
+    use_ai: bool = True
+    active_tables_only: bool = True
+    purge_retired: bool = True
+    handover_note: str = "فهرسة ذكية ببطاقات الجداول المدمجة"
+
+
+def _run_smart_index_pipeline(
+    *,
+    service: Any,
+    bridge: Any,
+    organization_id: str,
+    operator: str,
+    passwords: Dict[str, str],
+    source_ids: Optional[List[str]] = None,
+    use_ai: bool = True,
+    active_tables_only: bool = True,
+    purge_retired: bool = True,
+    handover_note: str = "فهرسة ذكية ببطاقات الجداول المدمجة",
+    ai_cfg: Any = None,
+) -> Dict[str, Any]:
+    """تشغيل دورة الفهرسة الذكية الموحّدة ببطاقات الجداول المدمجة وتنظيف السجلات القديمة."""
+    warnings: List[str] = []
+
+    def _execute() -> Dict[str, Any]:
+        _set_smart_job(
+            organization_id,
+            status="running",
+            progress_pct=15,
+            step_label="فحص اتصال قاعدة البيانات...",
+            warnings=[],
+            error=None,
+        )
+        org = service.get_organization(organization_id)
+        all_sources = list(org.get("data_sources") or [])
+        if source_ids:
+            selected = set(source_ids)
+            sources = [s for s in all_sources if s.get("id") in selected]
+        else:
+            sources = all_sources
+        if not sources:
+            raise ValueError("لا توجد قاعدة بيانات مرتبطة بهذه المؤسسة.")
+
+        if not (org.get("intake") or {}).get("approved"):
+            org = service.approve_intake(organization_id, operator)
+
+        resolved_passwords: Dict[str, str] = {}
+        for src in sources:
+            sid = str(src["id"])
+            pwd = str(passwords.get(sid) or "")
+            resolved_passwords[sid] = pwd
+            if src.get("status") != "connected":
+                res = service.test_data_source(
+                    organization_id,
+                    sid,
+                    password=pwd,
+                    operator_name=operator,
+                )
+                org = res["organization"]
+
+        _set_smart_job(
+            organization_id,
+            progress_pct=35,
+            step_label="اكتشاف الجداول النشطة وعلاقات المفاتيح الأجنبية...",
+        )
+        org = service.run_discovery(
+            organization_id,
+            operator_name=operator,
+            source_ids=[str(s["id"]) for s in sources],
+            passwords=resolved_passwords,
+            generate_ai_proposals=False,
+            approve_external_ai=False,
+        )
+        total_discovered = len(org.get("physical_catalog") or [])
+        _set_smart_job(
+            organization_id,
+            progress_pct=55,
+            step_label=f"توليد بطاقات المعاني العربية لـ {total_discovered} كائناً...",
+            total_discovered=total_discovered,
+        )
+
+        # توليد النطاقات والمفاهيم والعلاقات (مع عودة سلسة للتوصيف الحتمي عند أي تعثر)
+        try:
+            org = service.analyze_domains(
+                organization_id,
+                operator_name=operator,
+                use_ai=use_ai,
+                approve_external_ai=use_ai,
+            )
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"استُخدم التصنيف الحتمي للنطاقات ({exc}).")
+            org = service.analyze_domains(
+                organization_id,
+                operator_name=operator,
+                use_ai=False,
+                approve_external_ai=False,
+            )
+
+        try:
+            org = service.generate_concepts(
+                organization_id,
+                operator_name=operator,
+                regenerate=False,
+                use_ai=use_ai,
+                approve_external_ai=use_ai,
+            )
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"استُخدم توليد المفاهيم الحتمي ({exc}).")
+            org = service.generate_concepts(
+                organization_id,
+                operator_name=operator,
+                regenerate=False,
+                use_ai=False,
+                approve_external_ai=False,
+            )
+
+        try:
+            service.relationship_service.generate_candidates(
+                organization_id,
+                operator_name=operator,
+                use_ai=use_ai,
+                approve_external_ai=use_ai,
+            )
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"استُخدم تحليل العلاقات الحتمي ({exc}).")
+            service.relationship_service.generate_candidates(
+                organization_id,
+                operator_name=operator,
+                use_ai=False,
+                approve_external_ai=False,
+            )
+        org = service.get_organization(organization_id)
+
+        _set_smart_job(
+            organization_id,
+            progress_pct=78,
+            step_label="بناء بطاقات الجداول وفهرستها في pgvector وتنظيف السجلات القديمة...",
+            warnings=list(warnings),
+        )
+        if org.get("domains"):
+            org = service.bulk_approve_stage(
+                organization_id, stage="domains", operator_name=operator,
+            )
+        if org.get("concepts"):
+            org = service.bulk_approve_stage(
+                organization_id, stage="concepts", operator_name=operator,
+            )
+        if org.get("relationships"):
+            org = service.bulk_approve_stage(
+                organization_id, stage="relationships", operator_name=operator,
+            )
+
+        org = activate_organization(
+            service,
+            organization_id,
+            operator_name=operator,
+            handover_note=handover_note,
+            bridge=bridge,
+            table_card_mode=True,
+            active_tables_only=active_tables_only,
+            purge_retired=purge_retired,
+            allow_republish=True,
+        )
+        tenant_id = str(org.get("tenant_id") or org["id"])
+        from app.services.auth.security.gateway import invalidate_setup_schema_cache
+
+        invalidate_setup_schema_cache(tenant_id)
+
+        pub = (org.get("activation") or {}).get("semantic_publication") or {}
+        summaries = pub.get("indexing_summaries") or []
+        cards_indexed = sum(int(s.get("total_active", 0)) for s in summaries)
+        retired_cleaned = sum(int(s.get("retired", 0)) for s in summaries)
+
+        return _set_smart_job(
+            organization_id,
+            status="completed",
+            progress_pct=100,
+            step_label=f"اكتملت الفهرسة الذكية: {cards_indexed} بطاقة جدول جاهزة لوكيل SQL.",
+            cards_indexed=cards_indexed,
+            retired_cleaned=retired_cleaned,
+            total_discovered=total_discovered,
+            warnings=list(warnings),
+            error=None,
+        )
+
+    if ai_cfg is not None:
+        from app.services.ai_settings.runtime import use_ai_config
+
+        with use_ai_config(ai_cfg):
+            return _execute()
+    return _execute()
+
+
+@router.post("/organizations/{organization_id}/smart-index")
+def start_smart_index_job(
+    request: Request,
+    organization_id: str,
+    req: SmartIndexReq,
+    x_bayan_tenant_id: Optional[str] = Header(default=None, alias="X-Bayan-Tenant-ID"),
+) -> Dict[str, Any]:
+    """إطلاق الفهرسة الذكية ببطاقات الجداول المدمجة في الخلفية مع تنظيف السجلات القديمة."""
+    service, bridge, _ = _get_workflow_runtime(request)
+    principal = _request_principal(request)
+    operator = principal.audit_actor
+
+    def _launch() -> Dict[str, Any]:
+        enforce_tenant_header(organization_id, x_bayan_tenant_id)
+        org_snapshot = service.get_organization(organization_id)
+        existing = _get_smart_job(organization_id)
+        if existing.get("status") == "running":
+            return existing
+
+        pre_resolved_passwords: Dict[str, str] = dict(req.passwords)
+        for src in org_snapshot.get("data_sources") or []:
+            sid = str(src.get("id") or "")
+            if sid and not pre_resolved_passwords.get(sid):
+                resolved_pwd = _resolve_setup_db_password_for_source(request, principal, src)
+                if resolved_pwd:
+                    pre_resolved_passwords[sid] = resolved_pwd
+
+        job_id = str(_smart_uuid.uuid4())[:8]
+        state = _set_smart_job(
+            organization_id,
+            job_id=job_id,
+            status="running",
+            progress_pct=5,
+            step_label="بدء الفهرسة الذكية ببطاقات الجداول المدمجة...",
+            cards_indexed=0,
+            retired_cleaned=0,
+            warnings=[],
+            error=None,
+        )
+
+        # التقاط إعدادات النموذج للمؤسسة قبل بدء الخيط الخلفي
+        ai_cfg = None
+        try:
+            from app.services.ai_settings.service import get_ai_settings_service
+
+            tenant_id = getattr(principal, "tenant_id", None) or organization_id
+            ai_cfg = get_ai_settings_service().resolve_runtime_config(tenant_id)
+        except Exception:  # noqa: BLE001
+            ai_cfg = None
+
+        def _worker() -> None:
+            try:
+                _run_smart_index_pipeline(
+                    service=service,
+                    bridge=bridge,
+                    organization_id=organization_id,
+                    operator=operator,
+                    passwords=pre_resolved_passwords,
+                    source_ids=list(req.source_ids) if req.source_ids else None,
+                    use_ai=req.use_ai,
+                    active_tables_only=req.active_tables_only,
+                    purge_retired=req.purge_retired,
+                    handover_note=req.handover_note,
+                    ai_cfg=ai_cfg,
+                )
+            except Exception as exc:  # noqa: BLE001
+                _set_smart_job(
+                    organization_id,
+                    status="failed",
+                    step_label="تعثر إكمال الفهرسة الذكية.",
+                    error=str(exc),
+                )
+
+        thread = _smart_threading.Thread(
+            target=_worker,
+            name=f"smart-index-{organization_id}",
+            daemon=True,
+        )
+        thread.start()
+        return state
+
+    return _exec(_launch)
+
+
+@router.get("/organizations/{organization_id}/smart-index/status")
+def get_smart_index_status(
+    request: Request,
+    organization_id: str,
+    x_bayan_tenant_id: Optional[str] = Header(default=None, alias="X-Bayan-Tenant-ID"),
+) -> Dict[str, Any]:
+    """متابعة تقدم الفهرسة الخلفية وعرض بطاقات الجداول المفهرسة حالياً."""
+    service, bridge, _ = _get_workflow_runtime(request)
+
+    def _status() -> Dict[str, Any]:
+        enforce_tenant_header(organization_id, x_bayan_tenant_id)
+        org = service.get_organization(organization_id)
+        tenant_id = str(org.get("tenant_id") or org["id"])
+        job = _get_smart_job(organization_id)
+        cards = _collect_table_cards(bridge, tenant_id)
+        if job["status"] == "idle" and cards:
+            job["status"] = "completed"
+            job["progress_pct"] = 100
+            job["cards_indexed"] = len(cards)
+            job["step_label"] = f"الفهرس جاهز: {len(cards)} بطاقة جدول نشطة."
+        elif job["status"] == "completed" and cards and not job.get("cards_indexed"):
+            job["cards_indexed"] = len(cards)
+        return {
+            **job,
+            "cards": cards,
+            "pgvector_enabled": bool(getattr(request.app.state, "onboarding_use_pgvector", False)),
+            "state_backend": getattr(request.app.state, "onboarding_state_backend", "memory"),
+            "organization_status": org.get("status"),
+        }
+
+    return _exec(_status)
