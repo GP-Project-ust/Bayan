@@ -74,6 +74,8 @@ export function OnboardingWorkspace() {
   const [sysReadiness, setSysReadiness] = useState<SystemReadinessResponse | null>(null);
   const [autoSteps, setAutoSteps] = useState<Array<{ step: string; status: string; message: string }>>([]);
   const [autoWarnings, setAutoWarnings] = useState<string[]>([]);
+  const [progressPercent, setProgressPercent] = useState<number>(0);
+  const [progressLabel, setProgressLabel] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
@@ -247,6 +249,210 @@ export function OnboardingWorkspace() {
     }
   };
 
+  const runSimpleAutoAnalyze = async () => {
+    if (!selectedOrg) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setAutoWarnings([]);
+    setAutoSteps([]);
+    const stepsLog: Array<{ step: string; status: string; message: string }> = [];
+    const warningsLog: string[] = [];
+    const pushStep = (step: string, message: string, pct: number) => {
+      stepsLog.push({ step, status: "done", message });
+      setAutoSteps([...stepsLog]);
+      setProgressPercent(pct);
+    };
+
+    try {
+      let current = selectedOrg;
+      const orgId = current.id;
+
+      // 1. اعتماد الاستلام
+      if (!current.intake.approved) {
+        setProgressPercent(10);
+        setProgressLabel("الخطوة 1/6: اعتماد ملف المؤسسة...");
+        current = await onboardingApi.approveIntake(orgId, operatorName);
+        setSelectedOrg(current);
+        pushStep("intake", "تم اعتماد ملف المؤسسة.", 15);
+      } else {
+        setProgressPercent(15);
+      }
+
+      // 2. اختبار الاتصال بالمصادر
+      setProgressLabel("الخطوة 2/6: اختبار الاتصال بقاعدة البيانات (قراءة فقط)...");
+      let tested = 0;
+      for (const src of current.data_sources) {
+        if (src.status !== "connected") {
+          const tRes = await onboardingApi.testSource(orgId, src.id, {
+            operator_name: operatorName,
+            password: ephemeralPasswords[src.id] ?? "",
+          });
+          current = tRes.organization;
+          setSelectedOrg(current);
+          tested += 1;
+        }
+      }
+      pushStep(
+        "connection",
+        tested > 0 ? `تم التحقق من اتصال ${tested} مصدر بيانات.` : "مصدر البيانات متصل وجاهز.",
+        30
+      );
+
+      // 3. الاكتشاف الفيزيائي السريع (Bulk Metadata)
+      setProgressLabel("الخطوة 3/6: اكتشاف الجداول والأعمدة والعلاقات الفيزيائية...");
+      const connectedIds = current.data_sources
+        .filter((s) => s.status === "connected")
+        .map((s) => s.id);
+      const selectedPasswords = Object.fromEntries(
+        connectedIds.map((sid) => [sid, ephemeralPasswords[sid] ?? ""])
+      );
+      current = await onboardingApi.startDiscovery(orgId, {
+        operator_name: operatorName,
+        passwords: selectedPasswords,
+        source_ids: connectedIds,
+        generate_ai_proposals: false,
+        approve_external_ai: false,
+      });
+      setSelectedOrg(current);
+      pushStep(
+        "discovery",
+        `تم اكتشاف ${current.physical_catalog.length} جدولاً ومشهداً.`,
+        50
+      );
+
+      // 4. تصنيف النطاقات بالذكاء الاصطناعي (مع بديل حتمي عند تعذر النموذج)
+      const canUseAI = sysReadiness?.ai_gateway?.provider !== "mock";
+      setProgressLabel(
+        canUseAI
+          ? "الخطوة 4/6: تصنيف النطاقات الدلالية عبر النموذج اللغوي..."
+          : "الخطوة 4/6: تصنيف النطاقات الدلالية..."
+      );
+      try {
+        current = await onboardingApi.analyzeDomains(orgId, {
+          operator_name: operatorName,
+          use_ai: canUseAI,
+          approve_external_ai: canUseAI,
+        });
+      } catch (err) {
+        if (canUseAI) {
+          warningsLog.push(
+            `تعذر تصنيف النطاقات بالذكاء الاصطناعي (${err instanceof Error ? err.message : "خطأ مؤقت"})؛ تم استخدام التصنيف الحتمي.`
+          );
+          setAutoWarnings([...warningsLog]);
+          current = await onboardingApi.analyzeDomains(orgId, {
+            operator_name: operatorName,
+            use_ai: false,
+            approve_external_ai: false,
+          });
+        } else {
+          throw err;
+        }
+      }
+      setSelectedOrg(current);
+      pushStep("domains", `تم تجهيز ${current.domains.length} نطاقاً دلالياً.`, 70);
+
+      // 5. توليد المفاهيم العربية
+      setProgressLabel(
+        canUseAI
+          ? "الخطوة 5/6: توليد المفاهيم والأوصاف العربية عبر النموذج اللغوي..."
+          : "الخطوة 5/6: توليد المفاهيم والأوصاف العربية..."
+      );
+      try {
+        current = await onboardingApi.generateConcepts(orgId, {
+          operator_name: operatorName,
+          regenerate: false,
+          use_ai: canUseAI,
+          approve_external_ai: canUseAI,
+        });
+      } catch (err) {
+        if (canUseAI) {
+          warningsLog.push(
+            `تعذر توليد المفاهيم بالذكاء الاصطناعي (${err instanceof Error ? err.message : "خطأ مؤقت"})؛ تم استخدام التوصيف الحتمي.`
+          );
+          setAutoWarnings([...warningsLog]);
+          current = await onboardingApi.generateConcepts(orgId, {
+            operator_name: operatorName,
+            regenerate: false,
+            use_ai: false,
+            approve_external_ai: false,
+          });
+        } else {
+          throw err;
+        }
+      }
+      setSelectedOrg(current);
+      pushStep("concepts", `تم توليد ${current.concepts.length} مفهوماً عربياً.`, 86);
+
+      // 6. تحليل العلاقات
+      setProgressLabel("الخطوة 6/6: استخراج وتحليل العلاقات بين الجداول...");
+      try {
+        await onboardingApi.analyzeRelationships(orgId, {
+          operator_name: operatorName,
+          use_ai: canUseAI,
+          approve_external_ai: canUseAI,
+        });
+      } catch (err) {
+        if (canUseAI) {
+          warningsLog.push(
+            `استُخدم تحليل العلاقات الحتمي (${err instanceof Error ? err.message : "خطأ مؤقت"}).`
+          );
+          setAutoWarnings([...warningsLog]);
+          await onboardingApi.analyzeRelationships(orgId, {
+            operator_name: operatorName,
+            use_ai: false,
+            approve_external_ai: false,
+          });
+        } else {
+          throw err;
+        }
+      }
+      current = await onboardingApi.getOrganization(orgId);
+      setSelectedOrg(current);
+      const readyData = await onboardingApi.getActivationReadiness(orgId);
+      setReadiness(readyData);
+      pushStep("relationships", `تم استخراج ${current.relationships.length} علاقة بين الجداول.`, 100);
+      setProgressLabel("اكتمل الفحص والاكتشاف والتحليل بنسبة 100%.");
+      setInfoMsg("اكتمل الفحص والاكتشاف والتحليل بنجاح — يمكنك الآن اعتماد الكل وتفعيل وكيل SQL.");
+      await refreshList();
+    } catch (err) {
+      setErrorMsg(err instanceof OnboardingApiError ? err.message : "فشل تنفيذ مرحلة الفحص والاكتشاف.");
+      setProgressLabel("توقفت العملية عند المرحلة الحالية.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runSimpleAutoActivate = async () => {
+    if (!selectedOrg) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      setProgressPercent(35);
+      setProgressLabel("اعتماد النطاقات والمفاهيم والعلاقات وبناء فهرس pgvector...");
+      const res = await onboardingApi.autoActivate(selectedOrg.id, {
+        operator_name: operatorName,
+        handover_note: handoverNote,
+      });
+      setSelectedOrg(res.organization);
+      setReadiness(res.readiness);
+      setProgressPercent(85);
+      setProgressLabel("تحديث كتالوج وكيل SQL المعتمد...");
+      if (res.organization.status === "active") {
+        setCatalogEntries(await onboardingApi.getOfficialCatalog(res.organization.id));
+      }
+      await refreshList();
+      setProgressPercent(100);
+      setProgressLabel("تم تفعيل وكيل SQL وفهرس pgvector بنجاح (100%).");
+      setInfoMsg("تم اعتماد الكتالوج وتفعيل وكيل SQL وفهرس pgvector بنجاح.");
+    } catch (err) {
+      setErrorMsg(err instanceof OnboardingApiError ? err.message : "تعذر إكمال الاعتماد والتفعيل.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const allColumns = useMemo(() => {
     if (!selectedOrg) return [];
     return selectedOrg.physical_catalog.flatMap((tbl) =>
@@ -368,25 +574,30 @@ export function OnboardingWorkspace() {
                 <button
                   type="button"
                   disabled={busy || selectedOrg.data_sources.length === 0}
-                  onClick={() =>
-                    void runAction("اكتمل الفحص والاكتشاف والتحليل بنجاح.", async () => {
-                      setAutoWarnings([]);
-                      const res = await onboardingApi.autoAnalyze(selectedOrg.id, {
-                        operator_name: operatorName,
-                        use_ai: true,
-                      });
-                      setAutoSteps(res.steps || []);
-                      setAutoWarnings(res.warnings || []);
-                      setReadiness(res.readiness);
-                      return res.organization;
-                    })
-                  }
+                  onClick={() => void runSimpleAutoAnalyze()}
                   className="inline-flex items-center gap-2 rounded-xl bg-[#007681] px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-[#00636D] disabled:opacity-40"
                 >
                   <Sparkles className="h-4 w-4" />
                   <span>{busy ? "جارٍ التحليل والاكتشاف..." : "تشغيل الفحص والاكتشاف الذكي"}</span>
                 </button>
               </div>
+
+              {(busy || progressPercent > 0) && (
+                <div className="rounded-xl border border-[#007681]/25 bg-[#EFFBFC]/70 p-4 space-y-2">
+                  <div className="flex items-center justify-between text-xs font-bold text-[#0A2342]">
+                    <span>{progressLabel || "جارٍ تنفيذ التهيئة الذكية..."}</span>
+                    <span className="num text-[#007681]">{progressPercent}%</span>
+                  </div>
+                  <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${
+                        progressPercent === 100 ? "bg-emerald-600" : "bg-[#007681]"
+                      }`}
+                      style={{ width: `${Math.min(100, Math.max(4, progressPercent))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
 
               {selectedOrg.data_sources.length === 0 && (
                 <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
@@ -478,16 +689,7 @@ export function OnboardingWorkspace() {
                 <button
                   type="button"
                   disabled={busy || selectedOrg.physical_catalog.length === 0}
-                  onClick={() =>
-                    void runAction("تم اعتماد الكتالوج وتفعيل وكيل SQL وفهرس pgvector بنجاح.", async () => {
-                      const res = await onboardingApi.autoActivate(selectedOrg.id, {
-                        operator_name: operatorName,
-                        handover_note: handoverNote,
-                      });
-                      setReadiness(res.readiness);
-                      return res.organization;
-                    })
-                  }
+                  onClick={() => void runSimpleAutoActivate()}
                   className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-40"
                 >
                   <ShieldCheck className="h-4 w-4" />
