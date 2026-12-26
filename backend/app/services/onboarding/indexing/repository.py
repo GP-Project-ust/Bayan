@@ -490,6 +490,23 @@ class PgVectorSemanticRepository:
         return entries
 
 
+
+    def purge_retired(self, *, tenant_id: str, source_id: str) -> int:
+        """حذف السجلات المتقاعدة القديمة نهائياً بعد إعادة الفهرسة بوضع بطاقات الجداول."""
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    DELETE FROM {self.table_name}
+                    WHERE tenant_id = %s AND source_id = %s AND indexing_state = 'retired'
+                    """,
+                    (tenant_id, source_id),
+                )
+                deleted = int(cur.rowcount or 0)
+            conn.commit()
+        return deleted
+
+
 class InMemorySemanticRepository:
     """مستودع داخل الذاكرة مطابق دلالياً وأمنياً لـ ``PgVectorSemanticRepository`` لاختبارات CI."""
 
@@ -687,3 +704,16 @@ class InMemorySemanticRepository:
     def snapshot_all(self) -> list[IndexedRecord]:
         """أداة فحص للاختبارات للتحقق من الحالة المخزنة فعلياً."""
         return [copy.deepcopy(rec) for rec in self._records.values()]
+
+    def purge_retired(self, *, tenant_id: str, source_id: str) -> int:
+        """حذف السجلات المتقاعدة القديمة من الذاكرة."""
+        to_del = [
+            key
+            for key, rec in self._records.items()
+            if rec.entry.tenant_id == tenant_id
+            and rec.entry.source_id == source_id
+            and rec.entry.indexing_state == "retired"
+        ]
+        for key in to_del:
+            self._records.pop(key, None)
+        return len(to_del)

@@ -33,6 +33,9 @@ class SemanticIndexer:
         tenant_id: str,
         source_id: str,
         approved_semantics: Mapping[str, Mapping[str, Any]] | None = None,
+        table_card_mode: bool = False,
+        active_tables_only: bool = False,
+        purge_retired: bool = False,
     ) -> IndexingSummary:
         """بناء وتضمين وحفظ الفهرس الدلالي للمصدر بشكل تزايدي آمن."""
         self.repository.ensure_schema()
@@ -44,6 +47,8 @@ class SemanticIndexer:
             source_id=source_id,
             embedding_config_id=config_id,
             approved_semantics=approved_semantics,
+            table_card_mode=table_card_mode,
+            active_tables_only=active_tables_only,
         )
         existing = self.repository.fetch_existing_states(
             tenant_id=tenant_id,
@@ -105,6 +110,8 @@ class SemanticIndexer:
                 upserts=[],
                 retire_ids=retire_ids,
             )
+        if purge_retired and hasattr(self.repository, "purge_retired"):
+            self.repository.purge_retired(tenant_id=tenant_id, source_id=source_id)
 
         return IndexingSummary(
             tenant_id=tenant_id,

@@ -118,6 +118,48 @@ export function OnboardingWorkspace() {
   // حقول إعادة تعيين المراحل
   const [resetTarget, setResetTarget] = useState("domains");
   const [resetReason, setResetReason] = useState("مراجعة التصنيف الدلالي");
+  // الجيل الجديد: حالة الفهرسة الذكية ببطاقات الجداول المدمجة (خلفية)
+  const [smartStatus, setSmartStatus] = useState<Awaited<ReturnType<typeof onboardingApi.getSmartIndexStatus>> | null>(null);
+  const [cardFilter, setCardFilter] = useState("");
+  const [startingSmart, setStartingSmart] = useState(false);
+
+  const fetchSmartStatus = useCallback(async (orgId: string) => {
+    try {
+      const st = await onboardingApi.getSmartIndexStatus(orgId);
+      setSmartStatus(st);
+      return st;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const runSmartIndex = useCallback(async () => {
+    if (!selectedOrg) return;
+    setStartingSmart(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      const started = await onboardingApi.startSmartIndex(selectedOrg.id, {
+        use_ai: true,
+        active_tables_only: true,
+        purge_retired: true,
+      });
+      setSmartStatus((prev) => ({
+        ...(prev ?? {
+          cards: [],
+          pgvector_enabled: true,
+          state_backend: "postgres",
+          organization_status: selectedOrg.status,
+        }),
+        ...started,
+      }));
+      setInfoMsg("بدأت الفهرسة الذكية ببطاقات الجداول في الخلفية؛ سيتحدث الشريط تلقائياً.");
+    } catch (err) {
+      setErrorMsg(err instanceof OnboardingApiError ? err.message : "تعذر بدء الفهرسة الذكية.");
+    } finally {
+      setStartingSmart(false);
+    }
+  }, [selectedOrg]);
 
   const refreshList = useCallback(async () => {
     try {
@@ -196,6 +238,34 @@ export function OnboardingWorkspace() {
       active = false;
     };
   }, [loadOrganization]);
+
+  useEffect(() => {
+    if (!selectedOrg?.id) {
+      setSmartStatus(null);
+      return;
+    }
+    void fetchSmartStatus(selectedOrg.id);
+  }, [selectedOrg?.id, fetchSmartStatus]);
+
+  useEffect(() => {
+    if (!selectedOrg?.id || smartStatus?.status !== "running") return;
+    const orgId = selectedOrg.id;
+    const timer = window.setInterval(() => {
+      void (async () => {
+        const st = await fetchSmartStatus(orgId);
+        if (st && st.status === "completed") {
+          setInfoMsg(
+            `اكتملت الفهرسة الذكية: ${st.cards_indexed} بطاقة جدول جاهزة لوكيل SQL` +
+              (st.retired_cleaned > 0 ? ` (وتم تنظيف ${st.retired_cleaned} سجلاً قديماً).` : ".")
+          );
+          await loadOrganization(orgId);
+        } else if (st && st.status === "failed") {
+          setErrorMsg(st.error || "تعثر إكمال الفهرسة الذكية.");
+        }
+      })();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [selectedOrg?.id, smartStatus?.status, fetchSmartStatus, loadOrganization]);
 
   useEffect(() => {
     if (!selectedOrg) {
@@ -556,167 +626,206 @@ export function OnboardingWorkspace() {
 
         {viewMode === "simple" && selectedOrg ? (
           <div className="space-y-5">
-            {/* الخطوة 1: الفحص والاكتشاف والتحليل الذكي بضغطة واحدة */}
-            <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-sm space-y-4">
+            {/* بطاقة الفهرسة الذكية بضغطة واحدة (بطاقات الجداول + تشغيل خلفي) */}
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-sm space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-4">
-                <div className="space-y-1">
-                  <div className="inline-flex items-center gap-2 text-xs font-bold text-[#007681]">
-                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#007681] text-white">1</span>
-                    <span>الخطوة الأولى — الفحص والاكتشاف التلقائي</span>
+                <div className="space-y-1.5">
+                  <div className="inline-flex items-center gap-2 rounded-full bg-[#EFFBFC] border border-[#007681]/25 px-3 py-0.5 text-xs font-bold text-[#007681]">
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>الفهرسة الذكية ببطاقات الجداول (تلقائية في الخلفية)</span>
                   </div>
-                  <h2 className="text-base font-bold text-[#0A2342]">
+                  <h2 className="text-lg font-bold text-[#0A2342]">
                     {selectedOrg.name} ({selectedOrg.data_sources.length} مصدر بيانات)
                   </h2>
-                  <p className="text-xs text-slate-600">
-                    بضغطة واحدة يتم التحقق من اتصال قاعدة البيانات، استخراج الجداول والأعمدة، وتوليد النطاقات والمفاهيم والعلاقات تلقائياً.
+                  <p className="text-xs leading-6 text-slate-600 max-w-2xl">
+                    بضغطة واحدة يكتشف النظام الجداول النشطة ذات البيانات فقط، يولّد بطاقة دلالية عربية مدمجة لكل جدول
+                    (المعنى العربي + الأعمدة + علاقات JOIN + القيم المرجعية)، ينظّف أي سجلات قديمة، ويحدّث وكيل SQL فوراً.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  disabled={busy || selectedOrg.data_sources.length === 0}
-                  onClick={() => void runSimpleAutoAnalyze()}
-                  className="inline-flex items-center gap-2 rounded-xl bg-[#007681] px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-[#00636D] disabled:opacity-40"
-                >
-                  <Sparkles className="h-4 w-4" />
-                  <span>{busy ? "جارٍ التحليل والاكتشاف..." : "تشغيل الفحص والاكتشاف الذكي"}</span>
-                </button>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={
+                      startingSmart ||
+                      smartStatus?.status === "running" ||
+                      selectedOrg.data_sources.length === 0
+                    }
+                    onClick={() => void runSmartIndex()}
+                    className="inline-flex items-center gap-2 rounded-xl bg-[#007681] px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-[#00636D] disabled:opacity-40"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    <span>
+                      {smartStatus?.status === "running" || startingSmart
+                        ? "جارٍ الفهرسة في الخلفية..."
+                        : (smartStatus?.cards?.length ?? 0) > 0
+                        ? "تحديث وإعادة الفهرسة الذكية"
+                        : "تشغيل الفهرسة الذكية الآن"}
+                    </span>
+                  </button>
+                  <Link
+                    href="/"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#0A2342] px-4 py-2.5 text-sm font-bold text-white hover:bg-[#133562]"
+                  >
+                    <span>جرّب السؤال في المحادثة</span>
+                  </Link>
+                </div>
               </div>
 
-              {(busy || progressPercent > 0) && (
+              {selectedOrg.data_sources.length === 0 && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+                  لم يتم ربط قاعدة بيانات بعد. أضف قاعدة البيانات من{" "}
+                  <Link href="/admin" className="underline font-bold">لوحة التحكم</Link>{" "}
+                  أو من الوضع المتقدم.
+                </div>
+              )}
+
+              {/* شريط التقدم الحي من الخادم */}
+              {smartStatus && (smartStatus.status === "running" || smartStatus.progress_pct > 0) && (
                 <div className="rounded-xl border border-[#007681]/25 bg-[#EFFBFC]/70 p-4 space-y-2">
-                  <div className="flex items-center justify-between text-xs font-bold text-[#0A2342]">
-                    <span>{progressLabel || "جارٍ تنفيذ التهيئة الذكية..."}</span>
-                    <span className="num text-[#007681]">{progressPercent}%</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[#0A2342]">
+                    <span>{smartStatus.step_label || "جارٍ تنفيذ الفهرسة الذكية..."}</span>
+                    <span className="num text-[#007681]">{smartStatus.progress_pct}%</span>
                   </div>
                   <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200">
                     <div
                       className={`h-full rounded-full transition-all duration-500 ${
-                        progressPercent === 100 ? "bg-emerald-600" : "bg-[#007681]"
+                        smartStatus.status === "failed"
+                          ? "bg-rose-600"
+                          : smartStatus.status === "completed"
+                          ? "bg-emerald-600"
+                          : "bg-[#007681]"
                       }`}
-                      style={{ width: `${Math.min(100, Math.max(4, progressPercent))}%` }}
+                      style={{ width: `${Math.min(100, Math.max(5, smartStatus.progress_pct))}%` }}
                     />
                   </div>
                 </div>
               )}
 
-              {selectedOrg.data_sources.length === 0 && (
-                <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
-                  لم يتم ربط قاعدة بيانات بعد. أضف قاعدة البيانات من <Link href="/admin" className="underline font-bold">لوحة التحكم</Link> أو من الوضع المتقدم.
-                </div>
-              )}
-
-              {autoSteps.length > 0 && (
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5 pt-1">
-                  {autoSteps.map((s) => (
-                    <div key={s.step} className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 text-xs text-emerald-900">
-                      <div className="flex items-center gap-1.5 font-bold">
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" />
-                        <span>{s.message}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {autoWarnings.length > 0 && (
+              {smartStatus?.warnings && smartStatus.warnings.length > 0 && (
                 <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
-                  {autoWarnings.map((w, idx) => (
+                  {smartStatus.warnings.map((w, idx) => (
                     <div key={idx}>• {w}</div>
                   ))}
                 </div>
               )}
-            </div>
 
-            {/* الخطوة 2: مراجعة الملخص */}
-            <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-sm space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="inline-flex items-center gap-2 text-xs font-bold text-[#007681]">
-                  <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#007681] text-white">2</span>
-                  <span>الخطوة الثانية — مراجعة نتائج الاكتشاف</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setViewMode("advanced")}
-                  className="text-xs font-semibold text-[#007681] hover:underline"
-                >
-                  تعديل النطاقات أو المفاهيم تفصيلياً في الوضع المتقدم ←
-                </button>
-              </div>
-
+              {/* مؤشرات ملخص سريعة */}
               <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
                 <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5 text-center">
-                  <div className="text-2xl font-bold text-[#0A2342] num">{selectedOrg.physical_catalog.length}</div>
-                  <div className="mt-0.5 text-xs text-slate-600">جدول ومشهد مكتشف</div>
+                  <div className="text-2xl font-bold text-[#007681] num">
+                    {smartStatus?.cards?.length ?? catalogEntries.length}
+                  </div>
+                  <div className="mt-0.5 text-xs text-slate-600">بطاقة جدول مفهرسة</div>
                 </div>
                 <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5 text-center">
-                  <div className="text-2xl font-bold text-[#0A2342] num">{selectedOrg.domains.length}</div>
-                  <div className="mt-0.5 text-xs text-slate-600">نطاق دلالي</div>
+                  <div className="text-2xl font-bold text-[#0A2342] num">
+                    {smartStatus?.total_discovered || selectedOrg.physical_catalog.length}
+                  </div>
+                  <div className="mt-0.5 text-xs text-slate-600">كائن مكتشف في القاعدة</div>
                 </div>
                 <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5 text-center">
-                  <div className="text-2xl font-bold text-[#0A2342] num">{selectedOrg.concepts.length}</div>
-                  <div className="mt-0.5 text-xs text-slate-600">مفهوم عربي</div>
+                  <div className="text-2xl font-bold text-emerald-700 num">
+                    {smartStatus?.retired_cleaned ?? 0}
+                  </div>
+                  <div className="mt-0.5 text-xs text-slate-600">سجل قديم تم تنظيفه</div>
                 </div>
                 <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5 text-center">
-                  <div className="text-2xl font-bold text-[#0A2342] num">{selectedOrg.relationships.length}</div>
-                  <div className="mt-0.5 text-xs text-slate-600">علاقة بين الجداول</div>
+                  <div className="text-sm font-bold text-[#0A2342] pt-1">
+                    {smartStatus?.status === "completed" || selectedOrg.status === "active"
+                      ? "جاهز لوكيل SQL"
+                      : smartStatus?.status === "running"
+                      ? "جارٍ الفهرسة..."
+                      : "بانتظار التشغيل"}
+                  </div>
+                  <div className="mt-1 text-xs text-slate-600">
+                    {smartStatus?.pgvector_enabled ? "PostgreSQL + pgvector" : "وضع الذاكرة"}
+                  </div>
                 </div>
               </div>
-
-              {selectedOrg.domains.length > 0 && (
-                <div className="flex flex-wrap gap-2">
-                  {selectedOrg.domains.map((dom) => (
-                    <span key={dom.id} className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs text-[#0A2342]">
-                      <strong>{dom.name_ar}</strong>
-                      <span className="text-slate-500">({dom.table_count})</span>
-                    </span>
-                  ))}
-                </div>
-              )}
             </div>
 
-            {/* الخطوة 3: الاعتماد وتفعيل الفهرس الدائم */}
+            {/* جدول بطاقات الجداول المفهرسة + اختبار البحث الدلالي */}
             <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-sm space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div className="space-y-1">
-                  <div className="inline-flex items-center gap-2 text-xs font-bold text-emerald-700">
-                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-700 text-white">3</span>
-                    <span>الخطوة الثالثة — الاعتماد وتفعيل وكيل SQL</span>
-                  </div>
-                  <p className="text-xs text-slate-600">
-                    يعتمد جميع النطاقات والمفاهيم والعلاقات، يبني الفهرس الدلالي في pgvector، ويجهّز وكيل SQL للاستعلام المباشر.
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-[#0A2342]">
+                    بطاقات الجداول النشطة المفهرسة لوكيل SQL
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    كل بطاقة تجمع المعنى العربي، الأعمدة، علاقات الربط (JOIN)، والقيم المرجعية في متجه واحد سريع.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  disabled={busy || selectedOrg.physical_catalog.length === 0}
-                  onClick={() => void runSimpleAutoActivate()}
-                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-40"
-                >
-                  <ShieldCheck className="h-4 w-4" />
-                  <span>{selectedOrg.status === "active" ? "إعادة الفهرسة والتفعيل" : "اعتماد الكل وتفعيل وكيل SQL"}</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <input
+                    value={cardFilter}
+                    onChange={(e) => setCardFilter(e.target.value)}
+                    placeholder="تصفية البطاقات (مثال: student أو طلاب)..."
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#0F172A] focus:border-[#007681] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setViewMode("advanced")}
+                    className="text-xs font-semibold text-[#007681] hover:underline whitespace-nowrap"
+                  >
+                    الوضع المتقدم (0–8) ←
+                  </button>
+                </div>
               </div>
 
-              {selectedOrg.status === "active" && (
-                <div className="space-y-3 rounded-xl border border-emerald-300 bg-emerald-50/70 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-sm font-bold text-emerald-900">
-                      <CheckCircle2 className="h-5 w-5 text-emerald-700" />
-                      <span>النظام مفعّل وجاهز — {catalogEntries.length} جدول/مشهد مفهرس لوكيل SQL</span>
-                    </div>
-                    <Link
-                      href="/"
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0A2342] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#133562]"
-                    >
-                      <span>جرّب السؤال الآن في المحادثة</span>
-                    </Link>
-                  </div>
+              {(smartStatus?.cards?.length ?? 0) > 0 ? (
+                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3 max-h-80 overflow-y-auto pl-1">
+                  {(smartStatus?.cards ?? [])
+                    .filter((c) => {
+                      const q = cardFilter.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        c.technical_name.toLowerCase().includes(q) ||
+                        c.label_ar.toLowerCase().includes(q)
+                      );
+                    })
+                    .slice(0, 60)
+                    .map((card) => (
+                      <div
+                        key={card.technical_name}
+                        className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3 text-xs space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-[#0A2342] truncate">{card.label_ar}</span>
+                          <span className="rounded bg-[#EFFBFC] px-1.5 py-0.5 text-[10px] font-semibold text-[#007681]">
+                            {card.entry_type === "view" ? "مشهد" : "جدول"}
+                          </span>
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-600 truncate">
+                          {card.technical_name}
+                        </div>
+                        <div className="flex flex-wrap gap-2 text-[11px] text-slate-500">
+                          <span>{card.columns_count} عمود</span>
+                          <span>• {card.relationships_count} علاقة JOIN</span>
+                          {card.sample_values_count > 0 && (
+                            <span>• {card.sample_values_count} قيمة مرجعية</span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-xs text-slate-600">
+                  لا توجد بطاقات مفهرسة بعد. اضغط <strong>«تشغيل الفهرسة الذكية الآن»</strong> لبناء بطاقات الجداول النشطة خلال ثوانٍ.
+                </div>
+              )}
 
+              {/* اختبار البحث الدلالي السريع */}
+              {(selectedOrg.status === "active" || (smartStatus?.cards?.length ?? 0) > 0) && (
+                <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
+                  <div className="text-xs font-bold text-emerald-900">
+                    اختبار البحث الدلالي في بطاقات pgvector
+                  </div>
                   <div className="flex gap-2">
                     <input
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="اختبر البحث الدلالي بالعربية (مثال: الطلاب والرسوم)"
+                      placeholder="اختبر البحث بالعربية (مثال: الطلاب والتخصصات)"
                       className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#0F172A] focus:border-[#007681] focus:outline-none"
                     />
                     <button

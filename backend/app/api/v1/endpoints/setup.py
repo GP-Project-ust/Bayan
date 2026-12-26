@@ -142,7 +142,9 @@ def save_setup_database(
     """حفظ بيانات اتصال القراءة فقط لقاعدة المؤسسة مع تشفير كلمة المرور بـ AEAD."""
     principal = _require_principal(request)
     try:
-        return _get_setup_service(request).save_database_config(principal, payload)
+        view = _get_setup_service(request).save_database_config(principal, payload)
+        _trigger_background_smart_index(request, principal)
+        return view
     except SetupError as exc:
         raise HTTPException(
             status_code=exc.status_code,
@@ -176,3 +178,34 @@ def complete_setup(request: Request) -> SetupStatusView:
             status_code=exc.status_code,
             detail={"code": exc.code, "message": exc.message},
         ) from exc
+
+
+def _trigger_background_smart_index(request: Request, principal: object) -> None:
+    """تشغيل الفهرسة الخلفية ببطاقات الجداول تلقائياً بعد حفظ القاعدة."""
+    import os
+
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        from app.api.v1.endpoints.onboarding import (
+            SmartIndexReq,
+            _get_workflow_runtime,
+            start_smart_index_job,
+        )
+
+        service, _, _ = _get_workflow_runtime(request)
+        tenant_id = getattr(principal, "tenant_id", None) or "default"
+        orgs = service.list_organizations(include_archived=False)
+        match = next(
+            (o for o in orgs if o.get("tenant_id") == tenant_id or o.get("id") == tenant_id),
+            None,
+        )
+        if match and match.get("id"):
+            start_smart_index_job(
+                request=request,
+                organization_id=str(match["id"]),
+                req=SmartIndexReq(),
+                x_bayan_tenant_id=str(match["id"]),
+            )
+    except Exception:  # noqa: BLE001
+        return

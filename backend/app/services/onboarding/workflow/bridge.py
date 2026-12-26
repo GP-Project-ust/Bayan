@@ -204,6 +204,9 @@ class SemanticKnowledgeBridge:
         org: Dict[str, Any],
         *,
         allowed_classifications: Optional[tuple[str, ...]] = None,
+        table_card_mode: bool = False,
+        active_tables_only: bool = False,
+        purge_retired: bool = False,
     ) -> SemanticPublishResult:
         """فهرسة المعرفة الدلالية المعتمدة فقط لكل مصدر وإنتاج مدخلات Catalog v2 الرسمية."""
         if org.get("status") != "active":
@@ -242,6 +245,9 @@ class SemanticKnowledgeBridge:
                 tenant_id=tenant_id,
                 source_id=sid,
                 approved_semantics=approved_semantics,
+                table_card_mode=table_card_mode,
+                active_tables_only=active_tables_only,
+                purge_retired=purge_retired,
             )
             summaries.append(asdict(summary))
 
