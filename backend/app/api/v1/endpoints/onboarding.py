@@ -1231,21 +1231,21 @@ def activate_org(
     x_bayan_tenant_id: Optional[str] = Header(default=None, alias="X-Bayan-Tenant-ID"),
 ) -> Dict[str, Any]:
     service, bridge, _ = _get_workflow_runtime(request)
-    return _exec(
-        lambda: _with_tenant_ai(
-            request,
-            lambda: (
-                enforce_tenant_header(organization_id, x_bayan_tenant_id),
-                activate_organization(
-                    service,
-                    organization_id,
-                    operator_name=_request_principal(request).audit_actor,
-                    handover_note=req.handover_note,
-                    bridge=bridge,
-                ),
-            )[1],
+    def _run() -> Dict[str, Any]:
+        enforce_tenant_header(organization_id, x_bayan_tenant_id)
+        org = activate_organization(
+            service,
+            organization_id,
+            operator_name=_request_principal(request).audit_actor,
+            handover_note=req.handover_note,
+            bridge=bridge,
         )
-    )
+        from app.services.auth.security.gateway import invalidate_setup_schema_cache
+
+        invalidate_setup_schema_cache(str(org.get("tenant_id") or org["id"]))
+        return org
+
+    return _exec(lambda: _with_tenant_ai(request, _run))
 
 
 @router.get("/organizations/{organization_id}/manifest")
@@ -1681,6 +1681,9 @@ def auto_activate_organization(
             bridge=bridge,
         )
         tenant_id = str(org.get("tenant_id") or org["id"])
+        from app.services.auth.security.gateway import invalidate_setup_schema_cache
+
+        invalidate_setup_schema_cache(tenant_id)
         entries = bridge.get_official_catalog(tenant_id=tenant_id)
         readiness = get_activation_readiness(service, organization_id)
         return {

@@ -28,7 +28,7 @@ from .classification import FieldKind, classify_field
 from .grants import RestrictedGrantStore
 from .masking import DataMaskingEngine, OutputField, denied, redact_text
 from .policy import SecurityPolicyEngine
-from .sql_projection import Projection, plan_projection
+from .sql_projection import Projection, diagnose_projection_rejection, plan_projection
 
 
 def _normalized_arabic_tokens(text: str) -> set[str]:
@@ -400,17 +400,37 @@ class QueryGateway:
         try:
             source, views = self._snapshot()
             self._prompt_scope = (source.source_id, views)
-            prompt_views = _select_prompt_views(question, views)
+            semantic_boost = (
+                _semantic_vector_table_scores(self.context.tenant_id, question)
+                if source.source_id == "setup_dynamic" and len(views) > 20
+                else {}
+            )
+            prompt_views = _select_prompt_views(
+                question, views, semantic_scores=semantic_boost,
+            )
             schema = _format_prompt_schema(prompt_views, compact=len(views) > 30)
-            if redact_text(schema) != schema:
-                raise denied()
+            fk_hint = (
+                _format_join_graph(self.context.tenant_id, self.context.allowed_views, prompt_views)
+                if source.source_id == "setup_dynamic"
+                else ""
+            )
+            val_hint = (
+                _format_reference_values(self.context.tenant_id, prompt_views)
+                if source.source_id == "setup_dynamic"
+                else ""
+            )
+            full_schema = "\n".join(part for part in (schema, fk_hint, val_hint) if part)
+            if redact_text(full_schema) != full_schema:
+                full_schema = schema
+                if redact_text(full_schema) != full_schema:
+                    raise denied()
             return [
                 {"role": "system", "content": (
                     "اكتب استعلام PostgreSQL SELECT واحدًا فقط من الجداول أو المشاهد المحددة. "
-                    "استخدم أسماء الأعمدة صراحةً (يُمنع SELECT *). يُسمح بـ JOIN وWITH غير التكرارية "
-                    "وGROUP BY وORDER BY وUNION ALL وILIKE وCOUNT(*). تجنب الاستعلامات الفرعية "
-                    "المتداخلة وتجنب CAST أو :: أو الدوال غير القياسية. "
-                    f"حد الصفوف {max_rows}. أعد SQL فقط بلا شرح.\n{schema}"
+                    "استخدم أسماء الأعمدة صراحةً (يُمنع SELECT *). يُسمح بـ JOIN وCASE WHEN "
+                    "وWITH غير التكرارية وGROUP BY وORDER BY وUNION ALL وILIKE وCOUNT(*). "
+                    "تجنب الاستعلامات الفرعية المتداخلة وتجنب CAST أو :: أو الدوال غير القياسية. "
+                    f"حد الصفوف {max_rows}. أعد SQL فقط بلا شرح.\n{full_schema}"
                 )},
                 {"role": "user", "content": redact_text(question)},
             ]
@@ -438,7 +458,8 @@ class QueryGateway:
             try:
                 plan = plan_projection(sql, views, max_rows)
             except PermissionError:
-                raise ProjectionRejected("Unsupported projection") from None
+                reason = diagnose_projection_rejection(sql, views)
+                raise ProjectionRejected(reason) from None
             result = _read(source, plan)
             # Recheck even after a successful read. Never release results on a stale
             # session, revocation, source switch or a changed authorization snapshot.
@@ -479,17 +500,27 @@ def _setup_configured_dsn(tenant_id: str) -> str:
 
 _SETUP_SCHEMA_CACHE_LOCK = threading.RLock()
 _SETUP_SCHEMA_CACHE: dict[tuple[str, tuple[str, ...]], tuple[float, tuple[GuardedView, ...]]] = {}
+_SETUP_FK_CACHE: dict[
+    tuple[str, tuple[str, ...]], tuple[tuple[str, str, str, str], ...]
+] = {}
+_ONBOARDING_ENRICH_CACHE: dict[str, tuple[float, dict[str, dict]]] = {}
 _SETUP_SCHEMA_TTL_SECONDS = 300.0
+_ONBOARDING_ENRICH_TTL_SECONDS = 60.0
 
 
 def invalidate_setup_schema_cache(tenant_id: str | None = None) -> None:
-    """إبطال كاش استبطان مخطط قاعدة المؤسسة فور تحديث إعدادات الاتصال."""
+    """إبطال كاش استبطان مخطط قاعدة المؤسسة فور تحديث إعدادات الاتصال أو التهيئة الذكية."""
     with _SETUP_SCHEMA_CACHE_LOCK:
         if tenant_id is None:
             _SETUP_SCHEMA_CACHE.clear()
+            _SETUP_FK_CACHE.clear()
+            _ONBOARDING_ENRICH_CACHE.clear()
             return
         for key in [k for k in _SETUP_SCHEMA_CACHE if k[0] == tenant_id]:
             _SETUP_SCHEMA_CACHE.pop(key, None)
+        for key in [k for k in _SETUP_FK_CACHE if k[0] == tenant_id]:
+            _SETUP_FK_CACHE.pop(key, None)
+        _ONBOARDING_ENRICH_CACHE.pop(tenant_id, None)
 
 
 def _dynamic_setup_views(
@@ -549,9 +580,40 @@ def _dynamic_setup_views(
             cols_by_rel: dict[str, list[tuple[str, str]]] = {}
             for rel, col, dtype in cur.fetchall():
                 cols_by_rel.setdefault(rel, []).append((col, dtype))
+            fk_edges: list[tuple[str, str, str, str]] = []
+            try:
+                cur.execute(
+                    """
+                    SELECT src.relname, sa.attname, tgt.relname, ta.attname
+                    FROM pg_catalog.pg_constraint con
+                    JOIN pg_catalog.pg_class src ON src.oid = con.conrelid
+                    JOIN pg_catalog.pg_namespace sn ON sn.oid = src.relnamespace
+                    JOIN pg_catalog.pg_class tgt ON tgt.oid = con.confrelid
+                    JOIN pg_catalog.pg_namespace tn ON tn.oid = tgt.relnamespace
+                    JOIN pg_catalog.pg_attribute sa
+                      ON sa.attrelid = con.conrelid AND sa.attnum = con.conkey[1]
+                    JOIN pg_catalog.pg_attribute ta
+                      ON ta.attrelid = con.confrelid AND ta.attnum = con.confkey[1]
+                    WHERE con.contype = 'f'
+                      AND sn.nspname = 'public'
+                      AND tn.nspname = 'public'
+                      AND array_length(con.conkey, 1) = 1
+                      AND src.relname = ANY(%s)
+                      AND tgt.relname = ANY(%s)
+                    LIMIT 2000
+                    """,
+                    (target_names, target_names),
+                )
+                fk_edges = [
+                    (str(s), str(sc), str(t), str(tc))
+                    for s, sc, t, tc in cur.fetchall()
+                ]
+            except Exception:  # noqa: BLE001
+                fk_edges = []
     except Exception:  # noqa: BLE001
         return ()
 
+    enrichment = _load_onboarding_enrichment(context.tenant_id)
     result: list[GuardedView] = []
     for name in target_names:
         cols = cols_by_rel.get(name) or []
@@ -560,12 +622,18 @@ def _dynamic_setup_views(
         catalog_cols = tuple(
             CatalogColumn(cname, dtype, cname) for cname, dtype in cols
         )
-        desc = comments_map.get(name) or f"مصدر بيانات PostgreSQL عام: {name}"
+        meta = enrichment.get(name.lower(), {})
+        ar_desc = meta.get("description_ar") or meta.get("label_ar") or ""
+        desc = ar_desc or comments_map.get(name) or f"مصدر بيانات PostgreSQL عام: {name}"
+        concepts_list: list[str] = [name]
+        for term in meta.get("concepts", ()):
+            if term and term not in concepts_list:
+                concepts_list.append(term)
         entry = CatalogEntry(
             view=name,
             description=desc,
             columns=catalog_cols,
-            concepts=(name,),
+            concepts=tuple(concepts_list),
             source="setup_dynamic",
         )
         is_person_rel = _is_person_relation(name)
@@ -591,6 +659,7 @@ def _dynamic_setup_views(
     if frozen:
         with _SETUP_SCHEMA_CACHE_LOCK:
             _SETUP_SCHEMA_CACHE[cache_key] = (monotonic(), frozen)
+            _SETUP_FK_CACHE[cache_key] = tuple(fk_edges)
     return frozen
 
 
@@ -699,6 +768,7 @@ def _select_prompt_views(
     views: tuple[GuardedView, ...],
     *,
     max_views: int = 28,
+    semantic_scores: dict[str, int] | None = None,
 ) -> tuple[GuardedView, ...]:
     """Select relevant tables/views for the SQL prompt without shrinking projection scope."""
     question_folded = question.casefold()
@@ -728,7 +798,7 @@ def _select_prompt_views(
         vname = view.catalog.view.lower()
         desc = (view.catalog.description or "").lower()
         col_names = {c.name.lower() for c in view.catalog.columns}
-        score = 0
+        score = int((semantic_scores or {}).get(vname, 0))
         if view in matching_views:
             score += 40
         if vname.startswith(_DOMAIN_PREFIXES):
@@ -786,3 +856,165 @@ def _is_person_relation(relation_name: str) -> bool:
     """Return True when a table/view represents people (so bare `name` stays PERSON_NAME)."""
     lowered = relation_name.lower()
     return any(tok in lowered for tok in _PERSON_RELATION_TOKENS)
+
+
+def _load_onboarding_enrichment(tenant_id: str) -> dict[str, dict]:
+    """Load Arabic concepts, descriptions and safe lookup values from active onboarding pgvector."""
+    now = monotonic()
+    with _SETUP_SCHEMA_CACHE_LOCK:
+        cached = _ONBOARDING_ENRICH_CACHE.get(tenant_id)
+        if cached is not None and (now - cached[0]) < _ONBOARDING_ENRICH_TTL_SECONDS:
+            return cached[1]
+
+    cfg = get_settings()
+    if not cfg.database_url or not str(cfg.database_url).startswith(("postgresql://", "postgres://")):
+        return {}
+
+    enriched: dict[str, dict] = {}
+    try:
+        with psycopg.connect(cfg.database_url, connect_timeout=4) as conn, conn.cursor() as cur:
+            cur.execute("SET TRANSACTION READ ONLY")
+            cur.execute("SET LOCAL statement_timeout = '3s'")
+            cur.execute(
+                """
+                SELECT technical_name, label_ar, description_ar,
+                       concepts, synonyms, metadata_payload
+                FROM onboarding_semantic_entries
+                WHERE tenant_id = %s
+                  AND indexing_state = 'indexed'
+                  AND entry_type IN ('table', 'view')
+                  AND lower(COALESCE(classification, 'public')) NOT IN ('blacklist', 'restricted')
+                LIMIT 1000
+                """,
+                (tenant_id,),
+            )
+            for tname, label_ar, desc_ar, concepts, synonyms, payload in cur.fetchall():
+                key = str(tname or "").strip().lower()
+                if not key:
+                    continue
+                terms: list[str] = []
+                for item in (label_ar, *(concepts or ()), *(synonyms or ())):
+                    cleaned = str(item or "").strip()
+                    if cleaned and cleaned not in terms:
+                        terms.append(cleaned)
+                samples: dict[str, list[str]] = {}
+                is_person = _is_person_relation(key)
+                if isinstance(payload, dict):
+                    for col in payload.get("columns") or ():
+                        if not isinstance(col, dict):
+                            continue
+                        cname = str(col.get("name") or "").strip()
+                        if not cname:
+                            continue
+                        kind = (
+                            FieldKind.UNCLASSIFIED
+                            if (cname.lower() == "name" and not is_person)
+                            else classify_field({"name": cname}).kind
+                        )
+                        if kind is not FieldKind.UNCLASSIFIED:
+                            continue
+                        vals = [
+                            str(v).strip()
+                            for v in (col.get("categorical_values") or ())
+                            if str(v or "").strip()
+                            and len(str(v).strip()) <= 60
+                            and redact_text(str(v).strip()) == str(v).strip()
+                        ][:8]
+                        if vals:
+                            samples[cname] = vals
+                enriched[key] = {
+                    "label_ar": str(label_ar or "").strip(),
+                    "description_ar": str(desc_ar or "").strip(),
+                    "concepts": tuple(terms[:12]),
+                    "samples": samples,
+                }
+    except Exception:  # noqa: BLE001
+        return {}
+
+    with _SETUP_SCHEMA_CACHE_LOCK:
+        _ONBOARDING_ENRICH_CACHE[tenant_id] = (monotonic(), enriched)
+    return enriched
+
+
+def _semantic_vector_table_scores(tenant_id: str, question: str) -> dict[str, int]:
+    """Boost relevant tables using the tenant's active pgvector onboarding index (fail-safe)."""
+    enrichment = _load_onboarding_enrichment(tenant_id)
+    if not enrichment:
+        return {}
+    try:
+        from app.services.embeddings import embed_text
+
+        vec = embed_text(question)
+        if not vec:
+            return {}
+        repo = PgVectorSemanticRepository()
+        hits = repo.search(
+            tenant_id=tenant_id,
+            query_embedding=vec,
+            limit=12,
+            entry_types=("table", "view", "concept"),
+        )
+        scores: dict[str, int] = {}
+        for rank, hit in enumerate(hits):
+            name = str(getattr(hit.entry, "technical_name", "") or "").strip().lower()
+            if not name and "." in str(getattr(hit.entry, "schema_qualified_name", "")):
+                name = str(hit.entry.schema_qualified_name).split(".")[-1].strip().lower()
+            if not name:
+                continue
+            boost = max(25, 95 - rank * 6)
+            scores[name] = max(scores.get(name, 0), boost)
+        return scores
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _format_join_graph(
+    tenant_id: str,
+    allowed_views: tuple[str, ...] | None,
+    prompt_views: tuple[GuardedView, ...],
+    *,
+    max_edges: int = 30,
+) -> str:
+    """Format verified PostgreSQL FK join edges connecting the selected prompt tables."""
+    requested = tuple(sorted({v.strip() for v in (allowed_views or ()) if v.strip()}))
+    with _SETUP_SCHEMA_CACHE_LOCK:
+        edges = _SETUP_FK_CACHE.get((tenant_id, requested), ())
+    if not edges:
+        return ""
+    active = {v.catalog.view.lower() for v in prompt_views}
+    lines: list[str] = []
+    for src, scol, tgt, tcol in edges:
+        if src.lower() in active and tgt.lower() in active:
+            lines.append(f"public.{src}.{scol} = public.{tgt}.{tcol}")
+            if len(lines) >= max_edges:
+                break
+    if not lines:
+        return ""
+    return "العلاقات المؤكدة بين الجداول (JOIN):\n" + "\n".join(lines)
+
+
+def _format_reference_values(
+    tenant_id: str,
+    prompt_views: tuple[GuardedView, ...],
+    *,
+    max_lines: int = 12,
+) -> str:
+    """Include safe non-PII lookup values (e.g. course names) from onboarding metadata."""
+    enrichment = _load_onboarding_enrichment(tenant_id)
+    if not enrichment:
+        return ""
+    lines: list[str] = []
+    for view in prompt_views:
+        meta = enrichment.get(view.catalog.view.lower())
+        if not meta:
+            continue
+        for cname, vals in (meta.get("samples") or {}).items():
+            joined = "، ".join(vals[:8])
+            lines.append(f"{view.qualified}.{cname}: [{joined}]")
+            if len(lines) >= max_lines:
+                break
+        if len(lines) >= max_lines:
+            break
+    if not lines:
+        return ""
+    return "قيم مرجعية فعلية في القاعدة:\n" + "\n".join(lines)

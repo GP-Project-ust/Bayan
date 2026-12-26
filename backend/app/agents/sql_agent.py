@@ -252,6 +252,84 @@ def _extract_sql_from_response(content: str | list) -> str:
 # عقدة وكيل SQL — نقطة الدخول الرئيسية في مخطط LangGraph
 # ---------------------------------------------------------------------------
 
+
+_REJECTION_HINTS: dict[str, str] = {
+    "cast_not_supported": (
+        "رُفض الاستعلام لأن التحويل (CAST أو ::) غير مسموح. "
+        "أزل أي CAST أو :: واستخدم مقارنة مباشرة أو ILIKE."
+    ),
+    "subquery_not_allowed": (
+        "رُفض الاستعلام لوجود استعلام فرعي متداخل. "
+        "استبدله بـ JOIN مباشر أو WITH غير تكرارية."
+    ),
+    "select_distinct_not_allowed": (
+        "رُفض الاستعلام لأن SELECT DISTINCT غير مسموح. "
+        "استخدم GROUP BY على الأعمدة المطلوبة أو COUNT(DISTINCT id) للعد."
+    ),
+    "join_requires_on": (
+        "رُفض الاستعلام لأن JOIN يجب أن يحتوي على شرط ON صريح (بدون USING)."
+    ),
+    "unknown_table": (
+        "رُفض الاستعلام لوجود جدول أو مشهد غير موجود في القائمة المسموحة. "
+        "التزم بالأسماء الموجودة حرفياً في المخطط."
+    ),
+    "sql_syntax_error": (
+        "رُفض الاستعلام لخطأ في صياغة PostgreSQL. اكتب SELECT واحداً سليماً بلا شرح."
+    ),
+    "only_single_select_allowed": (
+        "رُفض الاستعلام لأنه يجب كتابة عبارة SELECT واحدة فقط."
+    ),
+}
+
+
+def _is_empty_or_zero_result(rows: list[dict[str, Any]]) -> bool:
+    """Return True if SQL succeeded with 0 rows or a single 0 aggregate count."""
+    if not rows:
+        return True
+    if len(rows) == 1 and len(rows[0]) == 1:
+        val = next(iter(rows[0].values()))
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and val == 0:
+            return True
+    return False
+
+
+def _extract_text_filter_target(sql: str) -> tuple[str, str] | None:
+    """Extract (table_name, column_name) from the first string WHERE filter (ILIKE/LIKE/=)."""
+    try:
+        stmt = sqlglot.parse_one(sql, read="postgres")
+    except Exception:
+        return None
+    where = stmt.args.get("where")
+    if where is None:
+        return None
+    aliases: dict[str, str] = {}
+    tables_order: list[str] = []
+    for tbl in stmt.find_all(exp.Table):
+        tname = (tbl.name or "").strip()
+        if not tname:
+            continue
+        alias = (tbl.alias or tname).strip().lower()
+        aliases[alias] = tname
+        tables_order.append(tname)
+    if not tables_order:
+        return None
+    for node in where.walk():
+        if isinstance(node, (exp.ILike, exp.Like, exp.EQ)):
+            left, right = node.this, node.expression
+            if isinstance(left, exp.Column) and isinstance(right, exp.Literal) and right.is_string:
+                col_name = (left.name or "").strip()
+                tbl_alias = (left.table or "").strip().lower()
+                target_tbl = aliases.get(tbl_alias) if tbl_alias else (
+                    tables_order[0] if len(tables_order) == 1 else None
+                )
+                if (
+                    target_tbl and col_name
+                    and col_name.isidentifier() and target_tbl.isidentifier()
+                ):
+                    return target_tbl, col_name
+    return None
+
+
 def sql_agent_node(state: AgentState) -> dict:
     """Release only checked rows, sanitized summaries and a literal-free SQL preview."""
     started = time.perf_counter()
@@ -292,8 +370,10 @@ def sql_agent_node(state: AgentState) -> dict:
         llm = get_llm("sql")
         scene_name = state.get("scene_name") or ""
         last_reject_hint = "راجع المشاهد والأعمدة المسموحة واستخدم SELECT بسيط بلا استعلامات فرعية."
+        value_probed = False
+        is_mock = active_provider(get_settings()) == "mock"
         for attempt in range(1, MAX_ATTEMPTS + 1):
-            if active_provider(get_settings()) == "mock":
+            if is_mock:
                 query = gateway.mock_scene_sql(question, maximum)
             else:
                 if attempt > 1:
@@ -304,13 +384,49 @@ def sql_agent_node(state: AgentState) -> dict:
                 result = gateway.execute(query, maximum)
             except ProjectionRejected as exc:
                 reason = str(exc).strip()
-                if reason and len(reason) <= 120:
+                if reason in _REJECTION_HINTS:
+                    last_reject_hint = _REJECTION_HINTS[reason]
+                elif reason and len(reason) <= 120:
                     last_reject_hint = (
                         f"رُفض الاستعلام السابق ({reason}). اكتب SELECT واحدًا بسيطًا "
                         "بأسماء الأعمدة الصريحة دون SELECT * أو استعلامات فرعية."
                     )
                 continue
             rows = result.rows
+            # Inspect -> Refine: if a text filter returned 0 rows/count=0, probe real lookup values
+            if (
+                not is_mock
+                and not value_probed
+                and attempt < MAX_ATTEMPTS
+                and _is_empty_or_zero_result(rows)
+            ):
+                target = _extract_text_filter_target(query)
+                if target is not None:
+                    value_probed = True
+                    probe_tbl, probe_col = target
+                    try:
+                        probe_sql = (
+                            f"SELECT {probe_col} FROM {probe_tbl} "
+                            f"GROUP BY {probe_col} ORDER BY {probe_col} LIMIT 40"
+                        )
+                        probe_res = gateway.execute(probe_sql, 40)
+                        found_vals = [
+                            str(r.get(probe_col)).strip()
+                            for r in probe_res.rows
+                            if r.get(probe_col) is not None
+                            and str(r.get(probe_col)).strip() not in ("", "***")
+                        ][:30]
+                        if found_vals:
+                            vals_text = "، ".join(found_vals)
+                            last_reject_hint = (
+                                f"الاستعلام السابق أعاد 0 نتيجة لأن نص التصفية في "
+                                f"{probe_tbl}.{probe_col} لا يطابق القيم المخزنة فعلياً. "
+                                f"القيم الحقيقية الموجودة في القاعدة هي: [{vals_text}]. "
+                                "أعد كتابة الاستعلام باستخدام القيمة المطابقة فعلياً."
+                            )
+                            continue
+                    except Exception:
+                        pass
             lines = [f"عدد النتائج: {len(rows)}" if rows else "لم يتم العثور على صفوف مطابقة."]
             for row in rows[:10]:
                 lines.append(" | ".join(f"{k}: {v}" for k, v in row.items()))
