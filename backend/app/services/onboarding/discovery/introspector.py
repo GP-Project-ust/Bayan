@@ -155,6 +155,300 @@ class PostgresIntrospectionError(RuntimeError):
         self.retryable = retryable
 
 
+
+
+def _read_postgresql_metadata_bulk(
+    execute: Callable[[str, tuple[Any, ...]], None],
+    cursor: Any,
+    *,
+    target_schemas: List[str],
+    table_rows: List[Any],
+    max_columns_per_object: int,
+    deadline: Optional[float],
+    sample_categorical_values: bool,
+) -> List[Dict[str, Any]]:
+    """استخراج المخطط باستعلامات مجمّعة (8 استعلامات إجمالاً) لتفادي N+1 عبر الشبكة السحابية."""
+    if len(target_schemas) == 1:
+        info_clause = "table_schema = %s"
+        nsp_clause = "n.nspname = %s"
+        vn_clause = "vn.nspname = %s"
+        schema_params: tuple[Any, ...] = (target_schemas[0],)
+    else:
+        info_clause = "table_schema = ANY(%s)"
+        nsp_clause = "n.nspname = ANY(%s)"
+        vn_clause = "vn.nspname = ANY(%s)"
+        schema_params = (target_schemas,)
+
+    # 1. جميع الأعمدة دفعة واحدة
+    execute(
+        f"SELECT table_schema, table_name, column_name, data_type, is_nullable, "
+        f"column_default, ordinal_position "
+        f"FROM information_schema.columns WHERE {info_clause} "
+        f"ORDER BY table_schema, table_name, ordinal_position",
+        schema_params,
+    )
+    columns_by_obj: Dict[tuple[str, str], List[Any]] = {}
+    for row in cursor.fetchall():
+        key = (str(row[0]), str(row[1]))
+        columns_by_obj.setdefault(key, []).append(row[2:])
+
+    # 2. تعليقات الأعمدة والأنواع المنسّقة دفعة واحدة
+    execute(
+        f"SELECT n.nspname, c.relname, a.attname, col_description(a.attrelid, a.attnum), "
+        f"pg_catalog.format_type(a.atttypid, a.atttypmod) "
+        f"FROM pg_catalog.pg_attribute a "
+        f"JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
+        f"JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        f"WHERE {nsp_clause} AND c.relkind IN ('r', 'p', 'v', 'm', 'f') "
+        f"AND a.attnum > 0 AND NOT a.attisdropped",
+        schema_params,
+    )
+    col_comments_by_obj: Dict[tuple[str, str], Dict[str, Optional[str]]] = {}
+    fmt_types_by_obj: Dict[tuple[str, str], Dict[str, str]] = {}
+    for row in cursor.fetchall():
+        key = (str(row[0]), str(row[1]))
+        col_name = str(row[2])
+        col_comments_by_obj.setdefault(key, {})[col_name] = row[3]
+        if row[4]:
+            fmt_types_by_obj.setdefault(key, {})[col_name] = str(row[4])
+
+    # 3. تعليقات الجداول وعدد الصفوف التقريبي دفعة واحدة
+    execute(
+        f"SELECT n.nspname, c.relname, obj_description(c.oid, 'pg_class'), "
+        f"CASE WHEN c.reltuples < 0 THEN NULL ELSE c.reltuples::bigint END "
+        f"FROM pg_catalog.pg_class c "
+        f"JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        f"WHERE {nsp_clause} AND c.relkind IN ('r', 'p', 'v', 'm', 'f')",
+        schema_params,
+    )
+    table_comment_by_obj: Dict[tuple[str, str], Optional[str]] = {}
+    row_count_by_obj: Dict[tuple[str, str], Optional[int]] = {}
+    for row in cursor.fetchall():
+        key = (str(row[0]), str(row[1]))
+        table_comment_by_obj[key] = row[2] if row[2] else None
+        row_count_by_obj[key] = max(0, int(row[3])) if row[3] is not None else None
+
+    # 4. المفاتيح الأساسية والفريدة دفعة واحدة
+    execute(
+        f"SELECT n.nspname, t.relname, con.contype::text, con.conname, a.attname, "
+        f"keys.ordinality, con.oid "
+        f"FROM pg_catalog.pg_constraint con "
+        f"JOIN pg_catalog.pg_class t ON t.oid = con.conrelid "
+        f"JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace "
+        f"CROSS JOIN LATERAL unnest(con.conkey) WITH ORDINALITY keys(attnum, ordinality) "
+        f"JOIN pg_catalog.pg_attribute a "
+        f"ON a.attrelid = t.oid AND a.attnum = keys.attnum AND NOT a.attisdropped "
+        f"WHERE con.contype IN ('p', 'u') AND {nsp_clause} "
+        f"AND t.relkind IN ('r', 'p') AND a.attnum > 0 "
+        f"ORDER BY n.nspname, t.relname, con.conname, con.oid, keys.ordinality",
+        schema_params,
+    )
+    pk_grouped: Dict[tuple[str, str], Dict[tuple[Any, str], List[str]]] = {}
+    uq_grouped: Dict[tuple[str, str], Dict[tuple[Any, str], List[str]]] = {}
+    for row in cursor.fetchall():
+        key = (str(row[0]), str(row[1]))
+        ctype = str(row[2]).strip().lower()
+        cname = str(row[3])
+        col_name = str(row[4])
+        con_key = (row[6], cname)
+        target = pk_grouped if ctype == "p" else uq_grouped
+        target.setdefault(key, {}).setdefault(con_key, []).append(col_name)
+
+    # 5. المفاتيح الأجنبية دفعة واحدة
+    execute(
+        f"SELECT n.nspname, t.relname, con.conname, sa.attname, fn.nspname, fc.relname, "
+        f"fa.attname, keys.ordinality, con.confupdtype::text, con.confdeltype::text, con.oid "
+        f"FROM pg_catalog.pg_constraint con "
+        f"JOIN pg_catalog.pg_class t ON t.oid = con.conrelid "
+        f"JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace "
+        f"CROSS JOIN LATERAL unnest(con.conkey, con.confkey) "
+        f"WITH ORDINALITY keys(src_attnum, tgt_attnum, ordinality) "
+        f"JOIN pg_catalog.pg_attribute sa "
+        f"ON sa.attrelid = t.oid AND sa.attnum = keys.src_attnum AND NOT sa.attisdropped "
+        f"JOIN pg_catalog.pg_class fc ON fc.oid = con.confrelid "
+        f"JOIN pg_catalog.pg_namespace fn ON fn.oid = fc.relnamespace "
+        f"JOIN pg_catalog.pg_attribute fa "
+        f"ON fa.attrelid = fc.oid AND fa.attnum = keys.tgt_attnum AND NOT fa.attisdropped "
+        f"WHERE con.contype = 'f' AND {nsp_clause} "
+        f"AND t.relkind IN ('r', 'p') AND fc.relkind IN ('r', 'p') "
+        f"AND fn.nspname NOT IN ('pg_catalog', 'information_schema') "
+        f"AND LEFT(fn.nspname, 8) NOT IN ('pg_toast', 'pg_temp_') "
+        f"AND sa.attnum > 0 AND fa.attnum > 0 "
+        f"ORDER BY n.nspname, t.relname, con.conname, con.oid, keys.ordinality",
+        schema_params,
+    )
+    fk_grouped: Dict[tuple[str, str], Dict[tuple[Any, str], List[Any]]] = {}
+    for row in cursor.fetchall():
+        target_schema = str(row[4])
+        if target_schema in SYSTEM_SCHEMAS or target_schema.startswith(("pg_toast", "pg_temp_")):
+            continue
+        key = (str(row[0]), str(row[1]))
+        cname = str(row[2])
+        con_key = (row[10], cname)
+        fk_grouped.setdefault(key, {}).setdefault(con_key, []).append(row)
+
+    # 6. الفهارس دفعة واحدة
+    execute(
+        f"SELECT n.nspname, t.relname, i.relname, a.attname, ix.indisunique, ix.indisprimary, "
+        f"keys.ordinality "
+        f"FROM pg_catalog.pg_class t "
+        f"JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace "
+        f"JOIN pg_catalog.pg_index ix ON t.oid = ix.indrelid "
+        f"JOIN pg_catalog.pg_class i ON i.oid = ix.indexrelid "
+        f"JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY keys(attnum, ordinality) ON true "
+        f"JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = keys.attnum "
+        f"WHERE {nsp_clause} AND a.attnum > 0 AND NOT a.attisdropped "
+        f"ORDER BY n.nspname, t.relname, i.relname, keys.ordinality",
+        schema_params,
+    )
+    indexes_by_obj: Dict[tuple[str, str], Dict[str, Dict[str, Any]]] = {}
+    for row in cursor.fetchall():
+        key = (str(row[0]), str(row[1]))
+        idx_name = str(row[2])
+        idx_map = indexes_by_obj.setdefault(key, {})
+        idx_entry = idx_map.setdefault(
+            idx_name,
+            {
+                "name": idx_name,
+                "columns": [],
+                "unique": bool(row[4]),
+                "primary": bool(row[5]),
+            },
+        )
+        idx_entry["columns"].append(str(row[3]))
+
+    # 7. اعتماديات المشاهد دفعة واحدة (عند وجود مشاهد فقط)
+    has_views = any(
+        len(tr) > 2 and "VIEW" in str(tr[2]).upper() for tr in table_rows
+    )
+    deps_by_obj: Dict[tuple[str, str], List[str]] = {}
+    if has_views:
+        execute(
+            f"SELECT DISTINCT vn.nspname, vc.relname, tn.nspname, tc.relname "
+            f"FROM pg_catalog.pg_class vc "
+            f"JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace "
+            f"JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = vc.oid "
+            f"JOIN pg_catalog.pg_depend d "
+            f"ON d.objid = rw.oid AND d.classid = 'pg_catalog.pg_rewrite'::regclass "
+            f"JOIN pg_catalog.pg_class tc "
+            f"ON tc.oid = d.refobjid AND d.refclassid = 'pg_catalog.pg_class'::regclass "
+            f"JOIN pg_catalog.pg_namespace tn ON tn.oid = tc.relnamespace "
+            f"WHERE {vn_clause} AND vc.relkind = 'v' "
+            f"AND tc.oid <> vc.oid AND tc.relkind IN ('r', 'p', 'v', 'm', 'f') "
+            f"AND tn.nspname NOT IN ('pg_catalog', 'information_schema') "
+            f"AND LEFT(tn.nspname, 8) NOT IN ('pg_toast', 'pg_temp_') "
+            f"ORDER BY vn.nspname, vc.relname, tn.nspname, tc.relname",
+            schema_params,
+        )
+        for row in cursor.fetchall():
+            if row and row[3] and str(row[2]) not in SYSTEM_SCHEMAS:
+                key = (str(row[0]), str(row[1]))
+                deps_by_obj.setdefault(key, []).append(f"{row[2]}.{row[3]}")
+
+    objects: List[Dict[str, Any]] = []
+    for table_row in table_rows:
+        schema_name, table_name = str(table_row[0]), str(table_row[1])
+        if schema_name in SYSTEM_SCHEMAS:
+            continue
+        key = (schema_name, table_name)
+        raw_table_type = str(table_row[2]).upper() if len(table_row) > 2 else "BASE TABLE"
+        object_type = "view" if "VIEW" in raw_table_type else "table"
+
+        column_rows = columns_by_obj.get(key, [])
+        if len(column_rows) > max_columns_per_object:
+            raise ValueError(f"عدد أعمدة الكائن {schema_name}.{table_name} يتجاوز الحد المسموح به.")
+
+        column_comments = col_comments_by_obj.get(key, {})
+        formatted_types = fmt_types_by_obj.get(key, {})
+        table_comment = table_comment_by_obj.get(key)
+        approximate_row_count = row_count_by_obj.get(key) if object_type == "table" else None
+
+        if object_type == "table":
+            primary_keys = [
+                {"name": cname, "columns": cols}
+                for (_, cname), cols in pk_grouped.get(key, {}).items()
+            ]
+            unique_constraints = [
+                {"name": cname, "columns": cols}
+                for (_, cname), cols in uq_grouped.get(key, {}).items()
+            ]
+            foreign_keys: List[Dict[str, Any]] = []
+            for (_, cname), matching in fk_grouped.get(key, {}).items():
+                first = matching[0]
+                foreign_keys.append(
+                    {
+                        "name": cname,
+                        "columns": [str(r[3]) for r in matching],
+                        "target_schema": str(first[4]),
+                        "target_table": str(first[5]),
+                        "target_columns": [str(r[6]) for r in matching],
+                        "on_update": _map_fk_action(first[8]),
+                        "on_delete": _map_fk_action(first[9]),
+                    }
+                )
+        else:
+            primary_keys = []
+            unique_constraints = []
+            foreign_keys = []
+
+        primary_columns = {col for pk in primary_keys for col in pk.get("columns", [])}
+        foreign_columns = {col for fk in foreign_keys for col in fk.get("columns", [])}
+        unique_columns = {col for uq in unique_constraints for col in uq.get("columns", [])}
+
+        columns = []
+        for row in column_rows:
+            col_name = str(row[0])
+            raw_type = str(row[1] or "unknown")
+            resolved_type = (
+                formatted_types.get(col_name, raw_type)
+                if raw_type.upper() in ("USER-DEFINED", "ARRAY", "UNKNOWN")
+                else raw_type
+            )
+            columns.append(
+                {
+                    "name": col_name,
+                    "data_type": resolved_type or "unknown",
+                    "nullable": str(row[2]).upper() == "YES",
+                    "default": row[3],
+                    "ordinal_position": int(row[4]),
+                    "comment": column_comments.get(col_name),
+                    "primary_key": col_name in primary_columns,
+                    "foreign_key": col_name in foreign_columns,
+                    "unique": col_name in unique_columns,
+                }
+            )
+
+        dependencies = (
+            sorted(dict.fromkeys(deps_by_obj.get(key, [])))
+            if object_type == "view"
+            else []
+        )
+        indexes_list = list(indexes_by_obj.get(key, {}).values()) if object_type == "table" else []
+
+        objects.append(
+            {
+                "schema": schema_name,
+                "name": table_name,
+                "comment": table_comment,
+                "object_type": object_type,
+                "approximate_row_count": approximate_row_count,
+                "dependencies": dependencies,
+                "columns": columns,
+                "primary_keys": primary_keys,
+                "foreign_keys": foreign_keys,
+                "unique_constraints": unique_constraints,
+                "indexes": indexes_list,
+            }
+        )
+
+    if sample_categorical_values:
+        # سقف 8 ثوانٍ لعيّنات القيم الفئوية حتى لا تبطّئ الاكتشاف عبر قواعد السحابة
+        cat_cap = time.monotonic() + 8.0
+        cat_deadline = min(deadline, cat_cap) if deadline is not None else cat_cap
+        sample_objects_categorical_values(cursor, objects, deadline=cat_deadline)
+    return objects
+
+
 def read_postgresql_metadata(
     cursor: Any,
     schemas: Sequence[str],
@@ -163,6 +457,7 @@ def read_postgresql_metadata(
     max_objects: int = 1000,
     max_columns_per_object: int = 500,
     sample_categorical_values: bool = False,
+    bulk_mode: bool = False,
 ) -> List[Dict[str, Any]]:
     """استخراج المخطط الخام الموحد من ``information_schema`` و``pg_catalog``.
 
@@ -244,6 +539,17 @@ def read_postgresql_metadata(
         )
     if len(table_rows) > max_objects:
         raise ValueError("عدد الجداول والمشاهد يتجاوز الحد المسموح به للاكتشاف.")
+
+    if bulk_mode:
+        return _read_postgresql_metadata_bulk(
+            execute,
+            cursor,
+            target_schemas=target_schemas,
+            table_rows=table_rows,
+            max_columns_per_object=max_columns_per_object,
+            deadline=deadline,
+            sample_categorical_values=sample_categorical_values,
+        )
 
     objects: List[Dict[str, Any]] = []
     for table_row in table_rows:
@@ -448,6 +754,7 @@ class PostgresIntrospector:
                         max_objects=settings.max_objects,
                         max_columns_per_object=settings.max_columns_per_object,
                         sample_categorical_values=sample_categorical_values,
+                        bulk_mode=(self._connect_fn is None),
                     )
             finally:
                 connection.rollback()
