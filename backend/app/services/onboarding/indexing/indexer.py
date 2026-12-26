@@ -73,8 +73,8 @@ class SemanticIndexer:
         # كتابة تدريجية قابلة للاستئناف: كل دفعة تُضمَّن وتُحفظ فوراً بمعاملتها
         # الخاصة — فإذا قُطعت الفهرسة (مهلة سحابية أو حد معدل) تُكمل إعادة
         # المحاولة من حيث توقفت بدل إعادة تضمين كل شيء من الصفر.
-        write_chunk = 48
-        upserts: list[IndexedRecord] = []
+        write_chunk = 128
+        upserts_count = 0
         for start in range(0, len(to_embed), write_chunk):
             chunk = to_embed[start : start + write_chunk]
             chunk_vectors = self.embedder.embed_texts(
@@ -90,7 +90,7 @@ class SemanticIndexer:
                 upserts=chunk_upserts,
                 retire_ids=[],
             )
-            upserts.extend(chunk_upserts)
+            upserts_count += len(chunk_upserts)
 
         current_ids = {entry.entry_id for entry in entries}
         retire_ids = sorted(
@@ -98,7 +98,7 @@ class SemanticIndexer:
             for entry_id, state in existing.items()
             if state.indexing_state == "indexed" and entry_id not in current_ids
         )
-        if retire_ids or not upserts:
+        if retire_ids or upserts_count == 0:
             self.repository.apply_changes(
                 tenant_id=tenant_id,
                 source_id=source_id,

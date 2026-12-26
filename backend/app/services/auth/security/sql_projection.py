@@ -20,7 +20,7 @@ _NODES = {
     exp.And, exp.Or, exp.Not, exp.Is, exp.In, exp.Between, exp.Like, exp.ILike,
     exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE,
     exp.Add, exp.Sub, exp.Mul, exp.Div, exp.Mod, exp.DPipe,
-    exp.Count, exp.Sum, exp.Min, exp.Max, exp.Avg, exp.Round, exp.Abs,
+    exp.Count, exp.Distinct, exp.Sum, exp.Min, exp.Max, exp.Avg, exp.Round, exp.Abs,
     exp.Lower, exp.Upper, exp.Length, exp.Concat, exp.Coalesce,
 }
 _PUBLIC = FieldKind.UNCLASSIFIED
@@ -163,6 +163,8 @@ def _select(stmt, catalog, scopes, relations) -> tuple[OutputField, ...]:
             _identifier(node)
         if isinstance(node, exp.TableAlias) and node.args.get("columns"):
             raise denied()
+        if isinstance(node, exp.Distinct) and not isinstance(node.parent, exp.Count):
+            raise denied()
         if isinstance(node, exp.Star) and (
             any(node.args.values()) or not isinstance(node.parent, (exp.Select, exp.Count))
         ):
@@ -244,6 +246,10 @@ def _select(stmt, catalog, scopes, relations) -> tuple[OutputField, ...]:
         kind = _PUBLIC
         if isinstance(expr, exp.Column):
             kind = resolve(expr)
+        elif isinstance(expr, exp.Count) and all(
+            k in (_PUBLIC, FieldKind.PERSONAL_IDENTIFIER) for k in kinds
+        ):
+            kind = _PUBLIC
         elif any(k is not _PUBLIC for k in kinds):
             kind = FieldKind.SENSITIVE
         label = classify_field({"name": name}).kind
@@ -273,8 +279,12 @@ def _select(stmt, catalog, scopes, relations) -> tuple[OutputField, ...]:
                     # A quoted spelling that differs might resolve to an input column.
                     if _identifier(col.this) not in {f.name for f in fields}:
                         raise denied()
-                elif resolve(col) is not _PUBLIC:
-                    raise denied()
+                else:
+                    col_kind = resolve(col)
+                    if key == "joins" and col_kind is FieldKind.PERSONAL_IDENTIFIER:
+                        continue
+                    if col_kind is not _PUBLIC:
+                        raise denied()
 
     stmt.set("expressions", projections)
     return tuple(fields)

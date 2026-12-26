@@ -145,10 +145,23 @@ def normalize_domain_analysis(
         if not 0.0 <= confidence <= 1.0:
             raise DomainProposalValidationError(f"ثقة التصنيف خارج النطاق [0..1]: {confidence}")
 
-        column_refs = [
-            str(item).strip() for item in raw.get("column_refs") or [] if str(item).strip()
-        ]
-        bad_cols = [ref for ref in column_refs if ref not in valid_column_refs[table_ref]]
+        valid_cols_for_table = valid_column_refs[table_ref]
+        col_by_short_name = {
+            ref.rsplit("::", 1)[-1].rsplit(".", 1)[-1]: ref
+            for ref in valid_cols_for_table
+        }
+        column_refs = []
+        bad_cols = []
+        for item in raw.get("column_refs") or []:
+            raw_ref = str(item).strip()
+            if not raw_ref:
+                continue
+            if raw_ref in valid_cols_for_table:
+                column_refs.append(raw_ref)
+            elif raw_ref in col_by_short_name:
+                column_refs.append(col_by_short_name[raw_ref])
+            else:
+                bad_cols.append(raw_ref)
         if bad_cols:
             raise DomainProposalValidationError(
                 f"مرجع عمود غير موجود في {table_ref}: {bad_cols[0]}"
