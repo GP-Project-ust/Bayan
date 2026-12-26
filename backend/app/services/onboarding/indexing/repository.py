@@ -205,6 +205,7 @@ class PgVectorSemanticRepository:
                         "SELECT pg_advisory_xact_lock(hashtext(%s))",
                         (f"bayan:semantic:{tenant_id}:{source_id}",),
                     )
+                    batch_rows = []
                     for item in upserts:
                         entry = item.entry
                         if entry.tenant_id != tenant_id or entry.source_id != source_id:
@@ -224,8 +225,32 @@ class PgVectorSemanticRepository:
                             },
                             ensure_ascii=False,
                         )
-                        cur.execute(
-                            """
+                        batch_rows.append(
+                            (
+                                entry.entry_id,
+                                entry.tenant_id,
+                                entry.source_id,
+                                entry.schema_name,
+                                entry.schema_qualified_name,
+                                entry.object_ref,
+                                entry.entry_type,
+                                entry.technical_name,
+                                entry.label_ar,
+                                entry.description_ar,
+                                entry.description_source,
+                                entry.classification,
+                                entry.searchable_text,
+                                payload_json,
+                                entry.metadata_fingerprint,
+                                entry.content_hash,
+                                entry.embedding_config_id,
+                                entry.catalog_version,
+                                entry.rules_version,
+                                vector_lit,
+                            )
+                        )
+                    if batch_rows:
+                        upsert_sql = """
                             INSERT INTO onboarding_semantic_entries (
                                 entry_id, tenant_id, source_id, schema_name,
                                 schema_qualified_name, object_ref, entry_type,
@@ -258,30 +283,12 @@ class PgVectorSemanticRepository:
                                 retired_at = NULL,
                                 updated_at = NOW(),
                                 embedding = EXCLUDED.embedding
-                            """,
-                            (
-                                entry.entry_id,
-                                entry.tenant_id,
-                                entry.source_id,
-                                entry.schema_name,
-                                entry.schema_qualified_name,
-                                entry.object_ref,
-                                entry.entry_type,
-                                entry.technical_name,
-                                entry.label_ar,
-                                entry.description_ar,
-                                entry.description_source,
-                                entry.classification,
-                                entry.searchable_text,
-                                payload_json,
-                                entry.metadata_fingerprint,
-                                entry.content_hash,
-                                entry.embedding_config_id,
-                                entry.catalog_version,
-                                entry.rules_version,
-                                vector_lit,
-                            ),
-                        )
+                        """
+                        if hasattr(cur, "executemany"):
+                            cur.executemany(upsert_sql, batch_rows)
+                        else:
+                            for row_params in batch_rows:
+                                cur.execute(upsert_sql, row_params)
 
                     if retire_ids:
                         cur.execute(

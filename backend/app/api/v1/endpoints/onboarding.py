@@ -1232,16 +1232,19 @@ def activate_org(
 ) -> Dict[str, Any]:
     service, bridge, _ = _get_workflow_runtime(request)
     return _exec(
-        lambda: (
-            enforce_tenant_header(organization_id, x_bayan_tenant_id),
-            activate_organization(
-                service,
-                organization_id,
-                operator_name=_request_principal(request).audit_actor,
-                handover_note=req.handover_note,
-                bridge=bridge,
-            ),
-        )[1]
+        lambda: _with_tenant_ai(
+            request,
+            lambda: (
+                enforce_tenant_header(organization_id, x_bayan_tenant_id),
+                activate_organization(
+                    service,
+                    organization_id,
+                    operator_name=_request_principal(request).audit_actor,
+                    handover_note=req.handover_note,
+                    bridge=bridge,
+                ),
+            )[1],
+        )
     )
 
 
@@ -1688,4 +1691,4 @@ def auto_activate_organization(
             "state_backend": getattr(request.app.state, "onboarding_state_backend", "memory"),
         }
 
-    return _exec(_run)
+    return _exec(lambda: _with_tenant_ai(request, _run))

@@ -303,7 +303,21 @@ def activate_organization(
                     "actor": actor,
                 }
             ],
-            "snapshots": [copy.deepcopy(catalog)],
+            "snapshots": (
+                [copy.deepcopy(catalog)]
+                if len(catalog) <= 100
+                else [
+                    [
+                        {
+                            "object_ref": t.get("object_ref"),
+                            "schema_qualified_name": t.get("schema_qualified_name"),
+                            "fingerprint": t.get("fingerprint"),
+                            "structural_fingerprint": t.get("structural_fingerprint"),
+                        }
+                        for t in catalog
+                    ]
+                ]
+            ),
             "async_job": {"status": "idle", "attempts": 0, "error": None},
         }
         org["updated_at"] = activated_at
