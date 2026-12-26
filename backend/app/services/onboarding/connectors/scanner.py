@@ -368,8 +368,8 @@ def _scan_postgresql_via_pr1(
     password: str,
     *,
     connect_fn: Optional[Callable[..., Any]] = None,
-    connect_timeout: int = 5,
-    statement_timeout_ms: int = 10000,
+    connect_timeout: Optional[int] = None,
+    statement_timeout_ms: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """استبطان PostgreSQL بإعادة استخدام PostgresIntrospector من PR-1 مباشرة دون أي ازدواج."""
     if not str(password or "").strip():
@@ -389,8 +389,22 @@ def _scan_postgresql_via_pr1(
         password=password,
         schemas=(schema,),
         ssl_mode=str(source.get("ssl_mode") or "prefer"),
-        connect_timeout_seconds=max(1, int(connect_timeout)),
-        statement_timeout_ms=max(1000, int(statement_timeout_ms)),
+        connect_timeout_seconds=max(
+            1,
+            int(
+                connect_timeout
+                if connect_timeout is not None
+                else float(os.getenv("BAYAN_DB_CONNECT_TIMEOUT", "15"))
+            ),
+        ),
+        statement_timeout_ms=max(
+            1000,
+            int(
+                statement_timeout_ms
+                if statement_timeout_ms is not None
+                else float(os.getenv("BAYAN_METADATA_TIMEOUT", "45")) * 1000
+            ),
+        ),
     )
     introspector = PostgresIntrospector(connect_fn=connect_fn)
     try:
