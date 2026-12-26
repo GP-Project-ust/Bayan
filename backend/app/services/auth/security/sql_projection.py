@@ -21,7 +21,7 @@ _NODES = {
     exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE,
     exp.Add, exp.Sub, exp.Mul, exp.Div, exp.Mod, exp.DPipe,
     exp.Count, exp.Distinct, exp.Sum, exp.Min, exp.Max, exp.Avg, exp.Round, exp.Abs,
-    exp.Lower, exp.Upper, exp.Length, exp.Concat, exp.Coalesce,
+    exp.Lower, exp.Upper, exp.Length, exp.Concat, exp.Coalesce, exp.Case, exp.If,
 }
 _PUBLIC = FieldKind.UNCLASSIFIED
 
@@ -295,3 +295,38 @@ def plan_projection(query: str, views: tuple[GuardedView, ...], cap: int) -> Pro
         return _compile(query, views, cap)
     except Exception:
         raise denied() from None
+
+
+def diagnose_projection_rejection(
+    query: str, views: tuple[GuardedView, ...],
+) -> str:
+    """Return a value-free, PII-free structural reason code when plan_projection rejects SQL."""
+    try:
+        statements = sqlglot.parse(query, read="postgres")
+    except Exception:
+        return "sql_syntax_error"
+    if len(statements) != 1 or type(statements[0]) not in (exp.Select, exp.Union):
+        return "only_single_select_allowed"
+    stmt = statements[0]
+    catalog_names = {v.catalog.view.lower() for v in views}
+    cte_names = {
+        c.alias_or_name.lower() for c in stmt.find_all(exp.CTE) if c.alias_or_name
+    }
+    for node in stmt.walk():
+        if isinstance(node, exp.Cast):
+            return "cast_not_supported"
+        if (
+            isinstance(node, exp.Select)
+            and node is not stmt
+            and not isinstance(node.parent, (exp.CTE, exp.Union))
+        ):
+            return "subquery_not_allowed"
+        if isinstance(node, exp.Distinct) and not isinstance(node.parent, exp.Count):
+            return "select_distinct_not_allowed"
+        if isinstance(node, exp.Join) and (not node.args.get("on") or node.args.get("using")):
+            return "join_requires_on"
+    for table in stmt.find_all(exp.Table):
+        tname = (table.name or "").lower()
+        if tname and tname not in catalog_names and tname not in cte_names:
+            return "unknown_table"
+    return "unsupported_projection"

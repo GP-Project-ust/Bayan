@@ -130,6 +130,54 @@ def _outliers(rows: list[dict[str, Any]], numeric: list[str]) -> list[dict[str, 
     return found
 
 
+
+
+def _category_shares(
+    rows: list[dict[str, Any]],
+    categorical: list[str],
+    numeric: list[str],
+    column_metadata: dict[str, Any] | None,
+) -> tuple[dict[str, float | int | str], list[str]]:
+    """Compute deterministic percentage shares and top-N concentration for grouped SQL results."""
+    if not categorical or not numeric or not (2 <= len(rows) <= 100):
+        return {}, []
+    cat_col = categorical[0]
+    num_col = next((c for c in numeric if additive(c, column_metadata)), None)
+    if num_col is None:
+        return {}, []
+    totals_by_cat: dict[str, float] = {}
+    for row in rows:
+        key = str(row.get(cat_col) or "").strip()
+        val = _finite_number(row.get(num_col))
+        if not key or key == "***" or val is None or val < 0:
+            continue
+        totals_by_cat[key] = totals_by_cat.get(key, 0.0) + val
+    if len(totals_by_cat) < 2:
+        return {}, []
+    grand_total = math.fsum(totals_by_cat.values())
+    if grand_total <= 0:
+        return {}, []
+    ranked = sorted(totals_by_cat.items(), key=lambda item: (-item[1], item[0]))
+    top_name, top_val = ranked[0]
+    top_pct = round((top_val / grand_total) * 100.0, 1)
+    top3_sum = math.fsum(v for _, v in ranked[:3])
+    top3_pct = round((top3_sum / grand_total) * 100.0, 1)
+    extra_metrics: dict[str, float | int | str] = {
+        f"{num_col}.top_category": top_name,
+        f"{num_col}.top_share_pct": top_pct,
+        f"{num_col}.top3_concentration_pct": top3_pct,
+    }
+    num_label = label(num_col, column_metadata)
+    top_summary = "، ".join(
+        f"{name} ({_fmt(val)} — {round((val / grand_total) * 100.0, 1)}%)"
+        for name, val in ranked[:3]
+    )
+    desc = f"توزيع {num_label} حسب الفئات: الأعلى {top_summary}."
+    if len(ranked) > 3:
+        desc += f" (تمثّل أعلى 3 فئات {top3_pct}% من الإجمالي)."
+    return extra_metrics, [desc]
+
+
 def _analysis(
     rows: list[dict[str, Any]], *, rows_truncated: bool = False,
     invalid_row_count: int = 0, column_metadata: dict[str, Any] | None = None,
@@ -163,6 +211,10 @@ def _analysis(
         if additive(column, column_metadata):
             parts.append(f"المجموع {_fmt(math.fsum(values))}")
         descriptions.append(f"{label(column, column_metadata)}: " + "، ".join(parts) + ".")
+
+    share_metrics, share_descs = _category_shares(rows, categorical, numeric, column_metadata)
+    metrics.update(share_metrics)
+    descriptions.extend(share_descs)
 
     trend = None
     if temporal and numeric:

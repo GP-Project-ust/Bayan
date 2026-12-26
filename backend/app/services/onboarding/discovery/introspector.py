@@ -8,6 +8,12 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 from .categorical import sample_objects_categorical_values
 from .settings import SYSTEM_SCHEMAS, PostgresConnectionSettings
 
+_ERP_PLUMBING_PREFIXES = (
+    "ir_", "bus_", "mail_", "base_", "web_", "res_config_", "auth_", "digest_",
+    "fetchmail_", "iap_", "report_", "sms_", "utm_", "wizard_", "rel_",
+)
+_LARGE_SCHEMA_THRESHOLD = 80
+
 _FK_ACTION_MAP: Dict[str, str] = {
     "a": "NO ACTION",
     "r": "RESTRICT",
@@ -345,6 +351,7 @@ def _read_postgresql_metadata_bulk(
                 key = (str(row[0]), str(row[1]))
                 deps_by_obj.setdefault(key, []).append(f"{row[2]}.{row[3]}")
 
+    is_large_erp = len(table_rows) > _LARGE_SCHEMA_THRESHOLD
     objects: List[Dict[str, Any]] = []
     for table_row in table_rows:
         schema_name, table_name = str(table_row[0]), str(table_row[1])
@@ -353,6 +360,13 @@ def _read_postgresql_metadata_bulk(
         key = (schema_name, table_name)
         raw_table_type = str(table_row[2]).upper() if len(table_row) > 2 else "BASE TABLE"
         object_type = "view" if "VIEW" in raw_table_type else "table"
+        if is_large_erp and object_type == "table":
+            lowered_tbl = table_name.lower()
+            est_rows = row_count_by_obj.get(key)
+            if lowered_tbl.startswith(_ERP_PLUMBING_PREFIXES) and (
+                est_rows is None or est_rows <= 0
+            ):
+                continue
 
         column_rows = columns_by_obj.get(key, [])
         if len(column_rows) > max_columns_per_object:
