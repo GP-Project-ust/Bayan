@@ -249,11 +249,15 @@ def activate_organization(
     operator_name: str,
     handover_note: str = "",
     bridge: Optional[SemanticKnowledgeBridge] = None,
+    table_card_mode: bool = False,
+    active_tables_only: bool = False,
+    purge_retired: bool = False,
+    allow_republish: bool = False,
 ) -> Dict[str, Any]:
     """تنفيذ بوابة التفعيل (المرحلة 6) ونشر المعرفة المعتمدة إلى pgvector و Catalog v2."""
     actor = validate_human_actor(operator_name, "اسم المشغل المعتمد")
     readiness = get_activation_readiness(service, organization_id)
-    if readiness["already_active"]:
+    if readiness["already_active"] and not allow_republish:
         raise ConflictError(
             "المؤسسة مفعّلة بالفعل؛ استخدم المزامنة في المرحلة 8 للتحديثات اللاحقة.",
             code="already_active",
@@ -333,7 +337,15 @@ def activate_organization(
                 "created_at": activated_at,
             },
         )
-        pub = bridge.publish_approved_organization(org)
+        if table_card_mode or active_tables_only or purge_retired:
+            pub = bridge.publish_approved_organization(
+                org,
+                table_card_mode=table_card_mode,
+                active_tables_only=active_tables_only,
+                purge_retired=purge_retired,
+            )
+        else:
+            pub = bridge.publish_approved_organization(org)
         org["activation"]["semantic_publication"] = {
             "tenant_id": pub.tenant_id,
             "source_ids": list(pub.source_ids),

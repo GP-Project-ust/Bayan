@@ -118,6 +118,8 @@ class SemanticEntryBuilder:
         source_id: str,
         embedding_config_id: str,
         approved_semantics: Mapping[str, Mapping[str, Any]] | None = None,
+        table_card_mode: bool = False,
+        active_tables_only: bool = False,
     ) -> list[SemanticEntry]:
         """توليد السجلات الدلالية المرتبة والمحكومة من تقرير الاكتشاف."""
         if not tenant_id.strip():
@@ -155,9 +157,32 @@ class SemanticEntryBuilder:
             if not more:
                 break
             blocked.update(more)
-        for key, (obj, override, classification) in prepared.items():
-            if key in blocked:
+        rels_by_table: dict[str, list[DeclaredRelationshipMetadata]] = {}
+        for rel in sorted(report.relationships, key=lambda r: r.signature):
+            if rel.source_table in blocked or rel.target_table in blocked:
                 continue
+            clean_rel = replace(
+                rel,
+                business_label_ar=redact_text(rel.business_label_ar),
+                rationale_ar=redact_text(rel.rationale_ar),
+            )
+            rels_by_table.setdefault(clean_rel.source_table, []).append(clean_rel)
+            if clean_rel.target_table != clean_rel.source_table:
+                rels_by_table.setdefault(clean_rel.target_table, []).append(clean_rel)
+
+        active_keys = [k for k in prepared if k not in blocked]
+        if active_tables_only and len(active_keys) > 60:
+            populated = [
+                k for k in active_keys
+                if prepared[k][0].object_type == "view"
+                or prepared[k][0].approximate_row_count is None
+                or prepared[k][0].approximate_row_count > 0
+            ]
+            if populated:
+                active_keys = populated
+
+        for key in active_keys:
+            obj, override, classification = prepared[key]
             entry_type = "view" if obj.object_type == "view" else "table"
             obj_entry = self._build_object_entry(
                 obj,
@@ -168,8 +193,12 @@ class SemanticEntryBuilder:
                 embedding_config_id=embedding_config_id,
                 rules_version=report.rules_version,
                 override=override,
+                relationships=rels_by_table.get(key, ()) if table_card_mode else (),
             )
             entries.append(obj_entry)
+
+            if table_card_mode:
+                continue
 
             for col in obj.columns:
                 col_entry = self._build_column_entry(
@@ -192,35 +221,36 @@ class SemanticEntryBuilder:
                     bucket["refs"].append(obj.schema_qualified_name)
                     bucket["descriptions"].append(obj_entry.label_ar)
 
-        for rel in sorted(report.relationships, key=lambda r: r.signature):
-            if rel.source_table in blocked or rel.target_table in blocked:
-                continue
-            rel = replace(
-                rel, business_label_ar=redact_text(rel.business_label_ar),
-                rationale_ar=redact_text(rel.rationale_ar),
-            )
-            entries.append(
-                self._build_relationship_entry(
-                    rel=rel,
-                    tenant_id=tenant_id,
-                    source_id=source_id,
-                    embedding_config_id=embedding_config_id,
-                    rules_version=report.rules_version,
+        if not table_card_mode:
+            for rel in sorted(report.relationships, key=lambda r: r.signature):
+                if rel.source_table in blocked or rel.target_table in blocked:
+                    continue
+                rel = replace(
+                    rel, business_label_ar=redact_text(rel.business_label_ar),
+                    rationale_ar=redact_text(rel.rationale_ar),
                 )
-            )
+                entries.append(
+                    self._build_relationship_entry(
+                        rel=rel,
+                        tenant_id=tenant_id,
+                        source_id=source_id,
+                        embedding_config_id=embedding_config_id,
+                        rules_version=report.rules_version,
+                    )
+                )
 
-        for term, info in sorted(concept_buckets.items()):
-            entries.append(
-                self._build_concept_entry(
-                    term=term,
-                    linked_objects=sorted(set(info["refs"])),
-                    labels=sorted(set(info["descriptions"])),
-                    tenant_id=tenant_id,
-                    source_id=source_id,
-                    embedding_config_id=embedding_config_id,
-                    rules_version=report.rules_version,
+            for term, info in sorted(concept_buckets.items()):
+                entries.append(
+                    self._build_concept_entry(
+                        term=term,
+                        linked_objects=sorted(set(info["refs"])),
+                        labels=sorted(set(info["descriptions"])),
+                        tenant_id=tenant_id,
+                        source_id=source_id,
+                        embedding_config_id=embedding_config_id,
+                        rules_version=report.rules_version,
+                    )
                 )
-            )
 
         entries.sort(
             key=lambda e: (e.entry_type, e.schema_qualified_name, e.technical_name, e.entry_id)
@@ -238,6 +268,7 @@ class SemanticEntryBuilder:
         embedding_config_id: str,
         rules_version: str,
         override: Mapping[str, Any],
+        relationships: Iterable[DeclaredRelationshipMetadata] = (),
     ) -> SemanticEntry:
         label_ar = str(override.get("label_ar") or obj.label_ar)
         description_ar = str(override.get("description_ar") or obj.description_ar)
@@ -280,10 +311,17 @@ class SemanticEntryBuilder:
         categorical_text = (
             " | قيم الأعمدة: " + " ".join(categorical_chunks) if categorical_chunks else ""
         )
+        rel_list = list(relationships)[:20]
+        rel_edges = [
+            f"{r.source_table}({','.join(r.source_columns)}) -> "
+            f"{r.target_table}({','.join(r.target_columns)})"
+            for r in rel_list
+        ]
+        rel_text = " | العلاقات: " + " ; ".join(rel_edges) if rel_edges else ""
         searchable_text = (
             f"{'مشهد' if entry_type == 'view' else 'جدول'}: {obj.schema_qualified_name} "
             f"| {label_ar} | {description_ar} | المفاهيم: {' '.join(concepts)} | "
-            f"الأعمدة: {col_names_text}{categorical_text}"
+            f"الأعمدة: {col_names_text}{rel_text}{categorical_text}"
         ).strip()
         metadata_payload: dict[str, Any] = {
             "schema": obj.schema,
@@ -295,6 +333,9 @@ class SemanticEntryBuilder:
             "synonyms": list(synonyms),
             "columns": columns_meta,
             "dependencies": list(obj.dependencies),
+            "relationships": rel_edges,
+            "approximate_row_count": obj.approximate_row_count,
+            "table_card": bool(rel_edges or True),
             "catalog_source": "semantic_v2",
         }
         validate_safe_semantic_payload(
