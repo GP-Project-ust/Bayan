@@ -24,7 +24,7 @@ from app.services.onboarding.governance.identity import Principal
 from app.services.onboarding.indexing import PgVectorSemanticRepository, SemanticIndexRepository
 
 from .catalog_guard import GuardedView, guarded_catalog
-from .classification import classify_field
+from .classification import FieldKind, classify_field
 from .grants import RestrictedGrantStore
 from .masking import DataMaskingEngine, OutputField, denied, redact_text
 from .policy import SecurityPolicyEngine
@@ -156,7 +156,7 @@ def configured_source(context: TenantContext) -> QuerySource:
     if setup_dsn and setup_dsn != cfg.database_url:
         return QuerySource(
             context.tenant_id, "setup_dynamic", None,
-            partial(psycopg.connect, setup_dsn, connect_timeout=3),
+            partial(psycopg.connect, setup_dsn, connect_timeout=10),
         )
     raise denied()
 
@@ -192,7 +192,7 @@ class ReleasedQuery:
 def _read(source: QuerySource, plan: Projection) -> ReleasedQuery:
     with source.connect() as conn, conn.cursor() as cur:
         cur.execute("SET TRANSACTION READ ONLY")
-        cur.execute("SET LOCAL statement_timeout = '5s'")
+        cur.execute("SET LOCAL statement_timeout = '15s'")
         cur.execute("SET LOCAL search_path = pg_catalog")
         for relation in plan.relations:
             cur.execute(
@@ -400,29 +400,16 @@ class QueryGateway:
         try:
             source, views = self._snapshot()
             self._prompt_scope = (source.source_id, views)
-            question_folded = question.casefold()
-            question_tokens = _normalized_arabic_tokens(question)
-            matching_views = tuple(
-                view for view in views
-                if any(
-                    concept.casefold() in question_folded
-                    or bool(_normalized_arabic_tokens(concept) & question_tokens)
-                    for concept in view.catalog.concepts
-                )
-            )
-            prompt_views = matching_views or views
-            schema = "\n".join(
-                v.qualified + " (" + ", ".join(
-                    f"{c.name} {c.type}" for c in v.catalog.columns
-                ) + ")" for v in prompt_views
-            )
+            prompt_views = _select_prompt_views(question, views)
+            schema = _format_prompt_schema(prompt_views, compact=len(views) > 30)
             if redact_text(schema) != schema:
                 raise denied()
             return [
                 {"role": "system", "content": (
-                    "اكتب استعلام PostgreSQL SELECT واحدًا فقط من المشاهد المحددة. "
-                    "استخدم أسماء الأعمدة صراحةً (يُمنع SELECT *). يُسمح بـ WITH غير التكرارية "
-                    "وGROUP BY وORDER BY وUNION ALL. تجنب الاستعلامات الفرعية المتداخلة. "
+                    "اكتب استعلام PostgreSQL SELECT واحدًا فقط من الجداول أو المشاهد المحددة. "
+                    "استخدم أسماء الأعمدة صراحةً (يُمنع SELECT *). يُسمح بـ JOIN وWITH غير التكرارية "
+                    "وGROUP BY وORDER BY وUNION ALL وILIKE وCOUNT(*). تجنب الاستعلامات الفرعية "
+                    "المتداخلة وتجنب CAST أو :: أو الدوال غير القياسية. "
                     f"حد الصفوف {max_rows}. أعد SQL فقط بلا شرح.\n{schema}"
                 )},
                 {"role": "user", "content": redact_text(question)},
@@ -522,7 +509,7 @@ def _dynamic_setup_views(
     try:
         with source.connect() as conn, conn.cursor() as cur:
             cur.execute("SET TRANSACTION READ ONLY")
-            cur.execute("SET LOCAL statement_timeout = '4s'")
+            cur.execute("SET LOCAL statement_timeout = '15s'")
             cur.execute(
                 """
                 SELECT t.table_name,
@@ -536,14 +523,14 @@ def _dynamic_setup_views(
                 WHERE t.table_schema = 'public'
                   AND t.table_type IN ('VIEW', 'BASE TABLE')
                 ORDER BY t.table_type DESC, t.table_name ASC
-                LIMIT 60
+                LIMIT 5000
                 """
             )
             objs = cur.fetchall()
             views_list = [name for name, ttype, _ in objs if ttype == "VIEW"]
             tables_list = [name for name, ttype, _ in objs if ttype == "BASE TABLE"]
             comments_map = {name: (desc or "").strip() for name, _, desc in objs}
-            target_names = views_list or tables_list
+            target_names = views_list + tables_list
             if requested_allowed:
                 allowed_set = set(requested_allowed)
                 # Fail-closed: if explicit allowed_views were set, never fall back to all tables.
@@ -581,8 +568,14 @@ def _dynamic_setup_views(
             concepts=(name,),
             source="setup_dynamic",
         )
+        is_person_rel = _is_person_relation(name)
         output_fields = tuple(
-            OutputField(c.name, classify_field({"name": c.name}).kind)
+            OutputField(
+                c.name,
+                FieldKind.UNCLASSIFIED
+                if (c.name.lower() == "name" and not is_person_rel)
+                else classify_field({"name": c.name}).kind,
+            )
             for c in catalog_cols
         )
         result.append(
@@ -610,9 +603,9 @@ def discover_setup_relations(tenant_id: str) -> list[dict[str, str]]:
     if setup_dsn == cfg.database_url:
         return []
     try:
-        with psycopg.connect(setup_dsn, connect_timeout=3) as conn, conn.cursor() as cur:
+        with psycopg.connect(setup_dsn, connect_timeout=10) as conn, conn.cursor() as cur:
             cur.execute("SET TRANSACTION READ ONLY")
-            cur.execute("SET LOCAL statement_timeout = '4s'")
+            cur.execute("SET LOCAL statement_timeout = '15s'")
             cur.execute(
                 """
                 SELECT t.table_name,
@@ -642,3 +635,154 @@ def discover_setup_relations(tenant_id: str) -> list[dict[str, str]]:
         label = (desc or "").strip() or f"{clean_name} ({kind_ar})"
         relations.append({"id": clean_name, "name_ar": label})
     return relations
+
+
+_ARABIC_TO_SCHEMA_KEYWORDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (
+        ("طالب", "طلاب", "طلبه", "طالبات", "طالبه", "الدارسين"),
+        ("student", "op_student", "enrollment", "admission"),
+    ),
+    (
+        ("تخصص", "تخصصات", "برنامج", "برامج", "مسار", "قسم", "اقسام", "كليه", "كليات"),
+        ("course", "op_course", "program", "department", "op_department", "major"),
+    ),
+    (
+        ("دفعه", "دفعات", "فوج", "فصل", "فصول", "عام", "سنه", "مستوى"),
+        ("batch", "op_batch", "academic", "term", "semester", "year"),
+    ),
+    (
+        ("ماده", "مواد", "مقرر", "مقررات", "منهج"),
+        ("subject", "op_subject", "course"),
+    ),
+    (
+        ("درجه", "درجات", "اختبار", "اختبارات", "امتحان", "نتيجه", "نتائج", "معدل", "نجاح", "رسوب"),
+        ("exam", "op_exam", "mark", "grade", "result", "assessment", "gpa"),
+    ),
+    (
+        ("حضور", "غياب", "محاضره", "محاضرات", "جدول"),
+        ("attendance", "op_attendance", "session", "timetable"),
+    ),
+    (
+        ("رسوم", "قسط", "اقساط", "مدفوعات", "فاتوره", "فواتير", "متاخرات", "رصيد", "ماليه"),
+        ("fee", "fees", "invoice", "account_move", "payment", "tuition"),
+    ),
+    (
+        ("استاذ", "اساتذه", "دكتور", "مدرس", "محاضر", "موظف", "موظفين", "هيئه"),
+        ("faculty", "op_faculty", "teacher", "employee", "hr_employee"),
+    ),
+    (
+        ("قبول", "تسجيل", "متقدم", "طلب"),
+        ("admission", "op_admission", "register", "enrollment"),
+    ),
+    (
+        ("مكتبه", "كتاب", "كتب", "اعاره"),
+        ("library", "media", "book"),
+    ),
+)
+
+_PLUMBING_PREFIXES = (
+    "ir_", "bus_", "mail_", "base_", "web_", "res_config_", "auth_", "digest_",
+    "fetchmail_", "iap_", "report_", "sms_", "utm_", "wizard_", "rel_",
+)
+_DOMAIN_PREFIXES = ("op_", "v_", "edu_", "uni_", "acad_")
+_PRIORITY_COL_EXACT = {
+    "id", "name", "code", "state", "status", "active", "gender", "type", "email", "phone",
+}
+_PRIORITY_COL_PARTS = (
+    "student", "course", "program", "batch", "dept", "department",
+    "faculty", "amount", "total", "count", "grade", "mark", "date",
+)
+
+
+def _select_prompt_views(
+    question: str,
+    views: tuple[GuardedView, ...],
+    *,
+    max_views: int = 28,
+) -> tuple[GuardedView, ...]:
+    """Select relevant tables/views for the SQL prompt without shrinking projection scope."""
+    question_folded = question.casefold()
+    question_tokens = _normalized_arabic_tokens(question)
+    matching_views = tuple(
+        view for view in views
+        if any(
+            concept.casefold() in question_folded
+            or bool(_normalized_arabic_tokens(concept) & question_tokens)
+            for concept in view.catalog.concepts
+        )
+    )
+    if len(views) <= max_views:
+        return matching_views or views
+
+    # Expand Arabic domain terms into English schema keywords for large ERPs (400+ tables).
+    target_keywords: set[str] = set()
+    for token in question_tokens:
+        if len(token) >= 3 and token.isascii():
+            target_keywords.add(token)
+    for ar_terms, en_terms in _ARABIC_TO_SCHEMA_KEYWORDS:
+        if any(term in question_tokens or term in question_folded for term in ar_terms):
+            target_keywords.update(en_terms)
+
+    scored: list[tuple[int, str, GuardedView]] = []
+    for view in views:
+        vname = view.catalog.view.lower()
+        desc = (view.catalog.description or "").lower()
+        col_names = {c.name.lower() for c in view.catalog.columns}
+        score = 0
+        if view in matching_views:
+            score += 40
+        if vname.startswith(_DOMAIN_PREFIXES):
+            score += 12
+        elif vname.startswith(_PLUMBING_PREFIXES):
+            score -= 10
+        for kw in target_keywords:
+            if kw == vname:
+                score += 60
+            elif kw in vname:
+                score += 30
+            if kw in desc:
+                score += 10
+            if any(kw in c for c in col_names):
+                score += 6
+        scored.append((score, vname, view))
+
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return tuple(item[2] for item in scored[:max_views])
+
+
+def _format_prompt_schema(
+    prompt_views: tuple[GuardedView, ...],
+    *,
+    compact: bool = False,
+    max_cols_per_view: int = 28,
+) -> str:
+    """Format allowed views/tables into a concise schema block for the SQL prompt."""
+    lines: list[str] = []
+    for view in prompt_views:
+        cols = view.catalog.columns
+        if compact and len(cols) > max_cols_per_view:
+            prioritized = [
+                c for c in cols
+                if c.name.lower() in _PRIORITY_COL_EXACT
+                or c.name.lower().endswith("_id")
+                or any(k in c.name.lower() for k in _PRIORITY_COL_PARTS)
+            ]
+            seen = {c.name for c in prioritized}
+            remainder = [c for c in cols if c.name not in seen]
+            cols = tuple((prioritized + remainder)[:max_cols_per_view])
+        col_str = ", ".join(f"{c.name} {c.type}" for c in cols)
+        lines.append(f"{view.qualified} ({col_str})")
+    return "\n".join(lines)
+
+
+_PERSON_RELATION_TOKENS = (
+    "student", "faculty", "teacher", "employee", "partner", "user", "person",
+    "contact", "member", "customer", "patient", "parent", "guardian", "applicant",
+    "staff", "alumni", "candidate", "author", "doctor", "nurse", "client",
+)
+
+
+def _is_person_relation(relation_name: str) -> bool:
+    """Return True when a table/view represents people (so bare `name` stays PERSON_NAME)."""
+    lowered = relation_name.lower()
+    return any(tok in lowered for tok in _PERSON_RELATION_TOKENS)
