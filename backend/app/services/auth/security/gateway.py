@@ -838,10 +838,14 @@ def _select_prompt_views(
     question: str,
     views: tuple[GuardedView, ...],
     *,
-    max_views: int = 28,
+    max_views: int = 35,
     semantic_scores: dict[str, int] | None = None,
 ) -> tuple[GuardedView, ...]:
     """Select relevant tables/views for the SQL prompt without shrinking projection scope."""
+    if len(views) <= max_views:
+        # Keep the full authorized relational schema when it fits in prompt budget so
+        # cross-table joins (e.g. customer + payment) are never starved of related tables.
+        return views
     question_folded = question.casefold()
     question_tokens = _normalized_arabic_tokens(question)
     matching_views = tuple(
@@ -852,8 +856,6 @@ def _select_prompt_views(
             for concept in view.catalog.concepts
         )
     )
-    if len(views) <= max_views:
-        return matching_views or views
 
     # Expand Arabic domain terms into English schema keywords for large ERPs (400+ tables).
     target_keywords: set[str] = set()
