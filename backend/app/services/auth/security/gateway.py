@@ -202,7 +202,7 @@ def _read(source: QuerySource, plan: Projection) -> ReleasedQuery:
                 """, tuple(relation.split(".")),
             )
             allowed_kinds = (
-                (("v",), ("m",), ("r",))
+                (("v",), ("m",), ("r",), ("p",))
                 if source.source_id == "setup_dynamic"
                 else (("v",), ("m",))
             )
@@ -829,7 +829,8 @@ def _format_prompt_schema(
     """Format allowed views/tables into a concise schema block for the SQL prompt."""
     lines: list[str] = []
     for view in prompt_views:
-        cols = view.catalog.columns
+        secret_names = {f.name.lower() for f in view.fields if f.kind is FieldKind.SECRET}
+        cols = tuple(c for c in view.catalog.columns if c.name.lower() not in secret_names)
         if compact and len(cols) > max_cols_per_view:
             prioritized = [
                 c for c in cols
