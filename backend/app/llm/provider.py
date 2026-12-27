@@ -135,7 +135,30 @@ def get_llm(role: str = DEFAULT_ROLE) -> BaseChatModel:
                 or os.getenv("GOOGLE_API_KEY", "").strip()
                 or os.getenv("GEMINI_API_KEY", "").strip()
             )
-            return ChatGoogleGenerativeAI(
+            class _NormalizedGeminiChat(ChatGoogleGenerativeAI):
+                """Flatten Gemini 3.x list-of-parts AIMessage.content into plain text."""
+
+                @staticmethod
+                def _flatten_msg(msg):
+                    content = getattr(msg, "content", None)
+                    if isinstance(content, list):
+                        parts = []
+                        for item in content:
+                            if isinstance(item, dict) and item.get("type") == "text":
+                                parts.append(str(item.get("text") or ""))
+                            elif isinstance(item, str):
+                                parts.append(item)
+                        if parts:
+                            msg = msg.model_copy(update={"content": "".join(parts)})
+                    return msg
+
+                def invoke(self, *args, **kwargs):
+                    return self._flatten_msg(super().invoke(*args, **kwargs))
+
+                async def ainvoke(self, *args, **kwargs):
+                    return self._flatten_msg(await super().ainvoke(*args, **kwargs))
+
+            return _NormalizedGeminiChat(
                 model=model_name,
                 temperature=ROLE_TEMPERATURES[role],
                 **({"google_api_key": api_key} if api_key else {}),
