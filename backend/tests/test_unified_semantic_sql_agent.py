@@ -412,3 +412,24 @@ def test_supervisor_routes_top_customers_to_analyst_pipeline():
     route, plan = _deterministic_route_plan("من هم أفضل 10 عملاء؟")
     assert route == "sql_agent"
     assert plan == ["sql_agent", "analyst_agent", "reporter_agent"]
+
+
+def test_group_by_select_alias_and_decimal_amounts_not_masked_as_phone():
+    from app.services.auth.security.masking import redact_text
+    from app.services.auth.security.sql_projection import plan_projection
+
+    views = (_make_view("payment", ["customer_id", "amount", "payment_date"]),)
+    plan = plan_projection(
+        "SELECT TO_CHAR(payment_date, 'YYYY-MM') AS month_key, "
+        "SUM(amount) AS total_amount FROM payment GROUP BY month_key ORDER BY month_key",
+        views,
+        50,
+    )
+    assert [f.name for f in plan.fields] == ["month_key", "total_amount"]
+
+    # Financial decimals must not be masked as phone numbers, while real phones stay masked.
+    assert redact_text("22827.72") == "22827.72"
+    assert redact_text("19425.30") == "19425.30"
+    assert redact_text("555.123.4567") == "***"
+    assert redact_text("+967 777 123 456") == "***"
+    assert redact_text("050-123-4567") == "***"
