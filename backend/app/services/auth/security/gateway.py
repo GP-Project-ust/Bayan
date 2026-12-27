@@ -395,7 +395,27 @@ class QueryGateway:
         source, views = self._snapshot()
         return self._report_scope(source, views)
 
-    def prompt(self, question: str, max_rows: int) -> list[dict[str, str]]:
+    @staticmethod
+    def _format_recent_history(history: list[dict] | None) -> str:
+        if not history:
+            return ""
+        turns = [
+            t for t in history
+            if isinstance(t, dict) and t.get("role") in ("user", "assistant")
+        ][-4:]
+        lines: list[str] = []
+        for turn in turns:
+            role = "المستخدم" if turn.get("role") == "user" else "بيان"
+            content = redact_text(str(turn.get("content", "")).strip())[:320]
+            if content:
+                lines.append(f"- {role}: {content}")
+        if not lines:
+            return ""
+        return "\nسياق المحادثة المختصر (للأسئلة التتابعية فقط):\n" + "\n".join(lines)
+
+    def prompt(
+        self, question: str, max_rows: int, *, history: list[dict] | None = None,
+    ) -> list[dict[str, str]]:
         started = perf_counter()
         try:
             source, views = self._snapshot()
@@ -424,17 +444,27 @@ class QueryGateway:
                 full_schema = schema
                 if redact_text(full_schema) != full_schema:
                     raise denied()
+            history_block = self._format_recent_history(history)
             return [
                 {"role": "system", "content": (
-                    "اكتب استعلام PostgreSQL SELECT واحدًا فقط من الجداول أو المشاهد المحددة. "
-                    "استخدم أسماء الأعمدة صراحةً (يُمنع SELECT *). يُسمح بـ JOIN وCASE WHEN "
-                    "وWITH غير التكرارية وGROUP BY وORDER BY وUNION ALL وILIKE وCOUNT(*) "
-                    "ودوال التاريخ الآمنة (EXTRACT، DATE_TRUNC، CURRENT_DATE، COALESCE، NULLIF). "
-                    "تجنب الاستعلامات الفرعية المتداخلة وتجنب CAST أو ::. "
-                    "إذا لم تحتوِ الجداول أو الأعمدة المتاحة على بيانات تجيب عن السؤال "
-                    "(مثل معلومة غير مسجلة في القاعدة كعمر الشركة أو تاريخ تأسيسها)، "
-                    "فأعد سطرًا واحدًا يبدأ بـ NO_DATA: متبوعًا بتوضيح عربي مختصر وما يتوفر بديلًا. "
-                    f"حد الصفوف {max_rows}. وإلا فأعد SQL فقط بلا شرح.\n{full_schema}"
+                    "أنت خبير استعلامات PostgreSQL للقراءة فقط في منصة «بيان».\n"
+                    "قواعد توليد SQL:\n"
+                    "1. اكتب عبارة SELECT أو WITH غير تكرارية واحدة فقط بلا شرح "
+                    f"أو Markdown، بحد أقصى {max_rows} صفًا "
+                    "(استخدم LIMIT مناسبًا مثل LIMIT 10 عند طلب «أفضل 10»).\n"
+                    "2. التزم بأسماء الجداول والأعمدة حرفيًا (يُمنع SELECT *)، "
+                    "واستخدم JOIN ... ON صريحًا بدون USING.\n"
+                    "3. في الأسئلة التحليلية (مثل «أفضل العملاء»، «أكثر المبيعات»، "
+                    "«أعلى الأداء»، «المبيعات الشهرية»): اشتقّ المؤشر من الجداول "
+                    "عبر SUM وCOUNT وAVG وGROUP BY وORDER BY ودوال التاريخ الآمنة "
+                    "(EXTRACT، DATE_TRUNC، TO_CHAR، CURRENT_DATE، INTERVAL، "
+                    "COALESCE، NULLIF، ROUND) بدل الاعتذار، بأسماء مستعارة (AS).\n"
+                    "4. تجنب الاستعلامات الفرعية المتداخلة وORDER BY 1 "
+                    "والفرز أو التصفية على الأعمدة الحساسة (email/phone).\n"
+                    "5. أعد سطرًا يبدأ بـ NO_DATA: فقط إذا كانت المعلومة غائبة "
+                    "فعليًا ولا يمكن اشتقاقها من الجداول (مثل تاريخ تأسيس الشركة)، "
+                    "متبوعًا بتوضيح عربي مختصر.\n"
+                    f"{full_schema}{history_block}"
                 )},
                 {"role": "user", "content": redact_text(question)},
             ]
@@ -442,19 +472,49 @@ class QueryGateway:
             self._record("denied", started)
             raise denied() from None
 
-    def _record(self, decision: str, started: float, count: int = 0, plan=None) -> None:
+    def _record(
+        self,
+        decision: str,
+        started: float,
+        count: int = 0,
+        plan=None,
+        *,
+        reason: str | None = None,
+    ) -> None:
         self._grants.audit.record(
             self.context, "sql.query", decision, request_id=self._request_id,
             plan=plan, rows_count=count, started=started,
         )
-        # The application logger receives only server IDs and counters.
-        _log.info(
-            "sql_access tenant=%s actor=%s decision=%s rows=%d",
-            self.context.tenant_id, self.context.user_id, decision, count,
-        )
+        # Logger receives only server IDs, counters, and value-free structural codes.
+        if reason:
+            _log.info(
+                "sql_access tenant=%s actor=%s decision=%s reason=%s rows=%d",
+                self.context.tenant_id, self.context.user_id, decision, reason, count,
+            )
+        else:
+            _log.info(
+                "sql_access tenant=%s actor=%s decision=%s rows=%d",
+                self.context.tenant_id, self.context.user_id, decision, count,
+            )
+
+    @staticmethod
+    def _classify_pg_error(exc: psycopg.Error) -> str | None:
+        sqlstate = getattr(exc, "sqlstate", None) or ""
+        return {
+            "42703": "pg_undefined_column",
+            "42803": "pg_grouping_error",
+            "42883": "pg_undefined_function",
+            "42P01": "unknown_table",
+            "42702": "ambiguous_column",
+            "42601": "sql_syntax_error",
+            "22P02": "pg_datatype_mismatch",
+            "42804": "pg_datatype_mismatch",
+            "22012": "pg_division_by_zero",
+        }.get(sqlstate)
 
     def execute(self, sql: str, max_rows: int) -> ReleasedQuery:
         started = perf_counter()
+        reject_reason: str | None = None
         try:
             source, views = self._snapshot()
             if self._prompt_scope is not None and self._prompt_scope != (source.source_id, views):
@@ -462,16 +522,23 @@ class QueryGateway:
             try:
                 plan = plan_projection(sql, views, max_rows)
             except PermissionError:
-                reason = diagnose_projection_rejection(sql, views)
-                raise ProjectionRejected(reason) from None
-            result = _read(source, plan)
+                reject_reason = diagnose_projection_rejection(sql, views, max_rows)
+                raise ProjectionRejected(reject_reason) from None
+            try:
+                result = _read(source, plan)
+            except psycopg.Error as exc:
+                pg_reason = self._classify_pg_error(exc)
+                if pg_reason:
+                    reject_reason = pg_reason
+                    raise ProjectionRejected(pg_reason) from None
+                raise
             # Recheck even after a successful read. Never release results on a stale
             # session, revocation, source switch or a changed authorization snapshot.
             current, latest = self._snapshot()
             if source.source_id != current.source_id or views != latest:
                 raise denied()
-        except ProjectionRejected:
-            self._record("rejected", started)
+        except ProjectionRejected as exc:
+            self._record("rejected", started, reason=reject_reason or str(exc)[:64])
             raise
         except Exception:
             self._record("denied", started)
