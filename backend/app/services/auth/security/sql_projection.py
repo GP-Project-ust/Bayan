@@ -414,12 +414,18 @@ def _select(stmt, catalog, scopes, relations) -> tuple[OutputField, ...]:
                         )
             for col in clause.find_all(exp.Column):
                 alias_kind = aliases.get(_identifier(col.this).casefold())
-                if key == "order" and not col.table and alias_kind is not None:
+                if key in ("order", "group") and not col.table and alias_kind is not None:
                     if alias_kind not in _CLAUSE_ALLOWED_KINDS:
-                        raise _reject("protected_column_in_order_by")
+                        raise _reject(
+                            "protected_column_in_order_by"
+                            if key == "order"
+                            else "protected_column_in_group_by"
+                        )
                     # A quoted spelling that differs might resolve to an input column.
                     if _identifier(col.this) not in {f.name for f in fields}:
-                        raise _reject("order_by_invalid")
+                        raise _reject(
+                            "order_by_invalid" if key == "order" else "group_by_invalid"
+                        )
                 else:
                     col_kind = resolve(col)
                     if col_kind not in _CLAUSE_ALLOWED_KINDS:
