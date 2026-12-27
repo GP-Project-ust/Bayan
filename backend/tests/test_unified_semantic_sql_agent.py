@@ -377,7 +377,7 @@ def test_sql_projection_allows_top_customers_grouping_cast_offset_and_distinct()
     )
     assert (
         diagnose_projection_rejection("SELECT nonexistent_col FROM customer", views)
-        == "unknown_column"
+        == "unknown_column:nonexistent_col"
     )
 
 

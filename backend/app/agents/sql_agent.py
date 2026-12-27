@@ -488,6 +488,19 @@ def sql_agent_node(state: AgentState) -> dict:
                 reason = str(exc).strip()
                 if reason in _REJECTION_HINTS:
                     last_reject_hint = _REJECTION_HINTS[reason]
+                elif reason.startswith("unknown_column:"):
+                    bad_col = reason.split(":", 1)[1]
+                    last_reject_hint = (
+                        f"رُفض الاستعلام لأن العمود '{bad_col}' غير موجود في الجدول المحدد. "
+                        "راجع أسماء الأعمدة الحرفية للجدول في المخطط أعلاه "
+                        f"واستبدل '{bad_col}' بالعمود الصحيح أو الجدول المناسب."
+                    )
+                elif reason.startswith("ambiguous_column:"):
+                    bad_col = reason.split(":", 1)[1]
+                    last_reject_hint = (
+                        f"رُفض الاستعلام لأن العمود '{bad_col}' مشترك بين أكثر من جدول. "
+                        f"أضف بادئة الجدول/الاسم المستعار قبل '{bad_col}'."
+                    )
                 elif reason and len(reason) <= 120:
                     last_reject_hint = (
                         f"رُفض الاستعلام السابق ({reason}). اكتب SELECT واحدًا بسيطًا "
