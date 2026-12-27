@@ -255,16 +255,27 @@ def _extract_sql_from_response(content: str | list) -> str:
 
 _REJECTION_HINTS: dict[str, str] = {
     "cast_not_supported": (
-        "رُفض الاستعلام لأن التحويل (CAST أو ::) غير مسموح. "
-        "أزل أي CAST أو :: واستخدم مقارنة مباشرة أو ILIKE."
+        "رُفض الاستعلام لأن نوع التحويل (CAST أو ::) غير مدعوم. "
+        "استخدم الأنواع القياسية فقط (numeric/integer/text/date/timestamp) أو أزل التحويل."
+    ),
+    "cast_type_not_allowed": (
+        "رُفض الاستعلام لأن نوع التحويل (CAST) غير مسموح. "
+        "استخدم الأنواع القياسية فقط (numeric/integer/text/date/timestamp)."
     ),
     "subquery_not_allowed": (
         "رُفض الاستعلام لوجود استعلام فرعي متداخل. "
         "استبدله بـ JOIN مباشر أو WITH غير تكرارية."
     ),
     "select_distinct_not_allowed": (
-        "رُفض الاستعلام لأن SELECT DISTINCT غير مسموح. "
+        "رُفض الاستعلام لأن صيغة DISTINCT غير مدعومة هنا. "
         "استخدم GROUP BY على الأعمدة المطلوبة أو COUNT(DISTINCT id) للعد."
+    ),
+    "distinct_on_not_allowed": (
+        "رُفض الاستعلام لأن DISTINCT ON غير مدعوم. استخدم GROUP BY أو WITH غير تكرارية."
+    ),
+    "select_distinct_on_protected": (
+        "رُفض الاستعلام لأن SELECT DISTINCT غير مسموح على الأعمدة الحساسة (مثل email/phone). "
+        "استبعد الأعمدة الحساسة أو استخدم COUNT(*)."
     ),
     "join_requires_on": (
         "رُفض الاستعلام لأن JOIN يجب أن يحتوي على شرط ON صريح (بدون USING)."
@@ -273,11 +284,78 @@ _REJECTION_HINTS: dict[str, str] = {
         "رُفض الاستعلام لوجود جدول أو مشهد غير موجود في القائمة المسموحة. "
         "التزم بالأسماء الموجودة حرفياً في المخطط."
     ),
+    "unknown_column": (
+        "رُفض الاستعلام لوجود عمود غير موجود في الجدول المحدد. "
+        "راجع أسماء الأعمدة حرفياً في المخطط وتأكد من اسم الجدول/الاسم المستعار."
+    ),
+    "ambiguous_column": (
+        "رُفض الاستعلام لوجود عمود مشترك بين أكثر من جدول دون تحديد اسم الجدول. "
+        "أضف بادئة الجدول أو الاسم المستعار قبل كل عمود (مثل c.customer_id)."
+    ),
+    "duplicate_alias": (
+        "رُفض الاستعلام لوجود اسم عمود مستعار مكرر في SELECT. امنح كل عمود اسماً مستعاراً فريداً."
+    ),
+    "secret_column_blocked": (
+        "رُفض الاستعلام لمحاولة الوصول إلى عمود سري محظور. أزل أي أعمدة كلمات مرور أو مفاتيح سرية."
+    ),
+    "protected_column_in_where": (
+        "رُفض الاستعلام لاستخدام عمود حساس (مثل email/phone) في شرط WHERE. "
+        "استخدم المعرّف أو الاسم أو الأعمدة التشغيلية للتصفية."
+    ),
+    "protected_column_in_group_by": (
+        "رُفض الاستعلام لاستخدام عمود حساس (مثل email/phone) في GROUP BY. "
+        "اجمع حسب المعرّف أو الاسم أو الفئة فقط."
+    ),
+    "protected_column_in_order_by": (
+        "رُفض الاستعلام لاستخدام عمود حساس (مثل email/phone) في ORDER BY. "
+        "رتّب حسب المجموع أو العدد أو المعرّف أو الاسم."
+    ),
+    "protected_column_in_joins": (
+        "رُفض الاستعلام لاستخدام عمود حساس في شرط JOIN. اربط الجداول عبر المفاتيح (IDs) فقط."
+    ),
+    "protected_column_in_having": (
+        "رُفض الاستعلام لاستخدام عمود حساس في HAVING. استخدم دوال التجميع مثل SUM أو COUNT فقط."
+    ),
+    "order_by_positional_not_allowed": (
+        "رُفض الاستعلام لأن الترتيب الرقمي (ORDER BY 1) غير مسموح. "
+        "رتّب باسم العمود المستعار صراحةً (مثل ORDER BY total_spent DESC)."
+    ),
+    "group_by_positional_not_allowed": (
+        "رُفض الاستعلام لأن التجميع الرقمي (GROUP BY 1) غير مسموح. "
+        "اذكر أسماء الأعمدة صراحةً في GROUP BY."
+    ),
+    "order_by_invalid": (
+        "رُفض الاستعلام لصيغة غير مدعومة في ORDER BY. "
+        "استخدم اسم العمود المستعار أو دالة تجميع مباشرة مثل ORDER BY total_amount DESC."
+    ),
+    "group_by_invalid": (
+        "رُفض الاستعلام لصيغة غير مدعومة في GROUP BY. "
+        "استخدم أسماء الأعمدة الصريحة أو دوال التاريخ (DATE_TRUNC / EXTRACT / TO_CHAR)."
+    ),
     "sql_syntax_error": (
         "رُفض الاستعلام لخطأ في صياغة PostgreSQL. اكتب SELECT واحداً سليماً بلا شرح."
     ),
     "only_single_select_allowed": (
         "رُفض الاستعلام لأنه يجب كتابة عبارة SELECT واحدة فقط."
+    ),
+    "pg_grouping_error": (
+        "فشل تنفيذ الاستعلام في PostgreSQL بسبب نقص أعمدة في GROUP BY. "
+        "أدرج كل عمود غير مجمّع في SELECT داخل GROUP BY."
+    ),
+    "pg_undefined_column": (
+        "فشل تنفيذ الاستعلام لأن أحد الأعمدة غير موجود فعلياً في PostgreSQL. "
+        "راجع أسماء الأعمدة الحرفية في المخطط."
+    ),
+    "pg_undefined_function": (
+        "فشل تنفيذ الاستعلام لعدم توافق دالة مع نوع العمود في PostgreSQL. "
+        "استخدم دوال قياسية متوافقة مع نوع العمود أو CAST إلى numeric/text."
+    ),
+    "pg_datatype_mismatch": (
+        "فشل تنفيذ الاستعلام بسبب عدم توافق أنواع البيانات في المقارنة أو الحساب. "
+        "تأكد من مطابقة نوع القيمة مع نوع العمود في المخطط."
+    ),
+    "pg_division_by_zero": (
+        "فشل تنفيذ الاستعلام بسبب القسمة على صفر. استخدم NULLIF(denominator, 0) في المقام."
     ),
 }
 
@@ -348,7 +426,10 @@ def sql_agent_node(state: AgentState) -> dict:
         question = state.get("question", "")
         if state.get("policy_context"):
             question += "\nمعيار اللائحة: " + state["policy_context"]
-        messages = gateway.prompt(question, maximum)
+        try:
+            messages = gateway.prompt(question, maximum, history=state.get("history"))
+        except TypeError:
+            messages = gateway.prompt(question, maximum)
         if _academic_outcomes_unavailable(question, messages[0]["content"]):
             return {
                 "sql_query": "", "query_results": [], "rows_truncated": False,

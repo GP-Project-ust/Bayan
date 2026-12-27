@@ -106,11 +106,11 @@ def test_sql_projection_allows_fk_joins_count_distinct_and_case_when():
 def test_diagnose_projection_rejection_returns_safe_codes():
     views = (_make_view("op_course", ["id", "name"]),)
     assert diagnose_projection_rejection(
-        "SELECT name::text FROM op_course", views
-    ) == "cast_not_supported"
+        "SELECT name::regclass FROM op_course", views
+    ) == "cast_type_not_allowed"
     assert diagnose_projection_rejection(
-        "SELECT DISTINCT name FROM op_course", views
-    ) == "select_distinct_not_allowed"
+        "SELECT DISTINCT ON (name) name FROM op_course", views
+    ) == "distinct_on_not_allowed"
     assert diagnose_projection_rejection(
         "SELECT name FROM nonexistent_tbl", views
     ) == "unknown_table"
@@ -274,3 +274,141 @@ def test_sql_agent_distinguishes_projection_failure_from_permission_denied(monke
     res = sql_agent.sql_agent_node({"question": "سؤال مركب", "tenant_id": "t1"})
     assert res["error"] == "query_generation_failed"
     assert "الصلاحيات" not in res["answer"]
+
+
+def test_sql_projection_allows_top_customers_grouping_cast_offset_and_distinct():
+    from app.agents.sql_catalog import CatalogColumn, CatalogEntry
+    from app.services.auth.security.catalog_guard import GuardedView
+    from app.services.auth.security.classification import FieldKind
+    from app.services.auth.security.masking import OutputField
+    from app.services.auth.security.sql_projection import (
+        diagnose_projection_rejection,
+        plan_projection,
+    )
+
+    customer_view = GuardedView(
+        qualified="public.customer",
+        catalog=CatalogEntry(
+            view="customer",
+            description="العملاء",
+            columns=(
+                CatalogColumn("customer_id", "integer", "معرف العميل"),
+                CatalogColumn("first_name", "text", "الاسم الأول"),
+                CatalogColumn("last_name", "text", "الاسم الأخير"),
+                CatalogColumn("email", "text", "البريد الإلكتروني"),
+                CatalogColumn("city", "text", "المدينة"),
+            ),
+            concepts=("customer",),
+            source="setup_dynamic",
+        ),
+        fields=(
+            OutputField("customer_id", FieldKind.PERSONAL_IDENTIFIER),
+            OutputField("first_name", FieldKind.PERSON_NAME),
+            OutputField("last_name", FieldKind.PERSON_NAME),
+            OutputField("email", FieldKind.EMAIL),
+            OutputField("city", FieldKind.UNCLASSIFIED),
+        ),
+        restricted=False,
+        fingerprint="fp-customer",
+    )
+    payment_view = GuardedView(
+        qualified="public.payment",
+        catalog=CatalogEntry(
+            view="payment",
+            description="المدفوعات",
+            columns=(
+                CatalogColumn("payment_id", "integer", "معرف الدفع"),
+                CatalogColumn("customer_id", "integer", "معرف العميل"),
+                CatalogColumn("amount", "numeric", "المبلغ"),
+                CatalogColumn("payment_date", "timestamp", "التاريخ"),
+            ),
+            concepts=("payment",),
+            source="setup_dynamic",
+        ),
+        fields=(
+            OutputField("payment_id", FieldKind.PERSONAL_IDENTIFIER),
+            OutputField("customer_id", FieldKind.PERSONAL_IDENTIFIER),
+            OutputField("amount", FieldKind.UNCLASSIFIED),
+            OutputField("payment_date", FieldKind.UNCLASSIFIED),
+        ),
+        restricted=False,
+        fingerprint="fp-payment",
+    )
+    views = (customer_view, payment_view)
+
+    # 1. Top 10 customers with JOIN + GROUP BY customer_id/first_name/last_name + ORDER BY SUM()
+    top_sql = (
+        "SELECT c.customer_id, c.first_name, c.last_name, "
+        "ROUND(CAST(SUM(p.amount) AS numeric), 2) AS total_spent "
+        "FROM customer c JOIN payment p ON c.customer_id = p.customer_id "
+        "GROUP BY c.customer_id, c.first_name, c.last_name "
+        "ORDER BY SUM(p.amount) DESC LIMIT 10 OFFSET 0"
+    )
+    plan = plan_projection(top_sql, views, 50)
+    field_kinds = {f.name: f.kind for f in plan.fields}
+    assert field_kinds["customer_id"] is FieldKind.PERSONAL_IDENTIFIER
+    assert field_kinds["first_name"] is FieldKind.PERSON_NAME
+    assert field_kinds["total_spent"] is FieldKind.UNCLASSIFIED
+
+    # 2. Safe SELECT DISTINCT on non-protected column
+    distinct_plan = plan_projection("SELECT DISTINCT city FROM customer LIMIT 20", views, 50)
+    assert distinct_plan.fields[0].name == "city"
+
+    # 3. Protected PII & invalid constructs still rejected with exact structural reason codes
+    assert (
+        diagnose_projection_rejection("SELECT COUNT(*) FROM customer GROUP BY email", views)
+        == "protected_column_in_group"
+    )
+    assert (
+        diagnose_projection_rejection("SELECT DISTINCT email FROM customer", views)
+        == "select_distinct_on_protected"
+    )
+    assert (
+        diagnose_projection_rejection(
+            "SELECT customer_id, amount FROM payment ORDER BY 1", views
+        )
+        == "order_by_positional_not_allowed"
+    )
+    assert (
+        diagnose_projection_rejection(
+            "SELECT CAST(amount AS regclass) FROM payment", views
+        )
+        == "cast_type_not_allowed"
+    )
+    assert (
+        diagnose_projection_rejection("SELECT nonexistent_col FROM customer", views)
+        == "unknown_column"
+    )
+
+
+def test_gateway_pg_error_classification_and_history_formatting():
+    from types import SimpleNamespace
+
+    from app.services.auth.security.gateway import QueryGateway
+
+    assert QueryGateway._classify_pg_error(SimpleNamespace(sqlstate="42803")) == "pg_grouping_error"
+    assert (
+        QueryGateway._classify_pg_error(SimpleNamespace(sqlstate="42703"))
+        == "pg_undefined_column"
+    )
+    assert (
+        QueryGateway._classify_pg_error(SimpleNamespace(sqlstate="22012"))
+        == "pg_division_by_zero"
+    )
+    assert QueryGateway._classify_pg_error(SimpleNamespace(sqlstate="99999")) is None
+
+    history_block = QueryGateway._format_recent_history([
+        {"role": "user", "content": "من هم أفضل 10 عملاء؟"},
+        {"role": "assistant", "content": "إليك قائمة أفضل 10 عملاء بناءً على إجمالي المدفوعات."},
+    ])
+    assert "سياق المحادثة المختصر" in history_block
+    assert "أفضل 10 عملاء" in history_block
+
+
+def test_supervisor_routes_top_customers_to_analyst_pipeline():
+    from app.agents.supervisor import _deterministic_route_plan, decide_route
+
+    assert decide_route("من هم أفضل 10 عملاء؟") == "analyst_agent"
+    route, plan = _deterministic_route_plan("من هم أفضل 10 عملاء؟")
+    assert route == "sql_agent"
+    assert plan == ["sql_agent", "analyst_agent", "reporter_agent"]
