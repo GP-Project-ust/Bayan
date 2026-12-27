@@ -467,3 +467,22 @@ def test_release_unmasked_business_rows_keeps_names_and_blocks_secrets():
             ("password",),
             [("secret_hash",)],
         )
+
+
+def test_sql_projection_allows_schema_qualified_columns():
+    from app.services.auth.security.sql_projection import plan_projection
+
+    views = (
+        _make_view("customer", ["customer_id", "first_name", "last_name"]),
+        _make_view("payment", ["payment_id", "customer_id", "amount"]),
+    )
+    sql = (
+        "SELECT public.customer.customer_id, public.customer.first_name, "
+        "SUM(public.payment.amount) AS total_spent "
+        "FROM public.customer JOIN public.payment "
+        "ON public.customer.customer_id = public.payment.customer_id "
+        "GROUP BY public.customer.customer_id, public.customer.first_name "
+        "ORDER BY total_spent DESC LIMIT 10"
+    )
+    plan = plan_projection(sql, views, 50)
+    assert [f.name for f in plan.fields] == ["customer_id", "first_name", "total_spent"]

@@ -291,6 +291,7 @@ def _select(stmt, catalog, scopes, relations) -> tuple[OutputField, ...]:
             raise _reject("sensitive_literal_blocked")
 
     bindings: dict[str, tuple[OutputField, ...]] = {}
+    binding_schemas: dict[str, str] = {}
     for table in stmt.find_all(exp.Table):
         if table.catalog or not isinstance(table.parent, (exp.Join, exp.From)):
             raise _reject("unknown_table")
@@ -308,6 +309,7 @@ def _select(stmt, catalog, scopes, relations) -> tuple[OutputField, ...]:
         if actual != name or (table.db and _identifier(table.args["db"]) != schema):
             raise _reject("unknown_table")
         bindings[alias] = view.fields
+        binding_schemas[alias] = schema
         relations[view.qualified] = None
         # Never let the connection search path select a different object.
         table.set("db", exp.to_identifier(schema, quoted=True))
@@ -316,8 +318,14 @@ def _select(stmt, catalog, scopes, relations) -> tuple[OutputField, ...]:
         raise _reject("too_many_tables")
 
     def resolve(column: exp.Column) -> FieldKind:
-        if column.db or column.catalog:
+        if column.catalog:
             raise _reject("unknown_column")
+        if column.db:
+            col_schema = _identifier(column.args["db"])
+            col_tbl = _identifier(column.args["table"]) if column.table else None
+            if not col_tbl or binding_schemas.get(col_tbl) != col_schema:
+                raise _reject("unknown_column")
+            column.set("db", None)
         name = _identifier(column.this)
         prefix = _identifier(column.args["table"]) if column.table else None
         matches = [
