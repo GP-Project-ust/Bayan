@@ -428,9 +428,13 @@ class QueryGateway:
                 {"role": "system", "content": (
                     "اكتب استعلام PostgreSQL SELECT واحدًا فقط من الجداول أو المشاهد المحددة. "
                     "استخدم أسماء الأعمدة صراحةً (يُمنع SELECT *). يُسمح بـ JOIN وCASE WHEN "
-                    "وWITH غير التكرارية وGROUP BY وORDER BY وUNION ALL وILIKE وCOUNT(*). "
-                    "تجنب الاستعلامات الفرعية المتداخلة وتجنب CAST أو :: أو الدوال غير القياسية. "
-                    f"حد الصفوف {max_rows}. أعد SQL فقط بلا شرح.\n{full_schema}"
+                    "وWITH غير التكرارية وGROUP BY وORDER BY وUNION ALL وILIKE وCOUNT(*) "
+                    "ودوال التاريخ الآمنة (EXTRACT، DATE_TRUNC، CURRENT_DATE، COALESCE، NULLIF). "
+                    "تجنب الاستعلامات الفرعية المتداخلة وتجنب CAST أو ::. "
+                    "إذا لم تحتوِ الجداول أو الأعمدة المتاحة على بيانات تجيب عن السؤال "
+                    "(مثل معلومة غير مسجلة في القاعدة كعمر الشركة أو تاريخ تأسيسها)، "
+                    "فأعد سطرًا واحدًا يبدأ بـ NO_DATA: متبوعًا بتوضيح عربي مختصر وما يتوفر بديلًا. "
+                    f"حد الصفوف {max_rows}. وإلا فأعد SQL فقط بلا شرح.\n{full_schema}"
                 )},
                 {"role": "user", "content": redact_text(question)},
             ]

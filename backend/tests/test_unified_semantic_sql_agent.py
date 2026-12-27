@@ -180,3 +180,97 @@ def test_analyst_agent_computes_category_shares():
     assert metrics["student_count.top_share_pct"] == 50.0
     assert metrics["student_count.top3_concentration_pct"] == 100.0
     assert "50.0%" in str(analysis["summary"])
+
+
+def test_sql_projection_allows_safe_date_and_nullif_analytics():
+    from app.agents.sql_catalog import CatalogColumn, CatalogEntry
+    from app.services.auth.security.catalog_guard import GuardedView
+    from app.services.auth.security.classification import FieldKind
+    from app.services.auth.security.masking import OutputField
+    from app.services.auth.security.sql_projection import plan_projection
+
+    view = GuardedView(
+        qualified="public.payment",
+        catalog=CatalogEntry(
+            view="payment",
+            description="المدفوعات",
+            columns=(
+                CatalogColumn("payment_date", "timestamp", "التاريخ"),
+                CatalogColumn("amount", "numeric", "المبلغ"),
+            ),
+            concepts=("payment",),
+            source="setup_dynamic",
+        ),
+        fields=(
+            OutputField("payment_date", FieldKind.UNCLASSIFIED),
+            OutputField("amount", FieldKind.UNCLASSIFIED),
+        ),
+        restricted=False,
+        fingerprint="fp-test",
+    )
+    plan = plan_projection(
+        "SELECT DATE_TRUNC('month', payment_date) AS month_bucket, "
+        "EXTRACT(YEAR FROM MIN(payment_date)) AS first_year, "
+        "SUM(amount) / NULLIF(COUNT(*), 0) AS avg_amt "
+        "FROM public.payment "
+        "WHERE payment_date <= CURRENT_DATE "
+        "GROUP BY DATE_TRUNC('month', payment_date) LIMIT 12",
+        (view,),
+        50,
+    )
+    assert "DATE_TRUNC" in plan.statement.upper()
+    assert "NULLIF" in plan.statement.upper()
+
+
+def test_sql_agent_returns_out_of_schema_on_no_data_response(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.agents import sql_agent
+
+    class _FakeGateway:
+        def prompt(self, question, max_rows):
+            return [{"role": "system", "content": "schema"}, {"role": "user", "content": question}]
+
+        def execute(self, sql, max_rows):
+            raise AssertionError("execute should not be called on NO_DATA response")
+
+    class _FakeLLM:
+        def invoke(self, messages):
+            return SimpleNamespace(
+                content="NO_DATA: لا يوجد في قاعدة البيانات حقل لتاريخ تأسيس الشركة."
+            )
+
+    monkeypatch.setattr(sql_agent, "query_gateway", lambda tenant_id: _FakeGateway())
+    monkeypatch.setattr(sql_agent, "get_llm", lambda role="sql": _FakeLLM())
+    monkeypatch.setattr(sql_agent, "active_provider", lambda cfg: "gemini")
+
+    res = sql_agent.sql_agent_node({"question": "كم عمر الشركة", "tenant_id": "t1"})
+    assert res["error"] == "out_of_schema"
+    assert "تاريخ تأسيس" in res["answer"]
+    assert "الصلاحيات" not in res["answer"]
+
+
+def test_sql_agent_distinguishes_projection_failure_from_permission_denied(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.agents import sql_agent
+    from app.services.auth.security.gateway import ProjectionRejected
+
+    class _FakeGateway:
+        def prompt(self, question, max_rows):
+            return [{"role": "system", "content": "schema"}, {"role": "user", "content": question}]
+
+        def execute(self, sql, max_rows):
+            raise ProjectionRejected("subquery_not_allowed")
+
+    class _FakeLLM:
+        def invoke(self, messages):
+            return SimpleNamespace(content="SELECT (SELECT COUNT(*) FROM public.customer) AS c")
+
+    monkeypatch.setattr(sql_agent, "query_gateway", lambda tenant_id: _FakeGateway())
+    monkeypatch.setattr(sql_agent, "get_llm", lambda role="sql": _FakeLLM())
+    monkeypatch.setattr(sql_agent, "active_provider", lambda cfg: "gemini")
+
+    res = sql_agent.sql_agent_node({"question": "سؤال مركب", "tenant_id": "t1"})
+    assert res["error"] == "query_generation_failed"
+    assert "الصلاحيات" not in res["answer"]
