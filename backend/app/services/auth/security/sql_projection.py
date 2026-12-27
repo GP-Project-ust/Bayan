@@ -22,6 +22,10 @@ _NODES = {
     exp.Add, exp.Sub, exp.Mul, exp.Div, exp.Mod, exp.DPipe,
     exp.Count, exp.Distinct, exp.Sum, exp.Min, exp.Max, exp.Avg, exp.Round, exp.Abs,
     exp.Lower, exp.Upper, exp.Length, exp.Concat, exp.Coalesce, exp.Case, exp.If,
+    exp.Nullif, exp.Extract, exp.Var, exp.CurrentDate, exp.CurrentTimestamp, exp.Interval,
+} | {
+    node for name in ("DateTrunc", "TimestampTrunc")
+    if (node := getattr(exp, name, None)) is not None
 }
 _PUBLIC = FieldKind.UNCLASSIFIED
 
@@ -267,9 +271,19 @@ def _select(stmt, catalog, scopes, relations) -> tuple[OutputField, ...]:
         clauses = stmt.args.get(key) or []
         for clause in clauses if isinstance(clauses, list) else [clauses]:
             if key in ("group", "order"):
+                date_group_nodes = tuple(
+                    n for n in (
+                        exp.Extract,
+                        getattr(exp, "DateTrunc", None),
+                        getattr(exp, "TimestampTrunc", None),
+                    )
+                    if n is not None
+                )
                 for term in clause.expressions:
                     term = term.this if isinstance(term, exp.Ordered) else term
                     if not isinstance(term, exp.Column):
+                        if key == "group" and isinstance(term, date_group_nodes):
+                            continue
                         raise denied()
             for col in clause.find_all(exp.Column):
                 alias_kind = aliases.get(_identifier(col.this).casefold())

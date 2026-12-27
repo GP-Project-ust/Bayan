@@ -372,6 +372,7 @@ def sql_agent_node(state: AgentState) -> dict:
         last_reject_hint = "راجع المشاهد والأعمدة المسموحة واستخدم SELECT بسيط بلا استعلامات فرعية."
         value_probed = False
         is_mock = active_provider(get_settings()) == "mock"
+        had_projection_rejection = False
         for attempt in range(1, MAX_ATTEMPTS + 1):
             if is_mock:
                 query = gateway.mock_scene_sql(question, maximum)
@@ -379,10 +380,30 @@ def sql_agent_node(state: AgentState) -> dict:
                 if attempt > 1:
                     messages.append(build_repair_message(last_reject_hint, attempt))
                 response = llm.invoke(messages)
-                query = _extract_sql_from_response(getattr(response, "content", response))
+                raw_text = str(getattr(response, "content", response) or "").strip()
+                if raw_text.upper().startswith("NO_DATA:"):
+                    explanation = redact_text(raw_text[len("NO_DATA:"):].strip())
+                    answer_msg = (
+                        explanation
+                        if explanation
+                        else "لا تتوفر في قاعدة البيانات الحالية حقول أو جداول تجيب عن هذا السؤال."
+                    )
+                    return {
+                        "sql_query": "",
+                        "query_results": [],
+                        "rows_truncated": False,
+                        "answer": answer_msg,
+                        "error": "out_of_schema",
+                        "agent_trace": trace(
+                            "skipped",
+                            "المعلومة المطلوبة غير متوفرة ضمن جداول قاعدة البيانات المتاحة.",
+                        ),
+                    }
+                query = _extract_sql_from_response(raw_text)
             try:
                 result = gateway.execute(query, maximum)
             except ProjectionRejected as exc:
+                had_projection_rejection = True
                 reason = str(exc).strip()
                 if reason in _REJECTION_HINTS:
                     last_reject_hint = _REJECTION_HINTS[reason]
@@ -448,7 +469,17 @@ def sql_agent_node(state: AgentState) -> dict:
     except Exception:
         # Driver and model errors may contain raw values. Never echo them to a
         # later attempt, the graph, logs, stream or conversation history.
-        pass
+        had_projection_rejection = False
+    if had_projection_rejection:
+        return {
+            "sql_query": "", "query_results": [], "rows_truncated": False,
+            "answer": (
+                "تعذر بناء استعلام مطابق لبنية قاعدة البيانات الحالية لهذا السؤال؛ "
+                "جرّب إعادة صياغته أو تقسيمه إلى سؤال واحد محدد."
+            ),
+            "error": "query_generation_failed",
+            "agent_trace": trace("failed", "تعذر توليد استعلام SQL صالح بعد المحاولات المسموحة."),
+        }
     return {
         "sql_query": "", "query_results": [], "rows_truncated": False,
         "answer": "اعتذر، تعذر تنفيذ الاستعلام ضمن الصلاحيات المتاحة.",
