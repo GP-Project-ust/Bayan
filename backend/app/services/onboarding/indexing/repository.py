@@ -496,8 +496,8 @@ class PgVectorSemanticRepository:
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    f"""
-                    DELETE FROM {self.table_name}
+                    """
+                    DELETE FROM onboarding_semantic_entries
                     WHERE tenant_id = %s AND source_id = %s AND indexing_state = 'retired'
                     """,
                     (tenant_id, source_id),
