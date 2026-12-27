@@ -325,9 +325,10 @@ def _select(stmt, catalog, scopes, relations) -> tuple[OutputField, ...]:
             for f in columns if f.name == name
         ]
         if len(matches) == 0:
-            raise _reject("unknown_column")
+            ref = f"{prefix}.{name}" if prefix else name
+            raise _reject(f"unknown_column:{ref}")
         if len(matches) > 1:
-            raise _reject("ambiguous_column")
+            raise _reject(f"ambiguous_column:{name}")
         if matches[0] is FieldKind.SECRET:
             raise _reject("secret_column_blocked")
         return matches[0]
