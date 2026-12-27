@@ -211,8 +211,35 @@ def _read(source: QuerySource, plan: Projection) -> ReleasedQuery:
         cur.execute(plan.statement)
         names = tuple(column.name for column in cur.description)
         rows = cur.fetchmany(plan.max_rows + 1)
-        safe = DataMaskingEngine.release(plan.fields, names, rows[:plan.max_rows])
+        if source.source_id == "setup_dynamic":
+            safe = _release_unmasked_business_rows(plan.fields, names, rows[:plan.max_rows])
+        else:
+            safe = DataMaskingEngine.release(plan.fields, names, rows[:plan.max_rows])
         return ReleasedQuery(safe, len(rows) > plan.max_rows, plan.preview)
+
+
+def _release_unmasked_business_rows(
+    fields: tuple[OutputField, ...],
+    names: tuple[str, ...],
+    rows: list[tuple],
+) -> list[dict]:
+    """Release authorized business values without PII masking while still blocking SECRET."""
+    if len(fields) != len(names) or any(f.name != n for f, n in zip(fields, names, strict=True)):
+        raise denied()
+    if any(f.kind is FieldKind.SECRET for f in fields):
+        raise denied()
+    released: list[dict] = []
+    for row in rows:
+        if len(row) != len(fields):
+            raise denied()
+        item: dict = {}
+        for field_def, value in zip(fields, row, strict=True):
+            if isinstance(value, UUID):
+                item[field_def.name] = str(value)
+            else:
+                item[field_def.name] = value
+        released.append(item)
+    return released
 
 
 class ProjectionRejected(ValueError):
@@ -707,13 +734,12 @@ def _dynamic_setup_views(
             concepts=tuple(concepts_list),
             source="setup_dynamic",
         )
-        is_person_rel = _is_person_relation(name)
         output_fields = tuple(
             OutputField(
                 c.name,
-                FieldKind.UNCLASSIFIED
-                if (c.name.lower() == "name" and not is_person_rel)
-                else classify_field({"name": c.name}).kind,
+                FieldKind.SECRET
+                if classify_field({"name": c.name}).kind is FieldKind.SECRET
+                else FieldKind.UNCLASSIFIED,
             )
             for c in catalog_cols
         )

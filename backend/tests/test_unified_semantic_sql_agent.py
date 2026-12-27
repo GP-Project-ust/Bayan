@@ -433,3 +433,37 @@ def test_group_by_select_alias_and_decimal_amounts_not_masked_as_phone():
     assert redact_text("555.123.4567") == "***"
     assert redact_text("+967 777 123 456") == "***"
     assert redact_text("050-123-4567") == "***"
+
+
+def test_release_unmasked_business_rows_keeps_names_and_blocks_secrets():
+    import pytest
+
+    from app.services.auth.security.classification import FieldKind
+    from app.services.auth.security.gateway import _release_unmasked_business_rows
+    from app.services.auth.security.masking import OutputField
+    from app.services.onboarding.governance.identity import AuthorizationError
+
+    fields = (
+        OutputField("first_name", FieldKind.UNCLASSIFIED),
+        OutputField("last_name", FieldKind.UNCLASSIFIED),
+        OutputField("email", FieldKind.UNCLASSIFIED),
+        OutputField("total_spent", FieldKind.UNCLASSIFIED),
+    )
+    released = _release_unmasked_business_rows(
+        fields,
+        ("first_name", "last_name", "email", "total_spent"),
+        [("KARL", "SEAL", "karl.seal@sakilacustomer.org", 221.55)],
+    )
+    assert released == [{
+        "first_name": "KARL",
+        "last_name": "SEAL",
+        "email": "karl.seal@sakilacustomer.org",
+        "total_spent": 221.55,
+    }]
+
+    with pytest.raises(AuthorizationError):
+        _release_unmasked_business_rows(
+            (OutputField("password", FieldKind.SECRET),),
+            ("password",),
+            [("secret_hash",)],
+        )
