@@ -408,6 +408,26 @@ def _extract_text_filter_target(sql: str) -> tuple[str, str] | None:
     return None
 
 
+
+def _resolve_effective_sql_question(question: str, history: list[dict] | None) -> str:
+    """Resolve prior data question when the user sends a format-conversion follow-up."""
+    from app.services.reports.intent import detect_official_report_intent
+
+    clean = (question or "").strip()
+    if not clean or not history:
+        return clean
+    intent = detect_official_report_intent(clean)
+    if not intent.is_follow_up:
+        return clean
+    for turn in reversed(history):
+        if not isinstance(turn, dict) or turn.get("role") != "user":
+            continue
+        prev_q = str(turn.get("content") or "").strip()
+        if prev_q and not detect_official_report_intent(prev_q).is_follow_up:
+            return prev_q
+    return clean
+
+
 def sql_agent_node(state: AgentState) -> dict:
     """Release only checked rows, sanitized summaries and a literal-free SQL preview."""
     started = time.perf_counter()
@@ -423,7 +443,9 @@ def sql_agent_node(state: AgentState) -> dict:
     try:
         gateway = query_gateway(state.get("tenant_id", ""))
         maximum = get_settings().sql_max_rows
-        question = state.get("question", "")
+        question = _resolve_effective_sql_question(
+            str(state.get("question") or ""), state.get("history")
+        )
         if state.get("policy_context"):
             question += "\nمعيار اللائحة: " + state["policy_context"]
         try:
