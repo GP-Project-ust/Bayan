@@ -7,7 +7,7 @@ WORKDIR /app
 
 # خطوط عربية/لاتينية (DejaVuSans) لتصدير تقارير PDF الرسمية عبر fpdf2/uharfbuzz
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends fonts-dejavu-core \
+    && apt-get install -y --no-install-recommends fonts-dejavu-core poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 
 # الاعتماديات أولاً (طبقة تُخزَّن ما دامت requirements لم تتغير)
