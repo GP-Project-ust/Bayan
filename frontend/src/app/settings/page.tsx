@@ -1,12 +1,11 @@
-"use client";
+import type { Metadata } from "next";
+import { InstitutionSettingsHub } from "@/components/admin/InstitutionSettingsHub";
 
-import { useEffect } from "react";
-import { useRouter } from "next/navigation";
+export const metadata: Metadata = {
+  title: "الإعدادات | بيان",
+  description: "إعدادات المؤسسة والتقارير وقاعدة البيانات والمعرفة والذكاء الاصطناعي والصلاحيات.",
+};
 
-export default function SettingsRedirectPage() {
-  const router = useRouter();
-  useEffect(() => {
-    router.replace("/admin");
-  }, [router]);
-  return null;
+export default function SettingsPage() {
+  return <InstitutionSettingsHub />;
 }
