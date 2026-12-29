@@ -27,6 +27,7 @@ from app.schemas.chat import ReportArtifact
 from app.services.auth.roles import PERMISSION_CONVERSATIONS_EXPORT, resolve_allowed_views
 from app.services.onboarding.governance.identity import Principal
 from app.services.reports.branding import ReportBranding, get_default_branding
+from app.services.reports.branding_store import load_custom_tenant_branding
 from app.services.reports.context_builder import build_report_context
 from app.services.reports.docx_builder import build_official_docx
 from app.services.reports.repository import (
@@ -227,7 +228,11 @@ class ReportService:
             issued_at = issued_at.replace(tzinfo=timezone.utc)
         expires_at = issued_at + timedelta(seconds=self._ttl_seconds)
 
-        active_branding = branding or self._branding
+        active_branding = (
+            branding
+            or load_custom_tenant_branding(verified_principal.tenant_id)
+            or self._branding
+        )
         content = build_official_docx(context, active_branding, raw_id, issued_at)
 
         if len(content) > self._max_bytes:

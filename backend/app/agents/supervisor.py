@@ -65,10 +65,12 @@ REPORTER_KEYWORDS = re.compile(
 )
 # طلب متابعة لتحويل نتيجة سابقة إلى ملف رسمي (Word / PDF / Excel)
 _REPORT_FOLLOW_UP_RE = re.compile(
-    r"(?:حوّل|حول|اجعل|ضع|صغ|صدّر|صدر)\s*"
-    r"(?:ها|ه|ذلك|هذه|النتائج|الإجابة|البيانات|التحليل|الجدول)?\s+"
-    r"(?:إلى|الى|في|بصيغة|على\s+شكل|كـ?)\s*"
-    r"(?:ملف\s+)?(?:word|وورد|docx|pdf|excel|إكسل|xlsx|تقرير\s+رسمي|مستند\s+رسمي)",
+    r"(?:حوّل|حول|اجعل|خلي|خلّي|خل|ضع|صغ|صدّر|صدر|اعمل|سوي|سوّي|أعطني|عطني|نزل|نزّل|حمل|حمّل)\s*"
+    r"(?:ها|ه|لي|لنا|ذلك|هذه|النتائج|الإجابة|البيانات|التحليل|الجدول|التقرير|الملف)?\s*"
+    r"(?:(?:إلى|الى|في|بصيغة|صيغة|على\s+شكل|كـ?)\s*)?"
+    r"(?:ملف\s+|تقرير\s+)?(?:word|وورد|docx|pdf|بي\s*دي\s*[إا]ف|excel|إكسل|اكسل|xlsx|تقرير\s+رسمي|مستند\s+رسمي)"
+    r"(?:\s+(?:من\s+فضلك|لو\s+سمحت|الآن|الان|فقط))?\s*[.!؟?]*$"
+    r"|^\s*(?:pdf|word|وورد|docx|excel|إكسل|اكسل|xlsx)\s*[.!؟?]*$",
     re.IGNORECASE,
 )
 
@@ -308,10 +310,16 @@ def _is_report_follow_up(question: str, intent=None) -> bool:
 
 
 def _infer_follow_up_route_plan(history: list | None) -> tuple[str, list[str]]:
-    """تحديد مسار طلب المتابعة التقريري استناداً إلى آخر سؤال للمستخدم في المحادثة."""
+    """تحديد مسار طلب المتابعة التقريري استناداً إلى آخر سؤال بيانات فعلي في المحادثة."""
     turns = [t for t in (history or []) if isinstance(t, dict) and t.get("role") == "user"]
-    if turns:
-        last_q = str(turns[-1].get("content", "")).strip()
+    data_turns = [
+        str(t.get("content", "")).strip()
+        for t in turns
+        if str(t.get("content", "")).strip()
+        and not _is_report_follow_up(str(t.get("content", "")).strip())
+    ]
+    if data_turns:
+        last_q = data_turns[-1]
         if _RAG_KEYWORDS.search(last_q) and _HYBRID_DATA_HINTS.search(last_q):
             return "rag_agent", ["rag_agent", "sql_agent", "analyst_agent", "reporter_agent"]
         if _RAG_KEYWORDS.search(last_q):

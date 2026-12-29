@@ -1,5 +1,8 @@
 """استخراج متن DOCX وPDF دون فتح موارد خارجية أو استخراج ملفات إلى القرص."""
 
+import re
+import shutil
+import subprocess
 import zlib
 from io import BytesIO
 from xml.parsers import expat
@@ -11,14 +14,19 @@ from app.services.ingestion.exceptions import (
     EmptyDocumentError,
     UnsupportedDocumentTypeError,
 )
+from app.services.ingestion.normalizer import (
+    normalize_arabic_presentation_forms,
+    strip_bidi_and_control,
+)
+from app.services.ingestion.ocr import ocr_pdf_bytes
 
 DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 PDF_MEDIA_TYPE = "application/pdf"
 _MAX_DOCX_ENTRIES = 512
-_MAX_DOCX_XML_BYTES = 4 * 1024 * 1024
+_MAX_DOCX_XML_BYTES = 8 * 1024 * 1024
 _MAX_XML_DEPTH = 96
-_MAX_TEXT_BYTES = 2 * 1024 * 1024
-_MAX_PDF_PAGES = 50
+_MAX_TEXT_BYTES = 10 * 1024 * 1024
+_MAX_PDF_PAGES = 150
 # سقف نص الصفحة الواحدة — حماية إضافية ضد قنابل فك الضغط داخل PDF
 _MAX_PDF_PAGE_TEXT_BYTES = 256 * 1024
 _DOCUMENT_XML = "word/document.xml"
@@ -28,6 +36,14 @@ _WORD_NAMESPACES = frozenset(
         "http://purl.oclc.org/ooxml/wordprocessingml/main",
     }
 )
+
+_CONTROL_CHAR_RE = re.compile(r"[\x01-\x08\x0e-\x1f\x7f-\x9f\ufffd\ue000-\uf8ff]")
+_CID_ARTIFACT_RE = re.compile(r"\(cid:\d+\)")
+# علامة تلف ترميز شائعة في ملفات PDF العربية: تنوين فتح ملتصق داخل كلمة عربية
+_BROKEN_ARABIC_LIGATURE_RE = re.compile(r"اً[\u0621-\u064A]")
+_FLIPPED_ARABIC_PARENS_RE = re.compile(r"\)\s*([0-9٠-٩A-Za-z]+)\s*\(")
+_BIDI_COLON_PAREN_RE = re.compile(r"\(\s*([\u064B-\u065F]?)\s*:\s*\)\s*([0-9٠-٩A-Za-z]+)")
+_BIDI_EMPTY_PAREN_RE = re.compile(r"\(\s+\)\s*([0-9٠-٩A-Za-z]+)")
 
 
 def extract_docx_text(data: bytes) -> str:
@@ -130,12 +146,75 @@ def _extract_word_xml(xml: bytes) -> str:
     return extracted
 
 
-def extract_pdf_text(data: bytes) -> str:
-    """استخراج نص PDF عبر واجهة pypdf العامة مع حدودنا الصارمة.
+def is_pdf_text_corrupted(text: str) -> bool:
+    """كشف تلف الترميز العربي في نص PDF (مثل محارف تحكم أو ترميز CMap مكسور)."""
+    if not text or not text.strip():
+        return True
+    if _CONTROL_CHAR_RE.search(text):
+        return True
+    if _CID_ARTIFACT_RE.search(text):
+        return True
+    if len(_BROKEN_ARABIC_LIGATURE_RE.findall(text)) >= 3:
+        return True
+    return False
 
-    الحدود المفروضة داخلياً (pypdf لا يفرض حدود فك ضغط بنفسه):
-      - رفض الملفات المشفرة، وسقف صفحات (50)، وسقف نص لكل صفحة، وسقف نص كلي،
-        ورفض المحارف الثنائية — كلها قبل قبول أي متن للفهرسة.
+
+def _clean_pdf_text(text: str) -> str:
+    """تنظيف نص PDF المستخرج مع الحفاظ على فواصل الصفحات (\\x0c)."""
+    cleaned = normalize_arabic_presentation_forms(text)
+    cleaned = strip_bidi_and_control(cleaned)
+    cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = _BIDI_COLON_PAREN_RE.sub(r"(\2): \1", cleaned)
+    cleaned = _BIDI_EMPTY_PAREN_RE.sub(r"(\1) ", cleaned)
+    cleaned = _FLIPPED_ARABIC_PARENS_RE.sub(r"(\1)", cleaned)
+    pages = [page.strip() for page in cleaned.split("\x0c")]
+    # إزالة الصفحات الفارغة في النهاية فقط للحفاظ على ترقيم الصفحات
+    while pages and not pages[-1]:
+        pages.pop()
+    if not pages:
+        return ""
+    if len(pages) == 1:
+        return pages[0]
+    return "\n\x0c\n".join(pages)
+
+
+def _extract_with_pdftotext(data: bytes) -> str | None:
+    """استخراج احتياطي عبر pdftotext (poppler) بالذاكرة بلا ملفات مؤقتة."""
+    if not shutil.which("pdftotext"):
+        return None
+    try:
+        proc = subprocess.run(
+            ["pdftotext", "-enc", "UTF-8", "-", "-"],
+            input=data,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        text = proc.stdout.decode("utf-8", errors="replace")
+        if "\x00" in text:
+            return None
+        cleaned = _clean_pdf_text(text)
+        if not cleaned or is_pdf_text_corrupted(cleaned):
+            return None
+        if len(cleaned.encode("utf-8")) > _MAX_TEXT_BYTES:
+            raise DocumentTooLargeError("حجم النص المستخرج من PDF يتجاوز الحد المسموح")
+        return cleaned
+    except DocumentTooLargeError:
+        raise
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def extract_pdf_text(data: bytes) -> str:
+    """استخراج نص PDF العربي/الإنجليزي بحدود أمان صارمة مع دعم OCR التلقائي.
+
+    مراحل الاستخراج:
+      1. pypdf (strict=False) مع فحص التشفير وسقف الصفحات وسقف حجم النص.
+      2. عند اكتشاف ملف مصوّر (بلا نص) أو ترميز عربي تالف:
+         - pdftotext (poppler) إن كان متاحاً في النظام.
+         - خدمة OCR متعددة المزوّدين (Gemini Native PDF / OpenAI Vision / Tesseract).
     """
     if not data.startswith(b"%PDF-"):
         raise UnsupportedDocumentTypeError("محتوى الملف لا يطابق صيغة PDF")
@@ -146,27 +225,30 @@ def extract_pdf_text(data: bytes) -> str:
         raise UnsupportedDocumentTypeError("قارئ PDF نصي متوافق غير متاح") from exc
 
     try:
-        reader = PdfReader(BytesIO(data), strict=True)
+        reader = PdfReader(BytesIO(data), strict=False)
         if reader.is_encrypted:
             raise DocumentExtractionError("ملفات PDF المشفرة غير مدعومة")
         if len(reader.pages) > _MAX_PDF_PAGES:
-            raise DocumentTooLargeError("عدد صفحات PDF يتجاوز الحد المسموح")
+            raise DocumentTooLargeError(
+                f"عدد صفحات PDF يتجاوز الحد المسموح ({_MAX_PDF_PAGES} صفحة)"
+            )
 
-        pages: list[str] = []
+        raw_pages: list[str] = []
+        has_any_text = False
         text_bytes = 0
         for page in reader.pages:
             value = (page.extract_text() or "").strip()
-            if not value:
-                continue
             if "\x00" in value:
                 raise DocumentExtractionError("يتضمن PDF نصاً غير صالح")
-            page_bytes = len(value.encode("utf-8"))
-            if page_bytes > _MAX_PDF_PAGE_TEXT_BYTES:
-                raise DocumentTooLargeError("نص صفحة PDF يتجاوز الحد المسموح")
-            text_bytes += page_bytes + (2 if pages else 0)
-            if text_bytes > _MAX_TEXT_BYTES:
-                raise DocumentTooLargeError("حجم النص المستخرج من PDF يتجاوز الحد المسموح")
-            pages.append(value)
+            if value:
+                has_any_text = True
+                page_bytes = len(value.encode("utf-8"))
+                if page_bytes > _MAX_PDF_PAGE_TEXT_BYTES:
+                    raise DocumentTooLargeError("نص صفحة PDF يتجاوز الحد المسموح")
+                text_bytes += page_bytes + (1 if raw_pages else 0)
+                if text_bytes > _MAX_TEXT_BYTES:
+                    raise DocumentTooLargeError("حجم النص المستخرج من PDF يتجاوز الحد المسموح")
+            raw_pages.append(value)
     except (DocumentExtractionError, DocumentTooLargeError):
         raise
     except PdfReadError as exc:
@@ -174,8 +256,30 @@ def extract_pdf_text(data: bytes) -> str:
     except Exception as exc:  # noqa: BLE001 — حدود محلل ملفات خارجية؛ لا نكشف تفاصيله للمستخدم
         raise DocumentExtractionError("تعذر استخراج نص PDF بشكل آمن") from exc
 
-    if not pages:
-        raise EmptyDocumentError(
-            "لا يحتوي PDF نصاً قابلاً للفهرسة — الملفات المصورة تتطلب OCR خارجياً"
-        )
-    return "\n\n".join(pages)
+    pypdf_joined = (
+        raw_pages[0] if len(raw_pages) == 1 else "\x0c".join(raw_pages)
+    ) if has_any_text else ""
+
+    if has_any_text and not is_pdf_text_corrupted(pypdf_joined):
+        cleaned = _clean_pdf_text(pypdf_joined)
+        if cleaned:
+            return cleaned
+
+    # الطبقة الاحتياطية 1: pdftotext (تعالج ملفات Word العربية ذات CMap المركّب)
+    poppler_text = _extract_with_pdftotext(data)
+    if poppler_text:
+        return poppler_text
+
+    # الطبقة الاحتياطية 2: خدمة OCR (للملفات المصوّرة أو التي تعذر فك ترميزها)
+    ocr_raw = ocr_pdf_bytes(data, max_pages=_MAX_PDF_PAGES)
+    if ocr_raw:
+        ocr_cleaned = _clean_pdf_text(ocr_raw)
+        if ocr_cleaned:
+            if len(ocr_cleaned.encode("utf-8")) > _MAX_TEXT_BYTES:
+                raise DocumentTooLargeError("حجم النص المستخرج عبر OCR يتجاوز الحد المسموح")
+            return ocr_cleaned
+
+    raise EmptyDocumentError(
+        "لا يحتوي PDF نصاً قابلاً للفهرسة أو أن ترميزه العربي تالف — "
+        "فعّل خدمة OCR (Gemini/OpenAI أو Tesseract العربية) لمعالجة المستندات المصوّرة"
+    )

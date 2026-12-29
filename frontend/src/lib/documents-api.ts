@@ -13,7 +13,7 @@ export interface DocumentSummary {
   chunk_count: number;
 }
 
-export const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
+export const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
 export const DOCX_CONTENT_TYPE =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 export const PDF_CONTENT_TYPE = "application/pdf";
@@ -29,7 +29,7 @@ const STATUS_MESSAGES: Record<number, string> = {
   403: "لا تملك صلاحية تنفيذ هذه العملية على المستندات.",
   404: "المستند المطلوب غير موجود أو لم يعد متاحًا.",
   409: "إعداد خدمة الفهرسة لا يتوافق مع المستند الحالي.",
-  413: "حجم الملف يتجاوز الحد المسموح وهو 2 ميجابايت.",
+  413: "حجم الملف يتجاوز الحد المسموح وهو 10 ميجابايت.",
   415: "صيغة المستند غير مدعومة. استخدم TXT أو DOCX أو PDF فقط.",
   422: "الملف أو بيانات الطلب غير صالحة للفهرسة.",
   500: "تعذرت عملية المستندات بسبب خطأ في الخادم.",
@@ -63,11 +63,18 @@ function requestHeaders(token: string, contentType?: string): HeadersInit {
   };
 }
 
-function errorForStatus(status: number): DocumentsApiError {
+function errorForStatus(status: number, detail?: string | null): DocumentsApiError {
+  const cleanedDetail = typeof detail === "string" ? detail.trim() : "";
   return new DocumentsApiError(
-    STATUS_MESSAGES[status] ?? "تعذر إكمال عملية المستندات. حاول مرة أخرى.",
+    cleanedDetail || (STATUS_MESSAGES[status] ?? "تعذر إكمال عملية المستندات. حاول مرة أخرى."),
     status
   );
+}
+
+async function errorFromResponse(response: Response): Promise<DocumentsApiError> {
+  const payload = (await response.json().catch(() => null)) as { detail?: unknown } | null;
+  const detail = typeof payload?.detail === "string" ? payload.detail : null;
+  return errorForStatus(response.status, detail);
 }
 
 async function fetchDocuments(input: RequestInfo | URL, init: RequestInit): Promise<Response> {
@@ -145,7 +152,7 @@ export async function listDocuments(signal?: AbortSignal): Promise<DocumentSumma
     cache: "no-store",
     signal,
   });
-  if (!response.ok) throw errorForStatus(response.status);
+  if (!response.ok) throw await errorFromResponse(response);
 
   const payload = (await response.json().catch(() => null)) as unknown;
   if (!Array.isArray(payload)) {
@@ -168,7 +175,7 @@ export async function uploadDocument(
     body,
     cache: "no-store",
   });
-  if (response.status !== 201) throw errorForStatus(response.status);
+  if (response.status !== 201) throw await errorFromResponse(response);
   return parseDocument(await response.json().catch(() => null));
 }
 
@@ -180,5 +187,5 @@ export async function deleteDocument(documentId: string): Promise<void> {
     headers: requestHeaders(token),
     cache: "no-store",
   });
-  if (response.status !== 204) throw errorForStatus(response.status);
+  if (response.status !== 204) throw await errorFromResponse(response);
 }

@@ -14,6 +14,7 @@ import {
   ServerCog,
   Sparkles,
   FileText,
+  Palette,
 } from "lucide-react";
 
 import { AppShell } from "@/components/layout";
@@ -26,6 +27,7 @@ import type { SystemReadinessResponse } from "@/types/onboarding";
 import { AiProviderTab } from "./AiProviderTab";
 import { AgentInstructionsTab } from "./AgentInstructionsTab";
 import { DocumentsSettingsTab } from "./DocumentsSettingsTab";
+import { ReportBrandingTab } from "./ReportBrandingTab";
 
 const FRONTEND_VERSION = "2.1.0";
 
@@ -38,7 +40,7 @@ const ONBOARDING_FEATURES = [
 ] as const;
 
 type SettingsVariant = "organization" | "platform";
-type SettingsSection = "general" | "documents" | "ai-provider" | "agent-instructions";
+type SettingsSection = "general" | "documents" | "report-branding" | "ai-provider" | "agent-instructions";
 
 /**
  * شاشة الإعدادات الموحدة: بوابة الدخول الرسمية لشاشات التهيئة الذكية.
@@ -55,6 +57,8 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
   const canManageSources = hasPermission(user, "onboarding.admin");
   const canReadAudit = hasPermission(user, "audit.read");
   const canUseDocuments = hasPermission(user, "documents.read") || hasPermission(user, "documents.upload");
+  const canEditReportBranding = hasPermission(user, "settings.manage") || canManageMembers;
+  const canViewReportBranding = canEditReportBranding || hasPermission(user, "conversations.export");
   const canConfigurePlatform = isPlatform && user?.roles.length === 1 && user.roles[0] === "platform_admin";
   const chooseSection = (next: SettingsSection) => setSection(next);
 
@@ -165,6 +169,23 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
           >
             <FileText className="h-4 w-4" aria-hidden="true" />
             <span>المستندات واللوائح</span>
+          </button>}
+          {canViewReportBranding && <button
+            type="button"
+            id="settings-tab-report-branding"
+            role="tab"
+            aria-selected={section === "report-branding"}
+            aria-controls="settings-panel-report-branding"
+            tabIndex={section === "report-branding" ? 0 : -1}
+            onClick={() => chooseSection("report-branding")}
+            className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-colors ${
+              section === "report-branding"
+                ? "bg-[#EFFBFC] text-[#00636D]"
+                : "text-slate-600 hover:bg-slate-50 hover:text-[#0A2342]"
+            }`}
+          >
+            <Palette className="h-4 w-4" aria-hidden="true" />
+            <span>تخصيص التقارير</span>
           </button>}
           {canConfigurePlatform && <button
             type="button"
@@ -364,6 +385,15 @@ export function SettingsWorkspace({ variant }: { variant: SettingsVariant }) {
           hidden={section !== "documents"}
         >
           {section === "documents" && <DocumentsSettingsTab />}
+        </section>}
+
+        {canViewReportBranding && <section
+          id="settings-panel-report-branding"
+          role="tabpanel"
+          aria-labelledby="settings-tab-report-branding"
+          hidden={section !== "report-branding"}
+        >
+          {section === "report-branding" && <ReportBrandingTab canEdit={canEditReportBranding} />}
         </section>}
 
         {canConfigurePlatform && <section
