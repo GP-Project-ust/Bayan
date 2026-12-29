@@ -61,7 +61,7 @@ describe("documents-api — الرفع الحقيقي", () => {
       "Content-Type": PDF_CONTENT_TYPE,
     });
     expect(() => validateUploadFile(new File(["x"], "ملف.exe"))).toThrow("TXT أو DOCX أو PDF");
-    expect(() => validateUploadFile(new File([new Uint8Array(MAX_DOCUMENT_BYTES + 1)], "كبير.txt"))).toThrow("2 ميجابايت");
+    expect(() => validateUploadFile(new File([new Uint8Array(MAX_DOCUMENT_BYTES + 1)], "كبير.txt"))).toThrow("10 ميجابايت");
     expect(() => validateUploadFile(new File(["x"], "../secret.txt"))).toThrow("اسم الملف");
   });
   it("لا يعتبر غير 201 نجاحًا", async () => {
