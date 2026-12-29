@@ -31,7 +31,7 @@ from app.services.ingestion.models import (
 )
 from app.services.ingestion.tenant_scope import TenantScope, validate_tenant_id
 
-MAX_TXT_BYTES = 2 * 1024 * 1024
+MAX_TXT_BYTES = 10 * 1024 * 1024
 BINARY_UPLOAD_MEDIA_TYPE = "application/octet-stream"
 UPLOAD_SECURITY_LEVEL = "داخلي"
 _HEADER_FIELDS = {

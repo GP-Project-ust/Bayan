@@ -1,4 +1,4 @@
-"""تقطيع حتمي واعٍ ببنية المواد والفقرات العربية."""
+"""تقطيع حتمي واعٍ ببنية المواد والفقرات العربية وترقيم الصفحات."""
 
 import re
 from dataclasses import dataclass
@@ -9,15 +9,23 @@ from app.services.ingestion.models import DocumentChunk, LoadedDocument
 from app.services.ingestion.normalizer import normalize_for_embedding
 
 CHUNKER_ALGORITHM_VERSION = "arabic-sections-v2"
-_ARTICLE_START = re.compile(
-    r"(?im)^[ \t]*(?P<label>(?:المادة|مادة)\s+[0-9٠-٩]+|Article\s+\d+)\s*[:：]"
+_ARABIC_ORDINAL = (
+    r"(?:الأولى|الثانية|الثالثة|الرابعة|الخامسة|السادسة|السابعة|الثامنة|التاسعة|العاشرة|"
+    r"الحادية\s+عشرة|الثانية\s+عشرة|الثالثة\s+عشرة|الرابعة\s+عشرة|الخامسة\s+عشرة|"
+    r"السادسة\s+عشرة|السابعة\s+عشرة|الثامنة\s+عشرة|التاسعة\s+عشرة|العشرون|"
+    r"التمهيدية|الختامية|الأخيرة)"
 )
-# فواصل الفقرات تشمل CRLF وCR وحدهما، لأن ملفات Windows تصل من Git أو المحرر
-# بـ``\r\n``؛ غياب ذلك كان يدمج فقرات كاملة في مقطع واحد ويسرّب نصاً زائداً
-# إلى نتيجة البحث الراجعة للمستخدم.
+_ARTICLE_START = re.compile(
+    rf"(?im)^[ \t]*(?P<label>"
+    rf"(?:المادة|مادة)\s+(?:\(\s*[0-9٠-٩]+\s*\)|[0-9٠-٩]+|{_ARABIC_ORDINAL})"
+    rf"|Article\s+(?:\(\s*\d+\s*\)|\d+)"
+    rf")\s*(?:[:：]|[-–—](?=\s))"
+)
+# فواصل الفقرات تشمل CRLF وCR وفواصل الصفحات (\x0c)، لأن ملفات Windows تصل من Git أو المحرر
+# بـ``\r\n`` وملفات PDF متعددة الصفحات تصل مفصولة بـ``\x0c``.
 _LINE_BREAK = r"(?:\r\n|\n|\r)"
-_PARAGRAPH_GAP = re.compile(rf"{_LINE_BREAK}[ \t]*{_LINE_BREAK}+")
-_BREAK_BOUNDARY = re.compile(r"[.!؟؛;،,]\s+|(?:\r\n|\n+|\r)")
+_PARAGRAPH_GAP = re.compile(rf"(?:{_LINE_BREAK}[ \t]*{_LINE_BREAK}+|\x0c)")
+_BREAK_BOUNDARY = re.compile(r"[.!؟؛;،,]\s+|(?:\r\n|\n+|\r|\x0c)")
 _HEADING = re.compile(r"^(?:#+\s*|الفصل\s+|الباب\s+|القسم\s+|Chapter\s+|Section\s+)", re.I)
 
 
@@ -66,6 +74,7 @@ class ArabicDocumentChunker:
     def chunk(self, document: LoadedDocument) -> list[DocumentChunk]:
         """إنتاج المقاطع بالترتيب نفسه للمدخل والإعداد نفسيهما."""
 
+        has_page_breaks = "\x0c" in document.body_text
         blocks = self._semantic_blocks(document.body_text)
         pieces: list[_Block] = []
         for block in blocks:
@@ -73,12 +82,17 @@ class ArabicDocumentChunker:
 
         chunks: list[DocumentChunk] = []
         for chunk_no, piece in enumerate(pieces):
-            content = piece.text
+            content = piece.text.replace("\x0c", "\n\n").strip() if has_page_breaks else piece.text
             normalized = normalize_for_embedding(content)
             if not normalized:
                 continue
             absolute_start = document.body_start_offset + piece.start
             absolute_end = document.body_start_offset + piece.end
+            page_number = (
+                document.body_text.count("\x0c", 0, piece.start) + 1
+                if has_page_breaks
+                else None
+            )
             content_hash = sha256_text(content)
             chunk_id = chunk_identity(
                 document.version_id,
@@ -101,7 +115,7 @@ class ArabicDocumentChunker:
                     start_offset=absolute_start,
                     end_offset=absolute_end,
                     source_reference=document.source_reference,
-                    page_number=None,
+                    page_number=page_number,
                 )
             )
 
@@ -121,7 +135,7 @@ class ArabicDocumentChunker:
                 if trimmed is None:
                     continue
                 start, clean_end = trimmed
-                label = match.group("label").strip()
+                label = re.sub(r"\s+", " ", match.group("label").strip())
                 blocks.append(
                     _Block(
                         text=text[start:clean_end],

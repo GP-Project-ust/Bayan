@@ -470,28 +470,71 @@ def _resolve_arabic_fonts() -> tuple[str, str]:
     raise RuntimeError("لا يتوفر خط عربي TTF مدعوم على الخادم لتوليد ملف PDF.")
 
 
+def _extract_section_texts(container) -> list[str]:
+    lines: list[str] = []
+    for para in container.paragraphs:
+        txt = para.text.strip()
+        if txt and txt not in lines:
+            lines.append(txt)
+    for tbl in container.tables:
+        for row in tbl.rows:
+            for cell in row.cells:
+                txt = " ".join(p.text.strip() for p in cell.paragraphs if p.text.strip()).strip()
+                if txt and txt not in lines:
+                    lines.append(txt)
+    return lines
+
+
+def _extract_header_logo(doc: Document) -> bytes | None:
+    if not doc.sections:
+        return None
+    try:
+        header_part = doc.sections[0].header.part
+        for rel in header_part.rels.values():
+            if "image" in str(rel.reltype):
+                return bytes(rel.target_part.blob)
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
 class _OfficialBayanPDF(FPDF):
     """مستند PDF رسمي بمقاس A4 وترويسة وتذييل بيان العربي."""
 
-    def __init__(self, *, header_label: str, ref_code: str, footer_label: str) -> None:
+    def __init__(
+        self,
+        *,
+        header_label: str,
+        ref_code: str,
+        footer_label: str,
+        logo_bytes: bytes | None = None,
+    ) -> None:
         super().__init__(orientation="P", unit="mm", format="A4")
         self._header_label = header_label
         self._ref_code = ref_code
         self._footer_label = footer_label
+        self._logo_bytes = logo_bytes
 
     def header(self) -> None:
         self.set_y(9)
         self.set_font("BayanAr", "B", 9.5)
         self.set_text_color(181, 129, 26)
-        self.cell(55, 7, f"REF: {self._ref_code}", align="L")
+        self.cell(50, 7, f"REF: {self._ref_code}", align="L")
         self.set_text_color(10, 35, 66)
-        self.cell(0, 7, self._header_label, align="R", new_x="LMARGIN", new_y="NEXT")
+        if self._logo_bytes:
+            self.cell(117, 7, self._header_label, align="R", new_x="LMARGIN", new_y="NEXT")
+            try:
+                self.image(BytesIO(self._logo_bytes), x=184, y=7, h=9)
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            self.cell(0, 7, self._header_label, align="R", new_x="LMARGIN", new_y="NEXT")
         self.set_draw_color(0, 118, 129)
         self.set_line_width(0.8)
-        self.line(15, self.get_y() + 1, 195, self.get_y() + 1)
+        self.line(15, self.get_y() + 1.5, 195, self.get_y() + 1.5)
         self.set_draw_color(181, 129, 26)
         self.set_line_width(0.3)
-        self.line(15, self.get_y() + 2.2, 195, self.get_y() + 2.2)
+        self.line(15, self.get_y() + 2.7, 195, self.get_y() + 2.7)
         self.ln(6)
 
     def footer(self) -> None:
@@ -510,19 +553,9 @@ def export_docx_to_pdf(docx_bytes: bytes, *, title: str, report_id: str) -> byte
     doc = Document(BytesIO(docx_bytes))
     regular_font, bold_font = _resolve_arabic_fonts()
 
-    header_lines: list[str] = []
-    if doc.sections:
-        for hp in doc.sections[0].header.paragraphs:
-            t = hp.text.strip()
-            if t:
-                header_lines.append(t)
-
-    footer_lines: list[str] = []
-    if doc.sections:
-        for fp in doc.sections[0].footer.paragraphs:
-            t = fp.text.strip()
-            if t:
-                footer_lines.append(t)
+    header_lines = _extract_section_texts(doc.sections[0].header) if doc.sections else []
+    footer_lines = _extract_section_texts(doc.sections[0].footer) if doc.sections else []
+    logo_bytes = _extract_header_logo(doc)
 
     ref_code = report_id[:8].upper()
     header_label = " | ".join(header_lines) or "بيان — التقرير المؤسسي الرسمي"
@@ -532,6 +565,7 @@ def export_docx_to_pdf(docx_bytes: bytes, *, title: str, report_id: str) -> byte
         header_label=header_label[:80],
         ref_code=ref_code,
         footer_label=footer_label[:85],
+        logo_bytes=logo_bytes,
     )
     pdf.add_font("BayanAr", "", regular_font)
     pdf.add_font("BayanAr", "B", bold_font)
