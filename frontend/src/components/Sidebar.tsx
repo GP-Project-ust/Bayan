@@ -15,7 +15,6 @@ import {
   Clock3,
   GraduationCap,
   Home,
-  LayoutDashboard,
   MessageSquare,
   PlusCircle,
   Settings,
@@ -237,16 +236,6 @@ export default function Sidebar({
             </button>
           )}
           <nav className="side-navigation">
-            {isAdmin && (
-              <NavigationLink
-                onNavigate={onNavigate}
-                href="/admin"
-                icon={<LayoutDashboard />}
-                selected={path.startsWith("/admin")}
-              >
-                لوحة التحكم
-              </NavigationLink>
-            )}
             {canChat && (
               <NavigationLink
                 onNavigate={onNavigate}
@@ -257,7 +246,7 @@ export default function Sidebar({
                 المحادثة الذكية
               </NavigationLink>
             )}
-            {canSeeDocs && (
+            {!isAdmin && canSeeDocs && (
               <NavigationLink
                 onNavigate={onNavigate}
                 href="/sources"
@@ -265,6 +254,16 @@ export default function Sidebar({
                 selected={path.startsWith("/sources")}
               >
                 قاعدة المعرفة واللوائح
+              </NavigationLink>
+            )}
+            {isAdmin && (
+              <NavigationLink
+                onNavigate={onNavigate}
+                href="/settings"
+                icon={<Settings />}
+                selected={path.startsWith("/settings") || path.startsWith("/admin")}
+              >
+                الإعدادات
               </NavigationLink>
             )}
             <NavigationLink
