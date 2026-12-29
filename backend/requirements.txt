@@ -12,6 +12,7 @@
 
 # --- إطار الويب ---
 fastapi>=0.115
+python-multipart>=0.0.9
 pydantic>=2.8
 pydantic-settings>=2.4
 
