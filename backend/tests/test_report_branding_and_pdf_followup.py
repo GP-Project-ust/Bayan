@@ -48,7 +48,7 @@ def test_supervisor_and_sql_agent_resolve_prior_question_for_pdf_followup():
     ]
     route, plan = _deterministic_route_plan("خلي التقرير pdf", history=history)
     assert route == "sql_agent"
-    assert plan == ["sql_agent", "analyst_agent", "reporter_agent"]
+    assert plan == ["sql_agent", "reporter_agent"]
 
     effective_q = _resolve_effective_sql_question("خلي التقرير pdf", history)
     assert effective_q == "من هم أفضل 10 عملاء؟"
@@ -111,3 +111,18 @@ def test_branding_store_and_pdf_logo_roundtrip(monkeypatch):
     assert after_del.has_logo is False
     assert get_branding_settings(tenant).institution_name == "شركة باجيلا للتجارة والتأجير"
     _MEM_STORE.pop(tenant, None)
+
+
+def test_plain_top_n_and_report_skip_unrequested_analyst_stats():
+    """قوائم الترتيب البسيط والتقارير لا تشغّل المحلل الإحصائي إلا بطلب صريح."""
+    route, plan = _deterministic_route_plan("أعطني أعلى 10 عملاء إنفاقاً")
+    assert route == "sql_agent"
+    assert plan == ["sql_agent", "reporter_agent"]
+
+    route_rep, plan_rep = _deterministic_route_plan("أعطني تقرير pdf بأعلى 10 عملاء")
+    assert route_rep == "sql_agent"
+    assert plan_rep == ["sql_agent", "reporter_agent"]
+
+    route_an, plan_an = _deterministic_route_plan("حلّل توزيع ومتوسط إنفاق أعلى 10 عملاء")
+    assert route_an == "sql_agent"
+    assert plan_an == ["sql_agent", "analyst_agent", "reporter_agent"]

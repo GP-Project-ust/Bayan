@@ -305,7 +305,7 @@ def test_follow_up_convert_to_word_uses_history_route():
     ]
     route, plan, _ = build_route_plan("حوّلها إلى Word", history=sql_history)
     assert route == "sql_agent"
-    assert plan == ["sql_agent", "analyst_agent", "reporter_agent"]
+    assert plan == ["sql_agent", "reporter_agent"]
 
     rag_history = [
         {"role": "user", "content": "ما شروط القبول في اللائحة؟"},
@@ -347,4 +347,4 @@ def test_llm_cannot_swallow_follow_up_word_request_into_direct_route(monkeypatch
         history=[{"role": "user", "content": "كم عدد الطلاب في كل كلية؟"}],
     )
     assert route == "sql_agent"
-    assert plan == ["sql_agent", "analyst_agent", "reporter_agent"]
+    assert plan == ["sql_agent", "reporter_agent"]
