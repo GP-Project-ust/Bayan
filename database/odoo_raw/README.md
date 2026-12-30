@@ -61,12 +61,12 @@ docker compose -f docker-compose.yml -f docker-compose.odoo-raw.yml up -d
 
 بعد التشغيل، اربط القاعدة مباشرة من واجهة معالج التهيئة (`/setup`) أو **الإعدادات ← قاعدة البيانات** بالقيم التالية: `Host: university-db`، `Port: 5432`، `Database: university`، `Username: bayan_reader`، `Password: bayan_dev_reader`.
 
-للتشغيل على خادم **VPS** خلف Caddy، استخدم:
+أو عبر سكربت التشغيل الموحّد مباشرة (محلياً أو على VPS):
 
 ```bash
-./scripts/deploy-vps.sh --domain bayan.yourdomain.com --with-odoo-raw
-# أو على IP الخادم مباشرة:
-./scripts/deploy-vps.sh --ip YOUR_VPS_IP --with-odoo-raw
+./scripts/start.sh --with-odoo-raw
+# أو بنطاق مع HTTPS تلقائي:
+./scripts/start.sh --domain bayan.yourdomain.com --with-odoo-raw
 ```
 
 ### 3) التحقق من الجاهزية وصلاحية القراءة فقط

@@ -1,21 +1,25 @@
 # =============================================================================
-# بيان — Docker Compose للتشغيل المستقل النظيف (بدون اعتماد سحابي)
+# بيان — التوزيع المؤسسي الموحّد (Build Once, Run Anywhere)
 # =============================================================================
-# التشغيل الافتراضي (قاعدة بيانات صفرية نظيفة ← يفتح معالج /setup مباشرة):
-#   docker compose up -d --build
+# يعمل بنفس الملف ونفس البناء على جهاز محلي، أو شبكة داخلية، أو خادم VPS (IP أو نطاق):
+#   ./scripts/start.sh                              # تشغيل نظيف بقاعدة صفرية (يفتح /setup)
+#   ./scripts/start.sh --domain bayan.example.com   # تشغيل بنطاق مع HTTPS تلقائي (Let's Encrypt)
+#   ./scripts/start.sh --port 8080                  # تغيير منفذ الدخول إذا كان المنفذ 80 مشغولاً
+#   ./scripts/start.sh --reset                      # تصفير قاعدة البيانات والبدء من الصفر
 #
-# تصفير قاعدة البيانات المحلية والبدء من الصفر:
-#   docker compose down -v && docker compose up -d --build
-#
-# تشغيل الباك إند فقط لمطور الواجهة الأمامية:
-#   docker compose -f docker-compose.backend.yml up -d --build
-#
-# خيارات إضافية عند الحاجة فقط:
-#   --profile demo  ← تشغيل قاعدة الجامعة التجريبية (university-db)
-#   --profile llm   ← تشغيل Ollama المحلي للعمل بدون إنترنت
+# خيارات إضافية عند الحاجة فقط (غير مفعّلة افتراضياً):
+#   -f docker-compose.odoo-raw.yml  ← إرفاق قاعدة Odoo 17 الخام الاختبارية
+#   -f docker-compose.backend.yml   ← تشغيل الباك إند فقط لمطور الواجهة الأمامية
+#   --profile llm                   ← تشغيل Ollama المحلي للعمل بدون إنترنت
 # =============================================================================
 
 name: bayan
+
+x-default-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
   db:
@@ -25,8 +29,6 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-bayan}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bayan}
       POSTGRES_DB: ${POSTGRES_DB:-bayan}
-    ports:
-      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - bayan-db-data:/var/lib/postgresql/data
     healthcheck:
@@ -34,17 +36,17 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+    logging: *default-logging
 
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    ports:
-      - "${REDIS_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
+    logging: *default-logging
 
   backend:
     build: ./backend
@@ -70,29 +72,47 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
-    ports:
-      - "${BACKEND_PORT:-8000}:8000"
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost,http://127.0.0.1}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4)"]
       interval: 10s
       timeout: 5s
       retries: 12
       start_period: 15s
+    logging: *default-logging
 
   frontend:
     build:
       context: ./frontend
       args:
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-/}
     restart: unless-stopped
     depends_on:
       backend:
         condition: service_healthy
     environment:
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-/}
+    logging: *default-logging
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_started
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
     ports:
-      - "${FRONTEND_PORT:-3000}:3000"
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - bayan-caddy-data:/data
+      - bayan-caddy-config:/config
+    logging: *default-logging
 
   # --- خدمات اختيارية (لا تعمل افتراضياً) ---
   university-db:
@@ -104,7 +124,7 @@ services:
       POSTGRES_PASSWORD: odoo
       POSTGRES_DB: university
     ports:
-      - "5433:5432"
+      - "${ODOO_RAW_PORT_BIND:-127.0.0.1:5433}:5432"
     volumes:
       - bayan-university-data:/var/lib/postgresql/data
     healthcheck:
@@ -112,17 +132,21 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+    logging: *default-logging
 
   ollama:
     image: ollama/ollama:latest
     profiles: ["llm"]
     restart: unless-stopped
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     volumes:
       - bayan-ollama-data:/root/.ollama
+    logging: *default-logging
 
 volumes:
   bayan-db-data:
+  bayan-caddy-data:
+  bayan-caddy-config:
   bayan-ollama-data:
   bayan-university-data:

@@ -20,10 +20,10 @@ npm run dev
 من جذر المشروع شغّل الباك إند فقط:
 ```bash
 # Windows (PowerShell)
-./scripts/start-local.ps1 -BackendOnly
+./scripts/start.ps1 -BackendOnly
 
 # Linux / macOS
-bash scripts/start-local.sh --backend-only
+bash scripts/start.sh --backend-only
 ```
 ثم في مجلد `frontend/.env.local`:
 ```env
