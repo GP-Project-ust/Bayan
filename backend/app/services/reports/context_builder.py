@@ -587,10 +587,10 @@ def build_report_context(
         summary_seed = "نُفّذ الاستعلام بنجاح ولم تُرجع قاعدة البيانات أي صفوف مطابقة (0 صفوف)."
         if table is None:
             table = ReportTable(columns=(), rows=(), row_count=0, truncated=rows_truncated)
-    elif analysis and analysis.summary:
-        summary_seed = analysis.summary
     elif prior_answer:
         summary_seed = prior_answer
+    elif analysis and analysis.summary:
+        summary_seed = analysis.summary
     elif has_rows and table is not None:
         summary_seed = f"يعرض التقرير {table.row_count} صفاً مستخرجاً من البيانات المعتمدة."
     else:
