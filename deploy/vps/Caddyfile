@@ -1,0 +1,41 @@
+# =============================================================================
+# بيان — إعداد Caddy Reverse Proxy لخادم VPS
+# =============================================================================
+# يدعم وضعين تلقائياً عبر متغير SITE_ADDRESS في ملف .env:
+#   1. بدون نطاق (على IP الخادم مباشرة): SITE_ADDRESS=:80
+#   2. بنطاق مع HTTPS تلقائي (Let's Encrypt): SITE_ADDRESS=bayan.yourdomain.com
+# =============================================================================
+
+{$SITE_ADDRESS::80} {
+	# ترويسات أمان أساسية
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options SAMEORIGIN
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	# بث المحادثة SSE (بدون تخزين مؤقت لضمان تدفق الكلمات فوراً)
+	handle /api/v1/chat/stream {
+		reverse_proxy backend:8000 {
+			flush_interval -1
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	# جميع نقاط الواجهة الخلفية ووثائق Swagger/OpenAPI
+	@backend path /api/* /docs /docs/* /redoc /redoc/* /openapi.json
+	handle @backend {
+		reverse_proxy backend:8000 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	# الواجهة الأمامية (Next.js standalone)
+	handle {
+		encode zstd gzip
+		reverse_proxy frontend:3000 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+}

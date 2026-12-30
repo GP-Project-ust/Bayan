@@ -59,7 +59,15 @@ docker compose -f docker-compose.yml -f docker-compose.odoo-raw.yml up -d univer
 docker compose -f docker-compose.yml -f docker-compose.odoo-raw.yml up -d
 ```
 
-تتصل خدمة `backend` تلقائياً عبر نفس إعدادات الاتصال الافتراضية (`university-db:5432/university` بدور `bayan_reader` وكلمة المرور `bayan_dev_reader`) دون الحاجة لأي تعديل في `docker-compose.yml`.
+بعد التشغيل، اربط القاعدة مباشرة من واجهة معالج التهيئة (`/setup`) أو **الإعدادات ← قاعدة البيانات** بالقيم التالية: `Host: university-db`، `Port: 5432`، `Database: university`، `Username: bayan_reader`، `Password: bayan_dev_reader`.
+
+للتشغيل على خادم **VPS** خلف Caddy، استخدم:
+
+```bash
+./scripts/deploy-vps.sh --domain bayan.yourdomain.com --with-odoo-raw
+# أو على IP الخادم مباشرة:
+./scripts/deploy-vps.sh --ip YOUR_VPS_IP --with-odoo-raw
+```
 
 ### 3) التحقق من الجاهزية وصلاحية القراءة فقط
 

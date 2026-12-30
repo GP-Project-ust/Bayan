@@ -1,32 +1,32 @@
 # =============================================================================
-# بيان — تشغيل قاعدة بيانات Odoo 17 + OpenEduCat الخام الكاملة محلياً
+# بيان — تشغيل قاعدة بيانات Odoo 17 + OpenEduCat الخام الكاملة (محلياً وعلى VPS)
 # =============================================================================
-# يستبدل هذا الملف خدمة university-db التجريبية بقاعدة Odoo 17 الخام الكاملة
+# يستبدل هذا الملف خدمة university-db بقاعدة Odoo 17 الخام الكاملة
 # (431 جدولاً، 310,199 صفاً، دون أي مشاهد v_* مخصصة) داخل مجلد معزول تماماً
 # (bayan-odoo-raw-data) حتى لا يتأثر make dev-db ولا قاعدة university_demo.
 #
-# تشغيل قاعدة Odoo الخام وحدها على المنفذ 5433:
-#   docker compose -f docker-compose.yml -f docker-compose.odoo-raw.yml up -d university-db
-#
-# تشغيل مكدس بيان بالكامل متصلاً بقاعدة Odoo الخام:
+# التشغيل المحلي مع كامل مكدس بيان:
 #   docker compose -f docker-compose.yml -f docker-compose.odoo-raw.yml up -d
 #
-# إعادة التهيئة من الصفر (عند تحديث ملف النسخة الاحتياطية):
-#   docker compose -f docker-compose.yml -f docker-compose.odoo-raw.yml rm -sf university-db
-#   docker volume rm bayan_bayan-odoo-raw-data
-#   docker compose -f docker-compose.yml -f docker-compose.odoo-raw.yml up -d university-db
+# التشغيل على VPS خلف Caddy (مغلق على الشبكة الداخلية):
+#   docker compose -f docker-compose.yml -f docker-compose.vps.yml -f docker-compose.odoo-raw.yml up -d --build
+#
+# بيانات الربط من معالج /setup أو الإعدادات ← قاعدة البيانات:
+#   Host: university-db | Port: 5432 | Database: university
+#   User: bayan_reader  | Password: bayan_dev_reader
 # =============================================================================
 
 services:
   university-db:
     image: postgres:16-alpine
+    profiles: !reset []
     restart: unless-stopped
     environment:
       POSTGRES_USER: odoo
       POSTGRES_PASSWORD: odoo
       POSTGRES_DB: university
-    ports:
-      - "5433:5432"
+    ports: !override
+      - "${ODOO_RAW_PORT_BIND:-127.0.0.1:5433}:5432"
     volumes: !override
       - bayan-odoo-raw-data:/var/lib/postgresql/data
       - ./database/odoo_raw:/docker-entrypoint-initdb.d:ro
