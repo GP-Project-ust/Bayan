@@ -1,0 +1,40 @@
+# =============================================================================
+# بيان — تشغيل قاعدة بيانات Odoo 17 + OpenEduCat الخام الكاملة محلياً
+# =============================================================================
+# يستبدل هذا الملف خدمة university-db التجريبية بقاعدة Odoo 17 الخام الكاملة
+# (431 جدولاً، 310,199 صفاً، دون أي مشاهد v_* مخصصة) داخل مجلد معزول تماماً
+# (bayan-odoo-raw-data) حتى لا يتأثر make dev-db ولا قاعدة university_demo.
+#
+# تشغيل قاعدة Odoo الخام وحدها على المنفذ 5433:
+#   docker compose -f docker-compose.yml -f docker-compose.odoo-raw.yml up -d university-db
+#
+# تشغيل مكدس بيان بالكامل متصلاً بقاعدة Odoo الخام:
+#   docker compose -f docker-compose.yml -f docker-compose.odoo-raw.yml up -d
+#
+# إعادة التهيئة من الصفر (عند تحديث ملف النسخة الاحتياطية):
+#   docker compose -f docker-compose.yml -f docker-compose.odoo-raw.yml rm -sf university-db
+#   docker volume rm bayan_bayan-odoo-raw-data
+#   docker compose -f docker-compose.yml -f docker-compose.odoo-raw.yml up -d university-db
+# =============================================================================
+
+services:
+  university-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: odoo
+      POSTGRES_PASSWORD: odoo
+      POSTGRES_DB: university
+    ports:
+      - "5433:5432"
+    volumes: !override
+      - bayan-odoo-raw-data:/var/lib/postgresql/data
+      - ./database/odoo_raw:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U odoo -d university"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+
+volumes:
+  bayan-odoo-raw-data:

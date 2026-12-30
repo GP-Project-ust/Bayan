@@ -7,7 +7,7 @@
 | **قاعدة المنصة** (`bayan`) | محادثات، ذاكرة المحادثة (pgvector)، سجل التدقيق، إعدادات | قراءة وكتابة |
 | **قاعدة الجامعة** (OpenEduCat) | بيانات الاختبار الحقيقية: طلاب، مقررات، رسوم، نتائج | **قراءة فقط — دائماً** |
 
-## الطريق السريع (الموصى به لكل الفريق): القاعدة التجريبية الموحدة — make dev-db
+## الطريق السريع (الموصى به لكل الفريق وCI): القاعدة التجريبية الموحدة — make dev-db
 
 **قاعدة PostgreSQL خفيفة موحدة لكل أعضاء الفريق** — جداولها بأسماء OpenEduCat
 الفعلية (`op_student`, `res_partner`, `op_course`, `op_batch`,
@@ -33,11 +33,30 @@ PGPASSWORD=bayan_dev_reader psql -h localhost -p 5433 -U bayan_reader -d univers
 ثم ضع القيم الجاهزة في `.env` (انظر `.env.example` — قيم القاعدة التجريبية
 الموحدة هي الافتراضية هناك: `ODOO_DB_PASSWORD=bayan_dev_reader`).
 
-## خيار متقدم: قاعدة OpenEduCat حقيقية
+## خيار اختبار الواقعية الكامل محلياً: قاعدة Odoo 17 الخام (`database/odoo_raw/`)
 
-عند الحاجة لاحقاً إلى بيئة Odoo 17 + OpenEduCat كاملة ببيانات جامعة يمنية
-واقعية (5000+ طالب، 5 سنوات أكاديمية) — ثقيلة التشغيل لكنها الأقرب للإنتاج:
-توجد في مستودع [openeducat-yemen-university](https://github.com/GP-Project-ust/openeducat-yemen-university):
+عند الحاجة إلى اختبار بيان محلياً ضد **قاعدة بيانات Odoo 17 + OpenEduCat الخام
+بالكامل** (المصدَّرة من Neon: **431 جدولاً، 161 جدولاً معبّأً، 310,199 صفاً،
+5,003 طلاب، دون أي مشاهد `v_*` مخصصة**) دون تشغيل خادم Odoo ثقيل أو الاعتماد
+على الاتصال السحابي:
+
+```bash
+# تشغيل قاعدة Odoo الخام وحدها على المنفذ 5433 (بمجلد بيانات معزول):
+docker compose -f docker-compose.yml -f docker-compose.odoo-raw.yml up -d university-db
+
+# أو تشغيل مكدس بيان بالكامل متصلاً بها:
+docker compose -f docker-compose.yml -f docker-compose.odoo-raw.yml up -d
+```
+
+تستخدم هذه البيئة مجلد بيانات معزولاً (`bayan-odoo-raw-data`) حتى لا تتعارض
+أبداً مع `make dev-db` أو `university_demo/`. راجع التفاصيل والإحصائيات الكاملة
+في [`odoo_raw/README.md`](odoo_raw/README.md).
+
+## خيار متقدم: بيئة Odoo 17 الكاملة مع الواجهة (openeducat-yemen-university)
+
+عند الحاجة إلى تشغيل خادم Odoo 17 + OpenEduCat كاملاً مع واجهته الرسومية
+(`http://localhost:8069`) يوجد في مستودع
+[openeducat-yemen-university](https://github.com/GP-Project-ust/openeducat-yemen-university):
 
 ```bash
 git clone https://github.com/GP-Project-ust/openeducat-yemen-university.git
@@ -55,11 +74,11 @@ docker compose up -d
       - "5433:5432"   # يُعرَّض على 5433 محلياً حتى لا يتعارض مع قاعدة بيان
 ```
 
-### إنشاء مستخدم القراءة فقط في القاعدة الحقيقية (خطوة إلزامية)
+### إنشاء مستخدم القراءة فقط في بيئة Odoo الكاملة (خطوة إلزامية)
 
 بيان **لا يستخدم حساب odoo الإداري إطلاقاً**. في القاعدة التجريبية الموحدة
-يُنشأ دور `bayan_reader` تلقائياً (عبر `university_demo/03_views_and_reader.sql`)،
-أما في بيئة Odoo الحقيقية فأنشئه يدوياً:
+وقاعدة `odoo_raw` يُنشأ دور `bayan_reader` تلقائياً، أما في بيئة Odoo الكاملة
+فأنشئه يدوياً:
 
 ```bash
 docker compose exec db psql -U odoo -d university
@@ -87,5 +106,8 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO bayan_reader
 
 1. **ممنوع الكتابة في قاعدة الجامعة** — الاتصال يمر بمستخدم قراءة فقط
    ومعاملة PostgreSQL للقراءة فقط (`default_transaction_read_only=on`)
-2. **ممنوع رفع أي dump قاعدة بيانات إلى Git** (موجود في .gitignore)
+2. **ممنوع رفع أي dump عشوائي أو غير مضغوط إلى Git** (ملفات `*.dump` محجوبة في
+   `.gitignore`) — الاستثناء الوحيد المعتمد هو اللقطة الموثقة والمضغوطة
+   `database/odoo_raw/01_odoo_raw.sql.gz` (`4.05 MB`) المخصصة للاختبار المحلي
+   على مخطط Odoo الخام
 3. أي مخطط جديد لقاعدة المنصة يُدار عبر هجرات Alembic (تُضاف في Sprint 1) — لا تغييرات يدوية
