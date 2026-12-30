@@ -49,8 +49,9 @@ _HYBRID_DATA_HINTS = re.compile(
     r"المستحقين|المتأخرين|قائمة\s+الطلاب|كم\s+عدد\s+الطلاب|اعرض\s+الطلاب|أظهر\s+الطلاب"
 )
 ANALYST_KEYWORDS = re.compile(
-    r"قارن|مقارنة|تحليل|حلّل|حلل|اتجاه|نسبة|أعلى|اعلى|أقل|اقل|أفضل|افضل|أكثر|اكثر|لماذا|السبب|"
-    r"top\s+\d+|رسم(?:\s+بياني)?|رسم\s+بياني|مخطط|مخططات|chart|plot|graph|visuali[sz]e",
+    r"قارن|مقارنة|تحليل|حلّل|حلل|إحصاء|احصاء|إحصائي|احصائي|إحصائيات|احصائيات|"
+    r"متوسط|وسيط|انحراف|توزيع|تشتت|قيم\s+شاذة|اتجاه|نسبة|نسب|تناسب|مؤشرات|لماذا|السبب|فسّر|فسر|"
+    r"رسم(?:\s+بياني)?|رسم\s+بياني|مخطط|مخططات|chart|plot|graph|visuali[sz]e",
     re.IGNORECASE,
 )
 CHART_KEYWORDS = re.compile(
@@ -320,11 +321,21 @@ def _infer_follow_up_route_plan(history: list | None) -> tuple[str, list[str]]:
     ]
     if data_turns:
         last_q = data_turns[-1]
+        needs_analyst = bool(CHART_KEYWORDS.search(last_q) or ANALYST_KEYWORDS.search(last_q))
         if _RAG_KEYWORDS.search(last_q) and _HYBRID_DATA_HINTS.search(last_q):
-            return "rag_agent", ["rag_agent", "sql_agent", "analyst_agent", "reporter_agent"]
+            plan = ["rag_agent", "sql_agent"]
+            if needs_analyst:
+                plan.append("analyst_agent")
+            plan.append("reporter_agent")
+            return "rag_agent", plan
         if _RAG_KEYWORDS.search(last_q):
             return "rag_agent", ["rag_agent", "reporter_agent"]
-    return "sql_agent", ["sql_agent", "analyst_agent", "reporter_agent"]
+        plan = ["sql_agent"]
+        if needs_analyst:
+            plan.append("analyst_agent")
+        plan.append("reporter_agent")
+        return "sql_agent", plan
+    return "sql_agent", ["sql_agent", "reporter_agent"]
 
 
 def _deterministic_route_plan(
@@ -350,8 +361,10 @@ def _deterministic_route_plan(
         # السلسلة التحليلية المعتمدة في الوثيقة (UC-03): استخراج البيانات ثم التحليل ثم الصياغة
         return "sql_agent", ["sql_agent", "analyst_agent", "reporter_agent"]
     if route == "reporter_agent":
-        # Reports always get deterministic analysis/chart evidence when data is returned.
-        return "sql_agent", ["sql_agent", "analyst_agent", "reporter_agent"]
+        # لا يُشغَّل المحلل الإحصائي إلا إذا طلب المستخدم تحليلاً أو رسماً بيانياً صراحةً.
+        if CHART_KEYWORDS.search(question) or ANALYST_KEYWORDS.search(question):
+            return "sql_agent", ["sql_agent", "analyst_agent", "reporter_agent"]
+        return "sql_agent", ["sql_agent", "reporter_agent"]
     return route, [route]
 
 
@@ -361,10 +374,11 @@ def _llm_route_plan(question: str, history: list | None = None) -> tuple[str, li
     prompt = (
         "أنت الوكيل المشرف في منصة «بيان» المؤسسية. صنّف نية السؤال التالي واختر أنسب مسار:\n"
         "- supervisor: تحية أو شكر أو سؤال عام عن هوية النظام أو قدراته — إجابة مباشرة.\n"
-        "- sql_agent: أي سؤال يحتاج أرقامًا أو قوائم أو إحصاءات "
-        "أو إجماليات من قاعدة بيانات المؤسسة.\n"
-        "- analyst_agent: طلبات التحليل أو المقارنة أو الترتيب "
-        "(مثل «أفضل 10»، «أعلى»، «أكثر»، «اتجاه شهري») أو الرسم البياني "
+        "- sql_agent: أي سؤال يحتاج أرقامًا أو قوائم أو ترتيباً مباشراً "
+        "(مثل «أعلى 10 عملاء»، «أكثر 5 منتجات»، «أفضل...») أو إجماليات من قاعدة بيانات المؤسسة "
+        "— إجابة نظيفة ومباشرة بدون تحليل إحصائي إضافي.\n"
+        "- analyst_agent: فقط عندما يطلب المستخدم صراحةً تحليلاً إحصائياً أو مقارنة أو توزيعاً "
+        "أو اتجاهاً زمنياً أو مؤشرات (متوسط/وسيط/نسب/انحراف) أو رسماً بيانياً "
         "(يمر عبر sql_agent ثم analyst_agent).\n"
         "- rag_agent: أسئلة عن السياسات واللوائح والإجراءات "
         "والأدلة والوثائق المعتمدة للمؤسسة.\n"
@@ -372,8 +386,8 @@ def _llm_route_plan(question: str, history: list | None = None) -> tuple[str, li
         "إذا جمع السؤال بين قاعدة من وثيقة/لائحة وتطبيقها على بيانات المؤسسة.\n"
         "- reporter_agent: طلب تقرير رسمي أو تصدير (Word / PDF / Excel) "
         "أو طلب متابعة لتحويل نتيجة سابقة (مثل «حوّلها إلى Word»).\n"
-        "مهم: أي طلب يتضمن رسمًا بيانيًا أو تحليلًا أو مقارنة أو ترتيبًا "
-        "يجب أن يمر عبر analyst_agent.\n"
+        "مهم: لا تختر analyst_agent لطلبات القوائم أو الترتيب البسيط (أعلى/أكثر/أفضل) أو التقارير "
+        "إلا إذا طلب المستخدم صراحةً تحليلاً إحصائياً أو مقارنة أو رسماً بيانياً.\n"
         "إن كان السؤال متابعة لسياق سابق (ضمائر أو إحالات) فخُذ السياق في الحسبان.\n"
         f"{_render_history_for_prompt(history)}"
         f"السؤال: {question}"
@@ -386,22 +400,20 @@ def _llm_route_plan(question: str, history: list | None = None) -> tuple[str, li
     wants_chart = bool(CHART_KEYWORDS.search(question))
     report_intent = detect_official_report_intent(question)
     is_follow_up_report = _is_report_follow_up(question, report_intent)
-    wants_report = (
-        report_intent.is_official_report
-        or is_follow_up_report
-        or bool(REPORTER_KEYWORDS.search(question))
-    )
     if primary == DIRECT_ROUTE:
         if wants_chart:
             return "sql_agent", ["sql_agent", "analyst_agent", "reporter_agent"], (
                 "طلب رسم بياني — توجيه إلزامي عبر المحلل"
             )
         if report_intent.is_official_report or is_follow_up_report:
-            route, plan = (
-                _infer_follow_up_route_plan(history)
-                if is_follow_up_report
-                else ("sql_agent", ["sql_agent", "analyst_agent", "reporter_agent"])
-            )
+            if is_follow_up_report:
+                route, plan = _infer_follow_up_route_plan(history)
+            else:
+                plan = ["sql_agent"]
+                if wants_chart or ANALYST_KEYWORDS.search(question):
+                    plan.append("analyst_agent")
+                plan.append("reporter_agent")
+                route = "sql_agent"
             return route, plan, "طلب تقرير/تصدير رسمي — توجيه إلزامي عبر وكيل التقارير"
         reason = decision.reason or "استشارة عامة — إجابة مباشرة من المشرف"
         return DIRECT_ROUTE, [DIRECT_ROUTE], reason
@@ -416,7 +428,7 @@ def _llm_route_plan(question: str, history: list | None = None) -> tuple[str, li
     )
     if is_hybrid:
         plan = ["rag_agent", "sql_agent"]
-        if wants_chart or wants_report:
+        if wants_chart or ANALYST_KEYWORDS.search(question):
             plan.append("analyst_agent")
         plan.append("reporter_agent")
         return "rag_agent", plan, decision.reason
@@ -427,12 +439,12 @@ def _llm_route_plan(question: str, history: list | None = None) -> tuple[str, li
             route, plan = _infer_follow_up_route_plan(history)
             return route, plan, decision.reason or "طلب متابعة لتحويل نتيجة سابقة إلى تقرير رسمي"
         plan = ["sql_agent"]
-        if wants_chart or wants_report or ANALYST_KEYWORDS.search(question):
+        if wants_chart or ANALYST_KEYWORDS.search(question):
             plan.append("analyst_agent")
         return "sql_agent", plan + ["reporter_agent"], decision.reason
     if primary == "sql_agent":
         plan = ["sql_agent"]
-        if wants_chart or wants_report:
+        if wants_chart:
             plan.append("analyst_agent")
         plan.append("reporter_agent")
         return "sql_agent", plan, decision.reason
