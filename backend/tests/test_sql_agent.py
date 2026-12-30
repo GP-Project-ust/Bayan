@@ -366,7 +366,7 @@ class TestSelfHealingLoop:
 
         assert call_count == 3
         assert result["query_results"] == []
-        assert "اعتذر" in result["answer"]
+        assert "تعذر بناء استعلام" in result["answer"]
         assert result["error"] != ""
         trace = result["agent_trace"][0]
         assert trace["status"] == "failed"

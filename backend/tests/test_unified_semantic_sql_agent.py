@@ -408,10 +408,13 @@ def test_gateway_pg_error_classification_and_history_formatting():
 def test_supervisor_routes_top_customers_to_analyst_pipeline():
     from app.agents.supervisor import _deterministic_route_plan, decide_route
 
-    assert decide_route("من هم أفضل 10 عملاء؟") == "analyst_agent"
+    # القوائم والترتيب البسيط تجيبها sql_agent مباشرة دون إحصاءات غير مطلوبة
+    assert decide_route("من هم أفضل 10 عملاء؟") == "sql_agent"
     route, plan = _deterministic_route_plan("من هم أفضل 10 عملاء؟")
     assert route == "sql_agent"
-    assert plan == ["sql_agent", "analyst_agent", "reporter_agent"]
+    assert plan == ["sql_agent", "reporter_agent"]
+    # التحليل الصريح فقط يمر عبر analyst_agent
+    assert decide_route("حلّل وقارن أفضل 10 عملاء") == "analyst_agent"
 
 
 def test_group_by_select_alias_and_decimal_amounts_not_masked_as_phone():

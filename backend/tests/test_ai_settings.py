@@ -64,9 +64,10 @@ def ai_settings_api(monkeypatch, pg_dsn):
     ai_service.reset_runtime_overrides()
 
 
-def test_view_is_public_and_carries_no_secrets(ai_settings_api):
-    client, _ = ai_settings_api
-    response = client.get(BASE)
+def test_view_requires_auth_and_carries_no_secrets(ai_settings_api):
+    client, headers = ai_settings_api
+    assert client.get(BASE).status_code == 401
+    response = client.get(BASE, headers=headers["viewer"])
     assert response.status_code == 200
     body = response.json()
     assert body["llm_provider"] == "mock"

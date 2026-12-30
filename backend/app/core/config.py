@@ -59,6 +59,8 @@ class Settings(BaseSettings):
     openai_base_url: str = ""
     # عتبة تشابه RAG لاعتماد المقطع (قابلة للتحرير وقت التشغيل — ADR-008)
     rag_score_threshold: float = 0.35
+    # مزوّد مسح PDF الضوئي (OCR): auto | gemini | openai | tesseract | none
+    ocr_provider: str = "auto"
 
     # ---------- وكيل SQL — Issue #6 (Waleed) ----------
     # سقف صفوف الاستعلام: مستقل عن حد عرض الواجهة (50 في schemas/chat.py)
@@ -96,7 +98,7 @@ class Settings(BaseSettings):
 
     # ---------- أدوات التطوير ----------
     # واجهة الاختبار الموحدة (/dev/playground) — تعطَّل في بيئة الإنتاج لاحقاً
-    enable_playground: bool = True
+    enable_playground: bool = False
 
     # ---------- بيئة الاختبار: قاعدة بيانات الجامعة (قراءة فقط) ----------
     # القاعدة التجريبية الموحدة تُجهَّز بأمر واحد: make dev-db  (راجع database/university_demo/)
