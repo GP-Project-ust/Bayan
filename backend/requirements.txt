@@ -43,3 +43,8 @@ uharfbuzz>=0.40
 # فك حزم خطوط woff2 (IBM Plex Arabic) لمحرك PDF — تكامل Sprint 3
 fonttools[woff]>=4.50
 cryptography>=38.0.0
+
+# --- تشغيل الخادم والتقارير والـ OCR المستقل ---
+Pillow>=10.4
+lxml>=5.2
+pypdfium2>=4.30

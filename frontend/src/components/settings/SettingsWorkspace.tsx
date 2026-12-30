@@ -29,7 +29,7 @@ import { AgentInstructionsTab } from "./AgentInstructionsTab";
 import { DocumentsSettingsTab } from "./DocumentsSettingsTab";
 import { ReportBrandingTab } from "./ReportBrandingTab";
 
-const FRONTEND_VERSION = "2.1.0";
+const FRONTEND_VERSION = "2.3.0";
 
 /** ملامح مسار التهيئة الذكية المعروضة في بطاقة الدخول */
 const ONBOARDING_FEATURES = [

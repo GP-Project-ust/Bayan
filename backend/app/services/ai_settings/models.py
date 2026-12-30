@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 ProviderName = Literal["mock", "ollama", "openai", "gemini"]
+OcrProviderName = Literal["auto", "gemini", "openai", "tesseract", "none"]
 
 MIN_DIMENSIONS = 64
 MAX_DIMENSIONS = 4096
@@ -34,6 +35,7 @@ class AISettingsUpdate(BaseModel):
         description="فارغ = نقطة OpenAI الرسمية (أو OpenRouter عند الضبط)",
     )
     rag_score_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    ocr_provider: OcrProviderName | None = None
 
     def changed_fields(self) -> dict[str, object]:
         return {
@@ -73,6 +75,7 @@ class AISettingsView(BaseModel):
     ollama_base_url: str
     openai_base_url: str
     rag_score_threshold: float
+    ocr_provider: str = "auto"
     supported_providers: list[str]
     provider_embedding_defaults: dict[str, str]
     can_persist: bool

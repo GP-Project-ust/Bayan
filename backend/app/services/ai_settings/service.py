@@ -42,6 +42,7 @@ _MANAGED_FIELDS = (
     "ollama_base_url",
     "openai_base_url",
     "rag_score_threshold",
+    "ocr_provider",
 )
 
 # مطابقات التحويل النصي لكل حقل عند الحفظ والتحميل
@@ -53,6 +54,7 @@ _FIELD_TYPES: dict[str, type] = {
     "ollama_base_url": str,
     "openai_base_url": str,
     "rag_score_threshold": float,
+    "ocr_provider": str,
 }
 
 
@@ -194,6 +196,9 @@ def validate_effective(overrides: dict[str, Any]) -> None:
     threshold = float(merged["rag_score_threshold"])
     if not 0.0 <= threshold <= 1.0:
         raise AISettingsError("عتبة تشابه RAG يجب أن تكون بين 0.0 و 1.0")
+    ocr_provider = str(merged.get("ocr_provider", "auto")).strip().lower()
+    if ocr_provider not in {"auto", "gemini", "openai", "tesseract", "none"}:
+        raise AISettingsError("مزوّد OCR غير معتمد")
 
 
 def effective_embedding_identity() -> str:
@@ -228,6 +233,7 @@ def describe(persisted_identity: str | None = None) -> AISettingsView:
         ollama_base_url=settings.ollama_base_url,
         openai_base_url=settings.openai_base_url,
         rag_score_threshold=settings.rag_score_threshold,
+        ocr_provider=getattr(settings, "ocr_provider", "auto"),
         supported_providers=sorted(SUPPORTED_AI_PROVIDERS),
         provider_embedding_defaults=dict(PROVIDER_EMBEDDING_DEFAULTS),
         can_persist=can_persist,

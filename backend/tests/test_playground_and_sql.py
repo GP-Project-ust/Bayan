@@ -14,7 +14,10 @@ from app.core.config import get_settings
 # ---------------------------------------------------------------------------
 
 
-def test_playground_served_with_arabic_ui(client):
+def test_playground_served_with_arabic_ui(client, monkeypatch):
+    from app.core.config import get_settings
+    monkeypatch.setattr(get_settings(), "enable_playground", True)
+
     response = client.get("/dev/playground")
     assert response.status_code == 200
     assert "text/html" in response.headers["content-type"]
