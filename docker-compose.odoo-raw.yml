@@ -1,0 +1,38 @@
+# =============================================================================
+# بيان — إضافة اختيارية: قاعدة Odoo 17 + OpenEduCat الخام الكاملة للاختبار
+# =============================================================================
+# ليست جزءاً من التشغيل المؤسسي الافتراضي؛ تُضاف اختيارياً عند الرغبة في تجربة
+# بيان ضد مخطط Odoo 17 الخام الكامل (431 جدولاً، 310,199 صفاً) داخل Volume معزول.
+#
+# التشغيل مع مكدس بيان الموحّد:
+#   ./scripts/start.sh --with-odoo-raw
+#   أو يدوياً:
+#   docker compose -f docker-compose.yml -f docker-compose.odoo-raw.yml up -d
+#
+# بيانات الربط من واجهة /setup أو الإعدادات ← قاعدة البيانات:
+#   Host: university-db | Port: 5432 | Database: university
+#   User: bayan_reader  | Password: bayan_dev_reader
+# =============================================================================
+
+services:
+  university-db:
+    image: postgres:16-alpine
+    profiles: !reset []
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: odoo
+      POSTGRES_PASSWORD: odoo
+      POSTGRES_DB: university
+    ports: !override
+      - "${ODOO_RAW_PORT_BIND:-127.0.0.1:5433}:5432"
+    volumes: !override
+      - bayan-odoo-raw-data:/var/lib/postgresql/data
+      - ./database/odoo_raw:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U odoo -d university"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+
+volumes:
+  bayan-odoo-raw-data:

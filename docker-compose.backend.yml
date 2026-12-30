@@ -1,0 +1,74 @@
+# =============================================================================
+# بيان — تشغيل الباك إند فقط (مخصّص لمطور الواجهة الأمامية)
+# =============================================================================
+# يشغّل PostgreSQL (pgvector) + Redis + FastAPI Backend على http://localhost:8000
+# مع Swagger UI على http://localhost:8000/docs وCORS مفتوح لـ http://localhost:3000
+#
+# التشغيل:
+#   docker compose -f docker-compose.backend.yml up -d --build
+# ثم في مجلد frontend:
+#   npm install && npm run dev
+# =============================================================================
+
+name: bayan-backend
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-bayan}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bayan}
+      POSTGRES_DB: ${POSTGRES_DB:-bayan}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - bayan-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bayan} -d ${POSTGRES_DB:-bayan}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-bayan}:${POSTGRES_PASSWORD:-bayan}@db:5432/${POSTGRES_DB:-bayan}
+      REDIS_URL: redis://redis:6379/0
+      BAYAN_ONBOARDING_STATE_BACKEND: postgres
+      BAYAN_ONBOARDING_USE_PGVECTOR: "1"
+      BAYAN_MASTER_KEY: ${BAYAN_MASTER_KEY:-}
+      ENABLE_PLAYGROUND: ${ENABLE_PLAYGROUND:-false}
+      LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+      LLM_MODEL: ${LLM_MODEL:-gemini-2.5-flash}
+      OCR_PROVIDER: ${OCR_PROVIDER:-auto}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+volumes:
+  bayan-db-data:

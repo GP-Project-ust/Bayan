@@ -45,8 +45,9 @@ def _require_platform_admin(request: Request):
 
 
 @router.get("")
-def get_ai_settings() -> AISettingsView:
-    """عرض الإعدادات الفعلية للمزوّد الموحّد — بلا أي أسرار."""
+def get_ai_settings(request: Request) -> AISettingsView:
+    """عرض الإعدادات الفعلية للمزوّد الموحّد — يتطلب مصادقة ولا يكشف أي أسرار."""
+    _require_principal(request)
     return service.describe()
 
 

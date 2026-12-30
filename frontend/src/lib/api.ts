@@ -3,7 +3,7 @@
 import type { ChatResponse, HealthResponse } from "@/types";
 import { getStoredToken } from "@/lib/auth-token";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/+$/, "");
 
 export async function getHealth(signal?: AbortSignal): Promise<HealthResponse> {
   const res = await fetch(`${API_URL}/api/v1/health`, { cache: "no-store", signal });
