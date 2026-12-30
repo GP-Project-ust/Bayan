@@ -1,40 +1,103 @@
 # =============================================================================
-# بيان — Docker Compose للمكدس الكامل
+# بيان — Docker Compose للتشغيل المستقل النظيف (بدون اعتماد سحابي)
 # =============================================================================
-# البنية التحتية فقط (قواعد بيانات + كاش، للطور المحلي):
-#   docker compose up -d db redis
-# المكدس كاملاً (يشمل backend + frontend):
+# التشغيل الافتراضي (قاعدة بيانات صفرية نظيفة ← يفتح معالج /setup مباشرة):
 #   docker compose up -d --build
-# تشغيل LLM المحلي (Ollama — ثقيل، يشغل عند الطلب فقط):
-#   docker compose --profile llm up -d ollama
-# ثم سحب النموذجين مرة واحدة:
-#   docker compose exec ollama ollama pull qwen2.5:14b && docker compose exec ollama ollama pull bge-m3
+#
+# تصفير قاعدة البيانات المحلية والبدء من الصفر:
+#   docker compose down -v && docker compose up -d --build
+#
+# تشغيل الباك إند فقط لمطور الواجهة الأمامية:
+#   docker compose -f docker-compose.backend.yml up -d --build
+#
+# خيارات إضافية عند الحاجة فقط:
+#   --profile demo  ← تشغيل قاعدة الجامعة التجريبية (university-db)
+#   --profile llm   ← تشغيل Ollama المحلي للعمل بدون إنترنت
+# =============================================================================
 
 name: bayan
 
 services:
-  # قاعدة بيانات المنصة (محادثات + فهرس pgvector للمستندات + ذاكرة + تدقيق — ADR-008)
   db:
     image: pgvector/pgvector:pg16
     restart: unless-stopped
     environment:
-      POSTGRES_USER: bayan
-      POSTGRES_PASSWORD: bayan
-      POSTGRES_DB: bayan
+      POSTGRES_USER: ${POSTGRES_USER:-bayan}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bayan}
+      POSTGRES_DB: ${POSTGRES_DB:-bayan}
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - bayan-db-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U bayan -d bayan"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bayan} -d ${POSTGRES_DB:-bayan}"]
       interval: 5s
       timeout: 5s
       retries: 20
 
-  # القاعدة التجريبية الموحدة للجامعة (جوهر أسماء OpenEduCat — قراءة فقط لبيان)
-  # راجع database/university_demo/README.md — التجهيز الكامل بأمر واحد: make dev-db
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-bayan}:${POSTGRES_PASSWORD:-bayan}@db:5432/${POSTGRES_DB:-bayan}
+      REDIS_URL: redis://redis:6379/0
+      BAYAN_ONBOARDING_STATE_BACKEND: postgres
+      BAYAN_ONBOARDING_USE_PGVECTOR: "1"
+      BAYAN_MASTER_KEY: ${BAYAN_MASTER_KEY:-}
+      ENABLE_PLAYGROUND: ${ENABLE_PLAYGROUND:-false}
+      LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+      LLM_MODEL: ${LLM_MODEL:-gemini-2.5-flash}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1024}
+      OCR_PROVIDER: ${OCR_PROVIDER:-auto}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+
+  # --- خدمات اختيارية (لا تعمل افتراضياً) ---
   university-db:
     image: postgres:16-alpine
+    profiles: ["demo"]
     restart: unless-stopped
     environment:
       POSTGRES_USER: odoo
@@ -50,19 +113,6 @@ services:
       timeout: 5s
       retries: 20
 
-  # الكاش وحدود المعدل
-  redis:
-    image: redis:7-alpine
-    restart: unless-stopped
-    ports:
-      - "6379:6379"
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-
-  # النموذج اللغوي المحلي (يشغل عند الطلب فقط — يحتاج ~10GB ذاكرة للـ 14B)
   ollama:
     image: ollama/ollama:latest
     profiles: ["llm"]
@@ -71,46 +121,6 @@ services:
       - "11434:11434"
     volumes:
       - bayan-ollama-data:/root/.ollama
-
-  backend:
-    build: ./backend
-    restart: unless-stopped
-    depends_on:
-      db:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      university-db:
-        condition: service_healthy
-    environment:
-      DATABASE_URL: postgresql://bayan:bayan@db:5432/bayan
-      BAYAN_ONBOARDING_STATE_BACKEND: postgres
-      BAYAN_ONBOARDING_USE_PGVECTOR: "1"
-      BAYAN_QUERY_TENANT_ID: "تعليم"
-      BAYAN_QUERY_SOURCE_ID: src-6fe1353e
-      BAYAN_QUERY_READER_DSN: postgresql://bayan_reader:bayan_dev_reader@university-db:5432/university
-      REDIS_URL: redis://redis:6379/0
-      OLLAMA_BASE_URL: http://host.docker.internal:11434
-      LLM_PROVIDER: mock
-      LLM_MODEL: qwen2.5:14b
-      # قاعدة الجامعة التجريبية — داخل شبكة compose تُنادى باسم الخدمة لا localhost
-      ODOO_DB_HOST: university-db
-      ODOO_DB_PORT: "5432"
-      ODOO_DB_NAME: university
-      ODOO_DB_USER: bayan_reader
-      ODOO_DB_PASSWORD: bayan_dev_reader
-    ports:
-      - "8000:8000"
-
-  frontend:
-    build: ./frontend
-    restart: unless-stopped
-    depends_on:
-      - backend
-    environment:
-      NEXT_PUBLIC_API_URL: http://localhost:8000
-    ports:
-      - "3000:3000"
 
 volumes:
   bayan-db-data:

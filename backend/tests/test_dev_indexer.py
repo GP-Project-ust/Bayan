@@ -9,6 +9,11 @@ from app.core.config import get_settings
 from app.services.ingestion.exceptions import VectorStoreError
 from tests.test_ingestion.conftest import make_pipeline
 
+
+@pytest.fixture(autouse=True)
+def _enable_dev_playground(monkeypatch):
+    monkeypatch.setattr(get_settings(), "enable_playground", True)
+
 TENANT_A = "جامعة العلوم والتكنولوجيا"
 TENANT_B = "جامعة صنعاء"
 
