@@ -1,11 +1,17 @@
+# syntax=docker/dockerfile:1
 # =============================================================================
 # بيان — صورة الواجهة الأمامية (Next.js standalone)
 # =============================================================================
 FROM node:22-alpine AS builder
 WORKDIR /app
 
+# تخطي تنزيل الملف الثنائي الضخم لـ Electron (غير مستخدم في بناء الويب) لتسريع البناء وتفادي انقطاع الشبكة
+ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1 \
+    NEXT_TELEMETRY_DISABLED=1
+
 COPY package*.json ./
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000
 
 COPY . .
 ARG NEXT_PUBLIC_API_URL=http://localhost:8000

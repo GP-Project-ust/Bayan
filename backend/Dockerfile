@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # =============================================================================
 # بيان — صورة الواجهة الخلفية (إنتاج وتشغيل محلي وVPS)
 # =============================================================================
@@ -10,9 +11,11 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends fonts-dejavu-core poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 
-# اعتماديات التشغيل فقط (دون أدوات الاختبار)
+# اعتماديات التشغيل + خادم ASGI (uvicorn) وعميل Redis لحاوية Docker
 COPY requirements.txt ./
-RUN pip install --index-url https://pypi.org/simple --timeout 180 --retries 5 --no-cache-dir -r requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --index-url https://pypi.org/simple --timeout 180 --retries 10 \
+    -r requirements.txt "uvicorn[standard]>=0.30" "redis>=5.0"
 
 # شيفرة التطبيق
 COPY app ./app
